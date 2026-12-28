@@ -42,6 +42,9 @@ class RecoveredRenderOrderRetryTests(unittest.IsolatedAsyncioTestCase):
         fake_asyncio = FakeAsyncio()
         calls = []
 
+        async def reconcile():
+            return False
+
         async def verify():
             calls.append(True)
             result = results.pop(0)
@@ -55,6 +58,7 @@ class RecoveredRenderOrderRetryTests(unittest.IsolatedAsyncioTestCase):
             "db_pool": object(),
             "RECOVERED_ORDER_VERIFY_MAX_ATTEMPTS": 3,
             "RECOVERED_ORDER_VERIFY_RETRY_DELAYS": (60, 300),
+            "recover_unlinked_render_services": reconcile,
             "verify_recovered_render_orders": verify,
         }
         return load_retry_runner(namespace), calls, fake_asyncio
@@ -87,6 +91,9 @@ class RecoveredRenderOrderRetryTests(unittest.IsolatedAsyncioTestCase):
         fake_asyncio = FakeAsyncio()
         calls = []
 
+        async def reconcile():
+            return False
+
         async def verify():
             calls.append(True)
             return True
@@ -97,6 +104,7 @@ class RecoveredRenderOrderRetryTests(unittest.IsolatedAsyncioTestCase):
             "db_pool": object(),
             "RECOVERED_ORDER_VERIFY_MAX_ATTEMPTS": 3,
             "RECOVERED_ORDER_VERIFY_RETRY_DELAYS": (60, 300),
+            "recover_unlinked_render_services": reconcile,
             "verify_recovered_render_orders": verify,
         }
         runner = load_retry_runner(namespace)

@@ -1,0 +1,312 @@
+import ast
+import asyncio
+import json
+from pathlib import Path
+import unittest
+
+
+def load_function(name, namespace):
+    source_path = Path(__file__).resolve().parents[1] / "main.py"
+    tree = ast.parse(source_path.read_text(encoding="utf-8"))
+    function = next(
+        node for node in tree.body
+        if isinstance(node, ast.AsyncFunctionDef) and node.name == name
+    )
+    module = ast.Module(
+        body=[
+            ast.ImportFrom(
+                module="__future__",
+                names=[ast.alias(name="annotations")],
+                level=0,
+            ),
+            function,
+        ],
+        type_ignores=[],
+    )
+    exec(compile(ast.fix_missing_locations(module), str(source_path), "exec"), namespace)
+    return namespace[name]
+
+
+class FakeResponse:
+    status = 200
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+    async def text(self):
+        return '{"owners": []}'
+
+
+class FakeSession:
+    def get(self, *args, **kwargs):
+        return FakeResponse()
+
+
+class FakeSessionContext:
+    async def __aenter__(self):
+        return FakeSession()
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+
+class FakeAiohttp:
+    class ClientTimeout:
+        def __init__(self, total=None):
+            self.total = total
+
+    def ClientSession(self, timeout=None):
+        return FakeSessionContext()
+
+
+class FakeConnection:
+    def __init__(self, rows, execute_result="UPDATE 1"):
+        self.rows = rows
+        self.execute_result = execute_result
+        self.executed = []
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+    async def fetch(self, query, *args):
+        self.query = query
+        self.fetch_calls = getattr(self, "fetch_calls", [])
+        self.fetch_calls.append((query, args))
+        pages = getattr(self, "pages", None)
+        if pages is not None:
+            return pages.pop(0) if pages else []
+        if args and args[0] not in (None, 0):
+            return []
+        return self.rows
+
+    async def execute(self, query, *args):
+        self.executed.append((query, args))
+        return self.execute_result
+
+
+class FakePool:
+    def __init__(self, rows, execute_result="UPDATE 1"):
+        self.connection = FakeConnection(rows, execute_result)
+
+    def acquire(self):
+        return self.connection
+
+
+class UnlinkedRenderReconciliationTests(unittest.IsolatedAsyncioTestCase):
+    def make_recovery_namespace(self, rows, recovered=None, reconcile_error=None):
+        pool = FakePool(rows)
+        calls = []
+
+        async def reconcile(*args, **kwargs):
+            calls.append(kwargs)
+            if reconcile_error is not None:
+                raise reconcile_error
+            return recovered
+
+        namespace = {
+            "db_pool": pool,
+            "RENDER_RECOVERY_PAGE_SIZE": 100,
+            "RENDER_API_KEY": "test-render-key",
+            "GITHUB_REPO": "owner/projects",
+            "aiohttp": FakeAiohttp(),
+            "json": json,
+            "asyncio": asyncio,
+            "validate_github_repo": lambda value: value,
+            "render_owner_id_from_response": lambda body: "owner-id",
+            "render_recovery_identity_from_order": lambda payload: {
+                "service_name": payload["render_service_name"],
+                "branch": payload["project_branch"],
+                "root_dir": payload["project_repo_path"],
+            },
+            "reconcile_render_service": reconcile,
+            "render_recovery_payload_updates": lambda service_id, url: {
+                "render_service_id": service_id,
+                "deployment_url": url,
+            },
+        }
+        function = load_function("recover_unlinked_render_services", namespace)
+        return function, namespace, pool, calls
+
+    async def test_missing_service_is_marked_for_bounded_retry(self):
+        row = {
+            "order_id": 3010,
+            "payload": {
+                "render_service_name": "grox-order-3010-abcdef",
+                "project_branch": "generated-projects/order_3010_abcdef",
+                "project_repo_path": "generated_projects/order_3010_abcdef",
+            },
+        }
+        function, _, _, calls = self.make_recovery_namespace([row], recovered=None)
+
+        needs_retry = await function()
+
+        self.assertTrue(needs_retry)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0]["service_name"], "grox-order-3010-abcdef")
+
+    async def test_no_unlinked_orders_does_not_request_retry(self):
+        function, _, pool, calls = self.make_recovery_namespace([], recovered=None)
+
+        needs_retry = await function()
+
+        self.assertFalse(needs_retry)
+        self.assertEqual(calls, [])
+        self.assertIn("ORDER BY order_id ASC", pool.connection.query)
+        self.assertIn("LIMIT $2", pool.connection.query)
+        self.assertEqual(pool.connection.fetch_calls[0][1], (0, 100))
+
+    async def test_recovered_service_is_persisted_and_does_not_request_retry(self):
+        row = {
+            "order_id": 3011,
+            "payload": {
+                "render_service_name": "grox-order-3011-abcdef",
+                "project_branch": "generated-projects/order_3011_abcdef",
+                "project_repo_path": "generated_projects/order_3011_abcdef",
+            },
+        }
+        function, _, pool, _ = self.make_recovery_namespace(
+            [row],
+            recovered={"id": "srv-3011", "url": "https://service.onrender.com"},
+        )
+
+        needs_retry = await function()
+
+        self.assertFalse(needs_retry)
+        self.assertEqual(len(pool.connection.executed), 1)
+        self.assertIn("DEPLOYMENT_RECOVERED", pool.connection.executed[0][0])
+        query, args = pool.connection.executed[0]
+        self.assertIn("AND status = 'INTERRUPTED'", query)
+        self.assertIn("COALESCE(payload->>'render_service_id', '') = ''", query)
+        self.assertIn("payload->>'render_service_id' = $3", query)
+        self.assertEqual(args[0], 3011)
+        self.assertEqual(args[2], "")
+
+    async def test_recovery_reads_multiple_bounded_pages(self):
+        def row(order_id):
+            return {
+                "order_id": order_id,
+                "payload": {
+                    "render_service_name": f"grox-order-{order_id}-abcdef",
+                    "project_branch": f"generated-projects/order_{order_id}_abcdef",
+                    "project_repo_path": f"generated_projects/order_{order_id}_abcdef",
+                },
+            }
+
+        function, _, pool, calls = self.make_recovery_namespace(
+            [row(3010)], recovered={"id": "srv", "url": "https://service.onrender.com"}
+        )
+        pool.connection.pages = [[row(3010)], [row(3020)]]
+        function.__globals__["RENDER_RECOVERY_PAGE_SIZE"] = 1
+        needs_retry = await function()
+
+        self.assertFalse(needs_retry)
+        self.assertEqual([call["service_name"] for call in calls], [
+            "grox-order-3010-abcdef", "grox-order-3020-abcdef"
+        ])
+        self.assertEqual([args[0] for _, args in pool.connection.fetch_calls], [0, 3010, 3020])
+        self.assertTrue(all("LIMIT $2" in query for query, _ in pool.connection.fetch_calls))
+
+    async def test_invalid_persisted_identity_is_logged_and_left_for_manual_review(self):
+        rows = [
+            {"order_id": 3014, "payload": "{not-json"},
+            {
+                "order_id": 3015,
+                "payload": {
+                    "render_service_name": "grox-order-3015-abcdef",
+                    "project_branch": "",
+                    "project_repo_path": "generated_projects/order_3015_abcdef",
+                },
+            },
+        ]
+        function, _, pool, calls = self.make_recovery_namespace(rows, recovered=None)
+
+        needs_retry = await function()
+
+        self.assertFalse(needs_retry)
+        self.assertEqual(calls, [])
+        self.assertEqual(pool.connection.executed, [])
+
+    async def test_transient_render_lookup_error_requests_bounded_retry(self):
+        row = {
+            "order_id": 3012,
+            "payload": {
+                "render_service_name": "grox-order-3012-abcdef",
+                "project_branch": "generated-projects/order_3012_abcdef",
+                "project_repo_path": "generated_projects/order_3012_abcdef",
+            },
+        }
+        function, _, pool, calls = self.make_recovery_namespace(
+            [row],
+            reconcile_error=RuntimeError("temporary Render API failure"),
+        )
+
+        needs_retry = await function()
+
+        self.assertTrue(needs_retry)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(pool.connection.executed, [])
+
+    async def test_mismatched_persisted_service_id_is_never_overwritten(self):
+        row = {
+            "order_id": 3013,
+            "payload": {
+                "render_service_name": "grox-order-3013-abcdef",
+                "project_branch": "generated-projects/order_3013_abcdef",
+                "project_repo_path": "generated_projects/order_3013_abcdef",
+                "render_service_id": "srv-original",
+            },
+        }
+        function, _, pool, _ = self.make_recovery_namespace(
+            [row],
+            recovered={"id": "srv-different", "url": "https://service.onrender.com"},
+        )
+
+        needs_retry = await function()
+
+        self.assertFalse(needs_retry)
+        self.assertEqual(pool.connection.executed, [])
+
+    async def test_retry_worker_repeats_reconciliation_after_temporary_not_found(self):
+        recovery_results = iter([True, False])
+        calls = []
+        delays = []
+
+        class FakeAsyncio:
+            CancelledError = asyncio.CancelledError
+
+            async def sleep(self, delay):
+                delays.append(delay)
+
+        async def recover():
+            result = next(recovery_results)
+            calls.append(result)
+            return result
+
+        async def verify():
+            return False
+
+        namespace = {
+            "RECOVERED_ORDER_VERIFY_MAX_ATTEMPTS": 3,
+            "RECOVERED_ORDER_VERIFY_RETRY_DELAYS": (0, 0),
+            "discord_ready": True,
+            "db_pool": object(),
+            "recover_unlinked_render_services": recover,
+            "verify_recovered_render_orders": verify,
+            "asyncio": FakeAsyncio(),
+        }
+        function = load_function("run_recovered_order_verification_with_retries", namespace)
+
+        await function()
+
+        self.assertEqual(calls, [True, False])
+        self.assertEqual(delays, [0])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -4,13 +4,18 @@ on:
   pull_request:
     branches: [main, "fix/**"]
   push:
-    branches: [main, "grox/**", "fix/**"]
+    branches: [main]
   workflow_dispatch:
+
+concurrency:
+  group: python-syntax-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   compile:
     name: Python ${{ matrix.python-version }}
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -30,8 +35,18 @@ jobs:
       - name: Verify installed dependency consistency
         run: python -m pip check
 
-      - name: Run generated-project validation tests
-        run: python -m unittest discover -s tests -v
+      - name: Run generated-project validation tests with hang diagnostics
+        run: |
+          python - <<'PY'
+          import faulthandler
+          import sys
+          import unittest
+
+          faulthandler.dump_traceback_later(180, repeat=True)
+          suite = unittest.defaultTestLoader.discover("tests")
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          sys.exit(not result.wasSuccessful())
+          PY
 
       - name: Compile every Python module
         run: python -m compileall -q .

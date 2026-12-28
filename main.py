@@ -545,287 +545,290 @@ async def initialize_database():
         )
 
 
+RENDER_RECOVERY_PAGE_SIZE = 100
+
+
 async def recover_unlinked_render_services():
-    """Link already-created Render services to orders after a lost Neon write."""
+    """Link already-created Render services using bounded keyset pagination."""
     if db_pool is None or not RENDER_API_KEY or not GITHUB_REPO:
-        return
+        return False
 
-    async with db_pool.acquire() as connection:
-        rows = await connection.fetch(
-            """
-            SELECT order_id, payload
-            FROM grox_orders
-            WHERE status = 'INTERRUPTED'
-              AND COALESCE(payload->>'render_service_name', '') <> ''
-              AND COALESCE(payload->>'project_repo_path', '') <> ''
-              AND COALESCE(payload->>'project_branch', '') <> ''
-            ORDER BY updated_at DESC
-            LIMIT 100
-            """
-        )
-
-    if not rows:
-        return
-
-    headers = {
-        "Authorization": f"Bearer {RENDER_API_KEY}",
-        "Accept": "application/json",
-    }
+    headers = {"Authorization": f"Bearer {RENDER_API_KEY}", "Accept": "application/json"}
     api_url = "https://api.render.com/v1"
     repo = validate_github_repo(GITHUB_REPO)
     timeout = aiohttp.ClientTimeout(total=30)
     recovered_count = 0
+    checked_count = 0
+    retry_needed = False
+    last_order_id = 0
 
     async with aiohttp.ClientSession(timeout=timeout) as session:
         async with session.get(f"{api_url}/owners", headers=headers) as response:
             if response.status != 200:
                 raise RuntimeError(f"Render owner lookup returned HTTP {response.status}.")
             owners_body = await response.text()
-
         try:
             owners_data = json.loads(owners_body)
         except json.JSONDecodeError as error:
             raise RuntimeError("Render owner lookup returned invalid JSON.") from error
-
         owner_id = render_owner_id_from_response(owners_data)
         if owner_id is None:
             raise RuntimeError("Render owner lookup returned no usable workspace ID.")
 
-        for row in rows:
-            payload = row["payload"]
-            if isinstance(payload, str):
+        while True:
+            async with db_pool.acquire() as connection:
+                rows = await connection.fetch(
+                    """
+                    SELECT order_id, payload
+                    FROM grox_orders
+                    WHERE status = 'INTERRUPTED'
+                      AND order_id > $1
+                      AND COALESCE(payload->>'render_service_name', '') <> ''
+                      AND COALESCE(payload->>'project_repo_path', '') <> ''
+                      AND COALESCE(payload->>'project_branch', '') <> ''
+                    ORDER BY order_id ASC
+                    LIMIT $2
+                    """,
+                    last_order_id, RENDER_RECOVERY_PAGE_SIZE,
+                )
+            if not rows:
+                break
+            page_last_order_id = rows[-1]["order_id"]
+            if page_last_order_id <= last_order_id:
+                raise RuntimeError("Render recovery pagination did not advance.")
+            checked_count += len(rows)
+
+            for row in rows:
+                payload = row["payload"]
+                if isinstance(payload, str):
+                    try:
+                        payload = json.loads(payload)
+                    except json.JSONDecodeError:
+                        print(
+                            f"[RENDER RECOVERY] Order #{row['order_id']} has invalid persisted "
+                            "payload; identity was left reserved for manual review."
+                        )
+                        continue
+                identity = render_recovery_identity_from_order(payload)
+                if identity is None:
+                    print(
+                        f"[RENDER RECOVERY] Order #{row['order_id']} has incomplete or invalid "
+                        "Render identity; left reserved for manual review."
+                    )
+                    continue
                 try:
-                    payload = json.loads(payload)
-                except json.JSONDecodeError:
-                    continue
-
-            identity = render_recovery_identity_from_order(payload)
-            if identity is None:
-                continue
-
-            try:
-                recovered = await reconcile_render_service(
-                    session,
-                    api_url,
-                    headers,
-                    service_name=identity["service_name"],
-                    owner_id=owner_id,
-                    repo=repo,
-                    branch=identity["branch"],
-                    root_dir=identity["root_dir"],
-                )
-                if recovered is None:
-                    continue
-
-                persisted_service_id = str(payload.get("render_service_id") or "").strip()
-                recovered_service_id = str(recovered.get("id") or "").strip()
-                if not recovered_service_id:
-                    raise RuntimeError("Render reconciliation returned no service ID.")
-                if persisted_service_id and persisted_service_id != recovered_service_id:
+                    recovered = await reconcile_render_service(
+                        session, api_url, headers,
+                        service_name=identity["service_name"], owner_id=owner_id,
+                        repo=repo, branch=identity["branch"], root_dir=identity["root_dir"],
+                    )
+                    if recovered is None:
+                        retry_needed = True
+                        continue
+                    persisted_service_id = str(payload.get("render_service_id") or "").strip()
+                    recovered_service_id = str(recovered.get("id") or "").strip()
+                    if not recovered_service_id:
+                        raise RuntimeError("Render reconciliation returned no service ID.")
+                    if persisted_service_id and persisted_service_id != recovered_service_id:
+                        print(
+                            f"[RENDER RECOVERY] Order #{row['order_id']} identity mismatch; "
+                            "persisted service ID was not overwritten."
+                        )
+                        continue
+                    async with db_pool.acquire() as connection:
+                        result = await connection.execute(
+                            """
+                            UPDATE grox_orders
+                            SET status = 'DEPLOYMENT_RECOVERED',
+                                payload = payload || $2::jsonb,
+                                updated_at = NOW()
+                            WHERE order_id = $1
+                              AND status = 'INTERRUPTED'
+                              AND (
+                                    COALESCE(payload->>'render_service_id', '') = ''
+                                    OR payload->>'render_service_id' = $3
+                              )
+                            """,
+                            row["order_id"],
+                            json.dumps(render_recovery_payload_updates(
+                                recovered_service_id, recovered.get("url")
+                            )),
+                            persisted_service_id,
+                        )
+                    if result.endswith(" 1"):
+                        recovered_count += 1
+                        print(f"[RENDER RECOVERY] Linked existing service to order #{row['order_id']}.")
+                except asyncio.CancelledError:
+                    raise
+                except Exception as error:
+                    retry_needed = True
                     print(
-                        f"[RENDER RECOVERY] Order #{row['order_id']} identity mismatch; "
-                        "persisted service ID was not overwritten."
+                        f"[RENDER RECOVERY] Order #{row['order_id']} unresolved "
+                        f"({type(error).__name__}); no service was created."
                     )
-                    continue
-
-                async with db_pool.acquire() as connection:
-                    result = await connection.execute(
-                        """
-                        UPDATE grox_orders
-                        SET status = 'DEPLOYMENT_RECOVERED',
-                            payload = payload || $2::jsonb,
-                            updated_at = NOW()
-                        WHERE order_id = $1
-                          AND status = 'INTERRUPTED'
-                          AND (
-                                COALESCE(payload->>'render_service_id', '') = ''
-                                OR payload->>'render_service_id' = $3
-                          )
-                        """,
-                        row["order_id"],
-                        json.dumps(render_recovery_payload_updates(
-                            recovered_service_id, recovered.get("url")
-                        )),
-                        persisted_service_id,
-                    )
-                if result.endswith(" 1"):
-                    recovered_count += 1
-                    print(
-                        f"[RENDER RECOVERY] Linked existing service to order #{row['order_id']}."
-                    )
-            except asyncio.CancelledError:
-                raise
-            except Exception as error:
-                print(
-                    f"[RENDER RECOVERY] Order #{row['order_id']} unresolved "
-                    f"({type(error).__name__}); no service was created."
-                )
+            last_order_id = page_last_order_id
+            if len(rows) < RENDER_RECOVERY_PAGE_SIZE:
+                break
 
     print(
-        f"[RENDER RECOVERY] Checked {len(rows)} unlinked order(s); "
-        f"recovered {recovered_count}."
+        f"[RENDER RECOVERY] Checked {checked_count} unlinked order(s); "
+        f"recovered {recovered_count}; retry_needed={retry_needed}."
     )
+    return retry_needed
 
 
 RECOVERED_ORDER_VERIFY_MAX_ATTEMPTS = 6
 RECOVERED_ORDER_VERIFY_RETRY_DELAYS = (60, 300, 900, 1800, 3600)
 
 
-async def verify_recovered_render_orders():
-    """Verify recovered Render deployments after Grox reconnects to Discord.
+RECOVERED_ORDER_VERIFY_PAGE_SIZE = 100
 
-    Return True when rows may need another bounded pass, False when the
-    queue is empty or Discord/database readiness is unavailable.
-    """
+
+async def verify_recovered_render_orders():
+    """Verify recovered deployments in bounded keyset-paginated batches."""
     if db_pool is None or not discord_ready:
         return False
 
     async with recovered_order_verification_lock:
-        try:
-            async with db_pool.acquire() as connection:
-                rows = await connection.fetch(
-                    """
-                    SELECT o.order_id, o.payload, r.bot_id
-                    FROM grox_orders AS o
-                    LEFT JOIN grox_discord_token_reservations AS r
-                      ON r.order_id = o.order_id
-                    WHERE o.status = 'DEPLOYMENT_RECOVERED'
-                    ORDER BY o.updated_at ASC
-                    LIMIT 100
-                    """
-                )
-        except asyncio.CancelledError:
-            raise
-        except Exception as error:
-            print(
-                "[RENDER RECOVERY VERIFY] Could not load recovered orders "
-                f"({type(error).__name__})."
-            )
-            return True
-
-        if not rows:
-            return False
-
-        for row in rows:
-            order_id = row["order_id"]
+        needs_retry = False
+        last_order_id = 0
+        while True:
             try:
-                payload = row["payload"]
-                if isinstance(payload, str):
-                    payload = json.loads(payload)
-                if not isinstance(payload, dict):
-                    raise ValueError("Recovered order payload is not an object.")
-
-                bot_id = row["bot_id"]
-                if not isinstance(bot_id, str) or not bot_id.isdigit():
-                    print(
-                        f"[RENDER RECOVERY VERIFY] Order #{order_id} has no "
-                        "valid reserved Discord application ID; left incomplete."
-                    )
-                    continue
-
-                allowed_fields = set(Order.__dataclass_fields__)
-                order_data = {
-                    key: value for key, value in payload.items()
-                    if key in allowed_fields
-                }
-                required_fields = {
-                    "order_id", "discord_message_id", "client_id", "client_name"
-                }
-                if not required_fields.issubset(order_data):
-                    print(
-                        f"[RENDER RECOVERY VERIFY] Order #{order_id} has an "
-                        "incomplete saved order record; left incomplete."
-                    )
-                    continue
-
-                thread_id = order_data.get("thread_id")
-                service_id = order_data.get("render_service_id")
-                service_url = order_data.get("deployment_url")
-                if (
-                    isinstance(thread_id, bool)
-                    or not str(thread_id or "").isdigit()
-                    or not isinstance(service_id, str)
-                    or not service_id.strip()
-                    or not isinstance(service_url, str)
-                    or not service_url.startswith("https://")
-                ):
-                    print(
-                        f"[RENDER RECOVERY VERIFY] Order #{order_id} is missing "
-                        "thread or Render identity data; left incomplete."
-                    )
-                    continue
-
-                order = Order(**order_data)
-                try:
-                    thread = await bot.fetch_channel(int(thread_id))
-                except (discord.NotFound, discord.Forbidden) as error:
-                    print(
-                        f"[RENDER RECOVERY VERIFY] Order #{order_id} Discord "
-                        f"thread unavailable ({type(error).__name__}); left incomplete."
-                    )
-                    continue
-
-                if not isinstance(thread, discord.Thread):
-                    print(
-                        f"[RENDER RECOVERY VERIFY] Order #{order_id} channel "
-                        "is not a Discord thread; left incomplete."
-                    )
-                    continue
-
-                ready = await wait_for_generated_service_ready(
-                    service_url,
-                    thread,
-                    service_id=service_id,
-                    require_discord_ready=True,
-                    health_path="/health" if is_bot2_project(order.task) else "/",
-                    expected_bot_id=bot_id,
-                    max_wait_seconds=120,
-                )
-                if not ready:
-                    print(
-                        f"[RENDER RECOVERY VERIFY] Order #{order_id} readiness "
-                        "not confirmed; left incomplete."
-                    )
-                    continue
-
                 async with db_pool.acquire() as connection:
-                    result = await connection.execute(
+                    rows = await connection.fetch(
                         """
-                        UPDATE grox_orders
-                        SET status = 'COMPLETED',
-                            payload = jsonb_set(
-                                payload, '{status}', to_jsonb('COMPLETED'::text), true
-                            ),
-                            updated_at = NOW()
-                        WHERE order_id = $1
-                          AND status = 'DEPLOYMENT_RECOVERED'
+                        SELECT o.order_id, o.payload, r.bot_id
+                        FROM grox_orders AS o
+                        LEFT JOIN grox_discord_token_reservations AS r
+                          ON r.order_id = o.order_id
+                        WHERE o.status = 'DEPLOYMENT_RECOVERED'
+                          AND o.order_id > $1
+                        ORDER BY o.order_id ASC
+                        LIMIT $2
                         """,
-                        order_id,
-                    )
-
-                if result.endswith(" 1"):
-                    order.status = "COMPLETED"
-                    await notify_order_progress(thread, completed_message(order))
-                    print(
-                        f"[RENDER RECOVERY VERIFY] Order #{order_id} completed "
-                        "after Render and Discord identity verification."
-                    )
-                else:
-                    print(
-                        f"[RENDER RECOVERY VERIFY] Order #{order_id} changed "
-                        "during verification; completion update skipped."
+                        last_order_id, RECOVERED_ORDER_VERIFY_PAGE_SIZE,
                     )
             except asyncio.CancelledError:
                 raise
             except Exception as error:
                 print(
-                    f"[RENDER RECOVERY VERIFY] Order #{order_id} failed safely "
-                    f"({type(error).__name__}); left incomplete."
+                    "[RENDER RECOVERY VERIFY] Could not load recovered orders "
+                    f"({type(error).__name__})."
                 )
+                return True
+            if not rows:
+                break
+            page_last_order_id = rows[-1]["order_id"]
+            if page_last_order_id <= last_order_id:
+                print("[RENDER RECOVERY VERIFY] Pagination did not advance; stopped safely.")
+                return True
 
-        # Some orders may still need another pass (e.g. the generated bot
-        # has not yet been invited to a guild). The caller bounds retries.
-        return True
+            for row in rows:
+                order_id = row["order_id"]
+                try:
+                    payload = row["payload"]
+                    if isinstance(payload, str):
+                        payload = json.loads(payload)
+                    if not isinstance(payload, dict):
+                        raise ValueError("Recovered order payload is not an object.")
+                    bot_id = row["bot_id"]
+                    if not isinstance(bot_id, str) or not bot_id.isdigit():
+                        print(
+                            f"[RENDER RECOVERY VERIFY] Order #{order_id} has no "
+                            "valid reserved Discord application ID; left incomplete."
+                        )
+                        continue
+                    allowed_fields = set(Order.__dataclass_fields__)
+                    order_data = {key: value for key, value in payload.items() if key in allowed_fields}
+                    required_fields = {"order_id", "discord_message_id", "client_id", "client_name"}
+                    if not required_fields.issubset(order_data):
+                        print(
+                            f"[RENDER RECOVERY VERIFY] Order #{order_id} has an "
+                            "incomplete saved order record; left incomplete."
+                        )
+                        continue
+                    thread_id = order_data.get("thread_id")
+                    service_id = order_data.get("render_service_id")
+                    service_url = order_data.get("deployment_url")
+                    if (
+                        isinstance(thread_id, bool)
+                        or not str(thread_id or "").isdigit()
+                        or not isinstance(service_id, str)
+                        or not service_id.strip()
+                        or not isinstance(service_url, str)
+                        or not service_url.startswith("https://")
+                    ):
+                        print(
+                            f"[RENDER RECOVERY VERIFY] Order #{order_id} is missing "
+                            "thread or Render identity data; left incomplete."
+                        )
+                        continue
+                    order = Order(**order_data)
+                    try:
+                        thread = await bot.fetch_channel(int(thread_id))
+                    except (discord.NotFound, discord.Forbidden) as error:
+                        print(
+                            f"[RENDER RECOVERY VERIFY] Order #{order_id} Discord "
+                            f"thread unavailable ({type(error).__name__}); left incomplete."
+                        )
+                        continue
+                    if not isinstance(thread, discord.Thread):
+                        print(
+                            f"[RENDER RECOVERY VERIFY] Order #{order_id} channel "
+                            "is not a Discord thread; left incomplete."
+                        )
+                        continue
+                    ready = await wait_for_generated_service_ready(
+                        service_url, thread, service_id=service_id,
+                        require_discord_ready=True,
+                        health_path="/health" if is_bot2_project(order.task) else "/",
+                        expected_bot_id=bot_id, max_wait_seconds=120,
+                    )
+                    if not ready:
+                        needs_retry = True
+                        print(
+                            f"[RENDER RECOVERY VERIFY] Order #{order_id} readiness "
+                            "not confirmed; left incomplete and queued for another bounded check."
+                        )
+                        continue
+                    async with db_pool.acquire() as connection:
+                        result = await connection.execute(
+                            """
+                            UPDATE grox_orders
+                            SET status = 'COMPLETED',
+                                payload = jsonb_set(
+                                    payload, '{status}', to_jsonb('COMPLETED'::text), true
+                                ),
+                                updated_at = NOW()
+                            WHERE order_id = $1
+                              AND status = 'DEPLOYMENT_RECOVERED'
+                            """,
+                            order_id,
+                        )
+                    if result.endswith(" 1"):
+                        order.status = "COMPLETED"
+                        await notify_order_progress(thread, completed_message(order))
+                        print(
+                            f"[RENDER RECOVERY VERIFY] Order #{order_id} completed "
+                            "after Render and Discord identity verification."
+                        )
+                    else:
+                        print(
+                            f"[RENDER RECOVERY VERIFY] Order #{order_id} changed "
+                            "during verification; completion update skipped."
+                        )
+                except asyncio.CancelledError:
+                    raise
+                except Exception as error:
+                    needs_retry = True
+                    print(
+                        f"[RENDER RECOVERY VERIFY] Order #{order_id} failed safely "
+                        f"({type(error).__name__}); left incomplete and queued for another bounded check."
+                    )
+            last_order_id = page_last_order_id
+            if len(rows) < RECOVERED_ORDER_VERIFY_PAGE_SIZE:
+                break
+        return needs_retry
 
 
 async def run_recovered_order_verification_with_retries():
@@ -833,8 +836,18 @@ async def run_recovered_order_verification_with_retries():
     for attempt in range(RECOVERED_ORDER_VERIFY_MAX_ATTEMPTS):
         if not discord_ready or db_pool is None:
             return
-        needs_retry = await verify_recovered_render_orders()
-        if not needs_retry:
+        try:
+            needs_reconciliation_retry = await recover_unlinked_render_services()
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            needs_reconciliation_retry = True
+            print(
+                "[RENDER RECOVERY] Reconciliation pass failed "
+                f"({type(error).__name__}); will retry within the bounded window."
+            )
+        needs_verification_retry = await verify_recovered_render_orders()
+        if not (needs_reconciliation_retry or needs_verification_retry):
             return
         if attempt >= RECOVERED_ORDER_VERIFY_MAX_ATTEMPTS - 1:
             break
@@ -845,6 +858,11 @@ async def run_recovered_order_verification_with_retries():
             f"in {delay}s."
         )
         await asyncio.sleep(delay)
+
+    print(
+        "[RENDER RECOVERY] Bounded reconciliation window ended; "
+        "unresolved Render identities remain reserved for manual review."
+    )
 
 
 def _on_recovered_order_verification_done(task: asyncio.Task) -> None:

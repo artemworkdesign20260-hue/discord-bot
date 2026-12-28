@@ -46,8 +46,15 @@ class FakeConnection:
     async def __aexit__(self, exc_type, exc, tb):
         return False
 
-    async def fetch(self, query):
+    async def fetch(self, query, *args):
         self.fetch_query = query
+        self.fetch_calls = getattr(self, "fetch_calls", [])
+        self.fetch_calls.append((query, args))
+        pages = getattr(self, "pages", None)
+        if pages is not None:
+            return pages.pop(0) if pages else []
+        if args and args[0] not in (None, 0):
+            return []
         return self.rows
 
     async def execute(self, query, order_id):
@@ -136,6 +143,7 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
             "Order": FakeOrder,
             "discord": FakeDiscord,
             "db_pool": pool,
+            "RECOVERED_ORDER_VERIFY_PAGE_SIZE": 100,
             "discord_ready": ready,
             "recovered_order_verification_lock": asyncio.Lock(),
             "bot": bot,
@@ -146,6 +154,36 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
         }
         function = load_verification_function(namespace)
         return function, pool, bot, readiness_calls, notifications
+
+    async def test_verification_query_does_not_starve_orders_after_first_hundred(self):
+        function, pool, _bot, _calls, _notifications = self.make_namespace([])
+
+        needs_retry = await function()
+
+        self.assertFalse(needs_retry)
+        query = pool.connection.fetch_query
+        self.assertIn("ORDER BY o.order_id ASC", query)
+        self.assertIn("o.order_id > $1", query)
+        self.assertIn("LIMIT $2", query)
+        self.assertEqual(pool.connection.fetch_calls[0][1], (0, 100))
+
+    async def test_verification_reads_multiple_bounded_pages(self):
+        first = valid_row()
+        second = valid_row()
+        second["order_id"] = 3002
+        second["payload"] = dict(first["payload"], order_id=3002, thread_id=6002)
+        function, pool, bot, _calls, notifications = self.make_namespace([first])
+        pool.connection.pages = [[first], [second]]
+        function.__globals__["RECOVERED_ORDER_VERIFY_PAGE_SIZE"] = 1
+
+        needs_retry = await function()
+
+        self.assertFalse(needs_retry)
+        self.assertEqual(bot.fetched, [6001, 6002])
+        self.assertEqual([args[0] for _, args in pool.connection.fetch_calls], [0, 3001, 3002])
+        self.assertEqual(len(pool.connection.executed), 2)
+        self.assertEqual(notifications, ["completed 3001", "completed 3002"])
+        self.assertTrue(all("LIMIT $2" in query for query, _ in pool.connection.fetch_calls))
 
     async def test_missing_reserved_bot_id_fails_closed(self):
         function, pool, bot, calls, _notifications = self.make_namespace([
@@ -163,8 +201,21 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
             [valid_row()], fetch_error=FakeDiscord.NotFound()
         )
 
-        await function()
+        needs_retry = await function()
 
+        self.assertFalse(needs_retry)
+        self.assertEqual(bot.fetched, [6001])
+        self.assertEqual(calls, [])
+        self.assertEqual(pool.connection.executed, [])
+
+    async def test_transient_discord_thread_lookup_error_requests_retry(self):
+        function, pool, bot, calls, _notifications = self.make_namespace(
+            [valid_row()], fetch_error=RuntimeError("temporary Discord API failure")
+        )
+
+        needs_retry = await function()
+
+        self.assertTrue(needs_retry)
         self.assertEqual(bot.fetched, [6001])
         self.assertEqual(calls, [])
         self.assertEqual(pool.connection.executed, [])
@@ -174,8 +225,9 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
             [valid_row()], readiness=False
         )
 
-        await function()
+        needs_retry = await function()
 
+        self.assertTrue(needs_retry)
         self.assertEqual(calls[0][1]["expected_bot_id"], "123456789012345678")
         self.assertEqual(pool.connection.executed, [])
 
@@ -184,8 +236,9 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
             [valid_row()], readiness=True
         )
 
-        await function()
+        needs_retry = await function()
 
+        self.assertFalse(needs_retry)
         self.assertEqual(bot.fetched, [6001])
         self.assertEqual(calls[0][0], "https://generated.example.onrender.com")
         self.assertTrue(calls[0][1]["require_discord_ready"])
