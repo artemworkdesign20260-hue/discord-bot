@@ -5,9 +5,11 @@ on:
     branches:
       - fix/grox-audit-claude-2026-12-27
       - fix/grox-universal-discord-sandbox-2026-12-28
+      - "fix/**"
   pull_request:
     branches:
       - main
+      - "fix/**"
 
 permissions:
   contents: read
