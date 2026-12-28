@@ -1437,6 +1437,18 @@ class GeneratedProjectValidationTests(unittest.TestCase):
                 errors = validate_generated_project(files, require_discord=True)
                 self.assertTrue(any("мереж" in error for error in errors))
 
+    def test_rejects_sys_modules_escape(self):
+        for source in (
+            "import sys\\nimport os\\nsys.modules['os'].system('echo unsafe')\\n",
+            "import sys as runtime\\nruntime.modules['subprocess']\\n",
+            "import sys\\nmodules = sys.modules\\n",
+        ):
+            with self.subTest(source=source):
+                files = self.valid_files()
+                files["helpers.py"] = source
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any("sys.modules" in error for error in errors))
+
     def test_rejects_low_level_process_and_import_escape_modules(self):
         for source in (
             "import posix\n",
