@@ -3856,9 +3856,33 @@ def validate_generated_project(
                     and isinstance(node.func.value, ast.Name)
                     and node.func.value.id in builtins_aliases
                 )
-            ) and len(node.args) >= 2 and isinstance(node.args[0], ast.Name) and node.args[0].id in sys_aliases and static_string_value(node.args[1]) == "modules":
+            ) and len(node.args) >= 2 and isinstance(node.args[0], ast.Name) and node.args[0].id in sys_aliases and (
+                static_string_value(node.args[1]) == "modules"
+                or static_string_value(node.args[1]) is None
+            ):
                 errors.append(
                     f"У {filename} заборонено динамічний доступ до sys.modules через getattr()."
+                )
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Call)
+                and (
+                    (
+                        isinstance(node.func.func, ast.Name)
+                        and node.func.func.id in attrgetter_aliases
+                    )
+                    or (
+                        isinstance(node.func.func, ast.Attribute)
+                        and node.func.func.attr == "attrgetter"
+                        and isinstance(node.func.func.value, ast.Name)
+                        and node.func.func.value.id in operator_aliases
+                    )
+                )
+                and any(static_string_value(argument) == "modules" for argument in node.func.args)
+                and any(isinstance(argument, ast.Name) and argument.id in sys_aliases for argument in node.args)
+            ):
+                errors.append(
+                    f"У {filename} заборонено отримувати sys.modules через operator.attrgetter()."
                 )
             if isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Constant) and node.slice.value == "modules":
                 receiver = node.value
