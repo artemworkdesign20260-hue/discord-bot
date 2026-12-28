@@ -3,7 +3,10 @@ import asyncio
 from pathlib import Path
 import unittest
 
-from render_deploy import select_render_service_candidate
+from render_deploy import (
+    render_recovery_identity_from_order,
+    select_render_service_candidate,
+)
 
 
 def load_reconcile_function(namespace):
@@ -58,6 +61,30 @@ class FakeSession:
 
 
 class RenderReconciliationPaginationTests(unittest.IsolatedAsyncioTestCase):
+    def test_recovery_identity_rejects_whitespace_padded_components(self):
+        valid = {
+            "render_service_name": "grox-order-1",
+            "project_repo_path": "generated_projects/order_1",
+            "project_branch": "generated-projects/order_1",
+        }
+        self.assertEqual(
+            render_recovery_identity_from_order(valid),
+            {
+                "service_name": "grox-order-1",
+                "root_dir": "generated_projects/order_1",
+                "branch": "generated-projects/order_1",
+            },
+        )
+        for field in (
+            "render_service_name",
+            "project_repo_path",
+            "project_branch",
+        ):
+            with self.subTest(field=field):
+                padded = dict(valid)
+                padded[field] = f" {padded[field]} "
+                self.assertIsNone(render_recovery_identity_from_order(padded))
+
     def make_function(self, session):
         namespace = {
             "select_render_service_candidate": select_render_service_candidate,
