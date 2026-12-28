@@ -3567,6 +3567,8 @@ def validate_generated_project(
             "subprocess_shell",
         }
         dangerous_process_aliases = set()
+        process_pool_aliases = set()
+        concurrent_futures_aliases = {"concurrent"}
         dangerous_os_aliases = set()
         dangerous_builtin_aliases = set(dangerous_builtin_functions)
         builtins_aliases = {"builtins"}
@@ -3591,6 +3593,10 @@ def validate_generated_project(
                         operator_aliases.add(alias.asname or "operator")
                     elif alias.name == "importlib" or alias.name.startswith("importlib."):
                         importlib_aliases.add(alias.asname or alias.name.split(".", 1)[0])
+                    elif alias.name == "concurrent.futures":
+                        concurrent_futures_aliases.add(alias.asname or "concurrent")
+                    elif alias.name == "concurrent.futures.process":
+                        errors.append(f"У {filename} заборонено імпорт модуля створення процесів concurrent.futures.process.")
             elif isinstance(node, ast.ImportFrom) and node.module == "operator":
                 for alias in node.names:
                     if alias.name == "attrgetter":
@@ -3599,6 +3605,10 @@ def validate_generated_project(
                 for alias in node.names:
                     if alias.name == "import_module":
                         import_module_aliases.add(alias.asname or alias.name)
+            elif isinstance(node, ast.ImportFrom) and node.module in {"concurrent.futures", "concurrent.futures.process"}:
+                for alias in node.names:
+                    if alias.name == "ProcessPoolExecutor":
+                        process_pool_aliases.add(alias.asname or alias.name)
             elif isinstance(node, ast.ImportFrom) and node.module == "os":
                 for alias in node.names:
                     if alias.name == "getenv":
@@ -4118,6 +4128,23 @@ def validate_generated_project(
 
             if isinstance(node, ast.Call):
                 function = node.func
+                if (
+                    isinstance(function, ast.Name)
+                    and function.id in process_pool_aliases
+                ) or (
+                    isinstance(function, ast.Attribute)
+                    and function.attr == "ProcessPoolExecutor"
+                    and (
+                        (isinstance(function.value, ast.Name) and function.value.id in concurrent_futures_aliases)
+                        or (
+                            isinstance(function.value, ast.Attribute)
+                            and function.value.attr == "futures"
+                            and isinstance(function.value.value, ast.Name)
+                            and function.value.value.id in concurrent_futures_aliases
+                        )
+                    )
+                ):
+                    errors.append(f"У {filename} заборонено створення дочірніх процесів через ProcessPoolExecutor.")
                 if (
                     isinstance(function, ast.Name)
                     and function.id in aiohttp_client_aliases
