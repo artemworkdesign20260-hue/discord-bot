@@ -602,7 +602,6 @@ async def recover_unlinked_render_services():
                             'render_recovery_claim_until_epoch',
                             EXTRACT(EPOCH FROM NOW() + ($3 * INTERVAL '1 minute'))
                         ),
-                        updated_at = NOW()
                     FROM candidates
                     WHERE orders.order_id = candidates.order_id
                     RETURNING orders.order_id, orders.payload
@@ -751,7 +750,6 @@ async def verify_recovered_render_orders():
                                 'recovered_verify_claim_until_epoch',
                                 EXTRACT(EPOCH FROM NOW() + ($3 * INTERVAL '1 minute'))
                             ),
-                            updated_at = NOW()
                         FROM candidates
                         LEFT JOIN LATERAL (
                             SELECT COUNT(*) AS reservation_count, MIN(bot_id) AS bot_id
@@ -772,18 +770,27 @@ async def verify_recovered_render_orders():
                 )
                 return True
             if not rows:
-                async with db_pool.acquire() as connection:
-                    pending_claims = await connection.fetchval(
-                        """
-                        SELECT EXISTS (
-                            SELECT 1
-                            FROM grox_orders
-                            WHERE status = 'DEPLOYMENT_RECOVERED'
-                              AND order_id > $1
+                try:
+                    async with db_pool.acquire() as connection:
+                        pending_claims = await connection.fetchval(
+                            """
+                            SELECT EXISTS (
+                                SELECT 1
+                                FROM grox_orders
+                                WHERE status = 'DEPLOYMENT_RECOVERED'
+                                  AND order_id > $1
+                            )
+                            """,
+                            last_order_id,
                         )
-                        """,
-                        last_order_id,
+                except asyncio.CancelledError:
+                    raise
+                except Exception as error:
+                    print(
+                        "[RENDER RECOVERY VERIFY] Could not inspect pending leased orders "
+                        f"({type(error).__name__})."
                     )
+                    return True
                 needs_retry = needs_retry or bool(pending_claims)
                 break
             rows = sorted(rows, key=lambda row: row["order_id"])
