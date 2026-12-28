@@ -45,7 +45,7 @@ class FakeCreationError(Exception):
 def load_build_function(state, *, readiness=True, publish_error=None,
                         render_error=None, persist_error_on_call=None,
                         generated_groq_key=None, request_token_value=("separate-discord-token", "123456789012345678"),
-                        bot2=False, sandbox_result=None):
+                        bot2=False, sandbox_result=None, database_required=False):
     source_path = Path(__file__).resolve().parents[1] / "main.py"
     tree = ast.parse(source_path.read_text(encoding="utf-8"))
     function = next(
@@ -154,6 +154,7 @@ def load_build_function(state, *, readiness=True, publish_error=None,
         "deploy_project_to_render": deploy,
         "wait_for_generated_service_ready": wait_ready,
         "requires_groq_api_key": lambda _files: False,
+        "requires_database_url": lambda _files: database_required,
         "validate_github_repo": lambda _repo: "owner/projects",
         "generated_project_branch": lambda _root, _prefix: "generated-projects/order_test",
         "is_bot2_project": lambda _task: bot2,
@@ -243,6 +244,14 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
         self.assertIn("sandbox", names)
         self.assertIn("release_token", names)
         self.assertNotIn("deploy", names)
+
+    async def test_regular_bot_requiring_database_stops_before_token_or_publish(self):
+        state = {"events": [], "notifications": []}
+        function = load_build_function(state, database_required=True)
+        result = await function(self.make_order(), FakeThread())
+        self.assertFalse(result)
+        self.assertEqual(state["events"], [("generate",)])
+        self.assertTrue(any("DATABASE_URL" in message for message in state["notifications"]))
 
     async def test_missing_token_stops_before_reservation_publish_and_render(self):
         result, state = await self.run_build(request_token_value=None)
