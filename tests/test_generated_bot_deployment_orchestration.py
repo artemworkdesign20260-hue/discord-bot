@@ -269,6 +269,28 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
         self.assertNotIn("publish", names)
         self.assertNotIn("reserve_token", names)
 
+    async def test_existing_publication_identity_blocks_replay_before_generation(self):
+        state = {"events": [], "notifications": []}
+        function = load_build_function(state)
+        order = self.make_order()
+        order.project_repo_path = "generated_projects/order_12_ab12cd"
+        order.project_branch = "generated-projects/order_12_ab12cd"
+
+        result = await function(order, FakeThread())
+
+        self.assertFalse(result)
+        self.assertEqual(order.error_type, "ExistingPublicationIdentity")
+        self.assertEqual(
+            order.error_stage, "publication_recovery_manual_review"
+        )
+        names = [event[0] for event in state["events"]]
+        self.assertNotIn("generate", names)
+        self.assertNotIn("request_token", names)
+        self.assertNotIn("reserve_token", names)
+        self.assertNotIn("publish", names)
+        self.assertNotIn("sandbox", names)
+        self.assertNotIn("deploy", names)
+
     async def test_github_publish_failure_never_creates_render_service(self):
         result, state = await self.run_build(
             publish_error=RuntimeError("GitHub unavailable")
