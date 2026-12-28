@@ -232,7 +232,7 @@ class SandboxWorkflowHardeningTests(unittest.TestCase):
             )
 
             def write_lock(_report, lock_path):
-                lock_path.write_text("aiohttp==3.14.5 --hash=sha256:" + "a" * 64 + "\\n")
+                lock_path.write_text("aiohttp==3.14.5 --hash=sha256:" + "a" * 64 + "\n")
                 return 1
 
             with (
