@@ -183,6 +183,7 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("candidate.payload->>'client_id' = candidate.client_id::text", query)
         self.assertIn("reservation.reservation_count = 1", query)
         self.assertIn("reservation.bot_id !~ '[^0-9]'", query)
+        self.assertIn("LENGTH(reservation.bot_id) BETWEEN 17 AND 20", query)
         self.assertIn("FOR UPDATE OF candidate SKIP LOCKED", query)
         self.assertEqual(pool.connection.fetch_calls[0][1], (0, 5, 20))
 
