@@ -72,10 +72,16 @@ class FakeConnection:
 
     async def fetchrow(self, query, *args):
         self.fetchrow_calls.append((query, args))
+        if not self.return_row:
+            return None
         payload = dict(self.payload)
         payload["sandbox_recovery_claim_until_epoch"] = args[0] + args[1]
         self.claimed_payload = payload
         return {"order_id": 41, "payload": payload}
+
+    async def fetchval(self, query, *args):
+        self.fetchval_calls.append((query, args))
+        return self.pending_exists
 
     async def execute(self, query, *args):
         self.execute_calls.append((query, args))
@@ -253,7 +259,10 @@ class SandboxRecoveryTests(unittest.IsolatedAsyncioTestCase):
         query, args = connection.execute_calls[0]
         self.assertIn("invalid_persisted_sandbox_checkpoint", query)
         self.assertIn("sandbox_recovery_manual_review", query)
-        self.assertEqual(args, (41, "a" * 32, "12345"))
+        self.assertEqual(
+            args,
+            (41, "a" * 32, str(connection.claimed_payload["sandbox_recovery_claim_until_epoch"])),
+        )
 
     async def test_missing_github_credentials_does_not_claim_or_mutate_orders(self):
         function, connection, _calls = self.make_namespace(token="")
