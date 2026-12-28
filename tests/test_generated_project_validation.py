@@ -1444,6 +1444,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "import sys\nmodules = sys.modules\n",
             "from sys import modules\nmodules['os'].system('echo unsafe')\n",
             "from sys import modules as loaded\nloaded['subprocess']\n",
+            "from sys import *\nmodules['os'].system('echo unsafe')\n",
         ):
             with self.subTest(source=source):
                 files = self.valid_files()
