@@ -857,8 +857,8 @@ def _on_recovered_order_verification_done(task: asyncio.Task) -> None:
             schedule_recovered_order_verification()
 
 
-def schedule_recovered_order_verification():
-    """Schedule a recovery pass, retaining requests made during an active pass."""
+def schedule_recovered_order_verification(force_followup: bool = False):
+    """Schedule a recovery pass; only durable new work requests a follow-up."""
     global recovered_order_verification_task, recovered_order_verification_requested
     if not discord_ready or db_pool is None:
         return
@@ -866,7 +866,8 @@ def schedule_recovered_order_verification():
         recovered_order_verification_task is not None
         and not recovered_order_verification_task.done()
     ):
-        recovered_order_verification_requested = True
+        if force_followup:
+            recovered_order_verification_requested = True
         return
 
     recovered_order_verification_requested = False
@@ -6421,7 +6422,7 @@ async def persist_render_readiness_retry(order: Order) -> None:
     """Persist the pending state before scheduling checks of the existing service."""
     mark_render_readiness_pending(order)
     await save_order(order)
-    schedule_recovered_order_verification()
+    schedule_recovered_order_verification(force_followup=True)
 
 
 async def build_and_deploy_software_bot(
