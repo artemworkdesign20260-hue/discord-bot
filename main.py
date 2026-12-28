@@ -886,36 +886,29 @@ async def verify_recovered_render_orders():
                             """
                             SELECT EXISTS (
                                 SELECT 1
-                                FROM grox_orders
-                                WHERE status = 'DEPLOYMENT_RECOVERED'
-                                  AND jsonb_typeof(payload) = 'object'
-                                  AND payload ?& ARRAY[
+                                FROM grox_orders AS candidate
+                                CROSS JOIN LATERAL (
+                                    SELECT COUNT(*) AS reservation_count, MIN(bot_id) AS bot_id
+                                    FROM grox_discord_token_reservations
+                                    WHERE order_id = candidate.order_id
+                                ) AS reservation
+                                WHERE candidate.status = 'DEPLOYMENT_RECOVERED'
+                                  AND jsonb_typeof(candidate.payload) = 'object'
+                                  AND candidate.payload ?& ARRAY[
                                       'order_id', 'discord_message_id', 'client_id', 'client_name'
                                   ]
-                                  AND payload->>'order_id' = grox_orders.order_id::text
-                                  AND payload->>'discord_message_id' = grox_orders.discord_message_id::text
-                                  AND payload->>'client_id' = grox_orders.client_id::text
-                                  AND jsonb_typeof(payload->'client_name') = 'string'
-                                  AND COALESCE(payload->>'client_name', '') <> ''
-                                  AND COALESCE(payload->>'thread_id', '') <> ''
-                                  AND COALESCE(payload->>'thread_id', '') !~ '[^0-9]'
-                                  AND COALESCE(payload->>'render_service_id', '') <> ''
-                                  AND COALESCE(payload->>'deployment_url', '') LIKE 'https://%'
-                                  AND (
-                                      SELECT COUNT(*)
-                                      FROM grox_discord_token_reservations
-                                      WHERE order_id = grox_orders.order_id
-                                  ) = 1
-                                  AND (
-                                      SELECT MIN(bot_id)
-                                      FROM grox_discord_token_reservations
-                                      WHERE order_id = grox_orders.order_id
-                                  ) <> ''
-                                  AND (
-                                      SELECT MIN(bot_id)
-                                      FROM grox_discord_token_reservations
-                                      WHERE order_id = grox_orders.order_id
-                                  ) !~ '[^0-9]'
+                                  AND candidate.payload->>'order_id' = candidate.order_id::text
+                                  AND candidate.payload->>'discord_message_id' = candidate.discord_message_id::text
+                                  AND candidate.payload->>'client_id' = candidate.client_id::text
+                                  AND jsonb_typeof(candidate.payload->'client_name') = 'string'
+                                  AND COALESCE(candidate.payload->>'client_name', '') <> ''
+                                  AND COALESCE(candidate.payload->>'thread_id', '') <> ''
+                                  AND COALESCE(candidate.payload->>'thread_id', '') !~ '[^0-9]'
+                                  AND COALESCE(candidate.payload->>'render_service_id', '') <> ''
+                                  AND COALESCE(candidate.payload->>'deployment_url', '') LIKE 'https://%'
+                                  AND reservation.reservation_count = 1
+                                  AND COALESCE(reservation.bot_id, '') <> ''
+                                  AND reservation.bot_id !~ '[^0-9]'
                                   -- Include structurally valid rows temporarily locked before a lease commits.
                                   -- Exclude records already known to require manual review.
                             )
