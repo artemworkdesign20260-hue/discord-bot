@@ -370,6 +370,28 @@ class RenderPayloadTests(unittest.TestCase):
             with self.subTest(source=source):
                 self.assertTrue(requires_groq_api_key({"main.py": source}))
 
+    def test_requires_database_url_when_python_reads_it(self):
+        from render_deploy import requires_database_url
+        self.assertTrue(requires_database_url({
+            "main.py": 'import os\\nDATABASE_URL = os.getenv("DATABASE_URL")'
+        }))
+
+    def test_requires_database_url_through_environ_alias(self):
+        from render_deploy import requires_database_url
+        self.assertTrue(requires_database_url({
+            "main.py": (
+                "from os import environ as env\\n"
+                "DATABASE_URL = env.get('DATABASE_URL')"
+            )
+        }))
+
+    def test_does_not_require_database_url_for_readme_or_comments(self):
+        from render_deploy import requires_database_url
+        self.assertFalse(requires_database_url({
+            "README.md": "DATABASE_URL is only needed for a separate database",
+            "main.py": "# DATABASE_URL\\nprint('no database')"
+        }))
+
     def test_does_not_require_groq_key_for_readme_mention(self):
         self.assertFalse(requires_groq_api_key({"README.md": "Set GROQ_API_KEY if needed"}))
 
