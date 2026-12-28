@@ -380,8 +380,8 @@ class GeneratedProjectValidationTests(unittest.TestCase):
 
     def test_accepts_known_third_party_import_when_declared(self):
         files = self.valid_files()
-        files["main.py"] = files["main.py"].replace("import asyncio\n", "import asyncio\nimport requests\n")
-        files["requirements.txt"] += "requests==2.32.5\n"
+        files["main.py"] = files["main.py"].replace("import asyncio\n", "import asyncio\nimport dateutil\n")
+        files["requirements.txt"] += "python-dateutil==2.9.0.post0\n"
         self.assertEqual(validate_generated_project(files, require_discord=True), [])
 
     def test_rejects_missing_discord_dependency(self):
