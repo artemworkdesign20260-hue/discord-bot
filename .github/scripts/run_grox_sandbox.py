@@ -197,9 +197,8 @@ def run_project_self_test(project_dir: Path, generated_root: Path) -> None:
             (
                 "set -eu; "
                 "python -m venv /tmp/venv; "
-                "/tmp/venv/bin/python -m pip install --no-index "
-                "--find-links=/wheelhouse --disable-pip-version-check "
-                "--no-input -r /src/requirements.txt; "
+                "/tmp/venv/bin/python -m pip install --no-index --no-deps "
+                "--disable-pip-version-check --no-input /wheelhouse/*.whl; "
                 "/tmp/venv/bin/python -I /src/main.py --self-test"
             ),
         ]
