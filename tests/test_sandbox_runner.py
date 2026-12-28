@@ -161,7 +161,7 @@ class SandboxDispatchTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_rejects_dispatch_permission_failure(self):
         session = FakeSession(post_response=FakeResponse(403))
-        with self.assertRaisesRegex(RuntimeError, "dispatch"):
+        with self.assertRaisesRegex(RuntimeError, "Contents: write"):
             await run_generated_project_self_test(
                 session, API, HEADERS, REPO, BRANCH, PATH, COMMIT, REQUEST
             )
@@ -169,7 +169,7 @@ class SandboxDispatchTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_rejects_status_permission_failure(self):
         session = FakeSession(get_responses=[FakeResponse(403)])
-        with self.assertRaisesRegex(RuntimeError, "status lookup"):
+        with self.assertRaisesRegex(RuntimeError, "Actions: read"):
             await run_generated_project_self_test(
                 session, API, HEADERS, REPO, BRANCH, PATH, COMMIT, REQUEST
             )
