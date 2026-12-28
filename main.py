@@ -616,13 +616,11 @@ async def recover_unlinked_render_services():
                             SELECT 1
                             FROM grox_orders
                             WHERE status = 'INTERRUPTED'
-                              AND order_id > $1
                               AND COALESCE(payload->>'render_service_name', '') <> ''
                               AND COALESCE(payload->>'project_repo_path', '') <> ''
                               AND COALESCE(payload->>'project_branch', '') <> ''
                         )
                         """,
-                        last_order_id,
                     )
                 retry_needed = retry_needed or bool(pending_claims)
                 break
@@ -778,10 +776,8 @@ async def verify_recovered_render_orders():
                                 SELECT 1
                                 FROM grox_orders
                                 WHERE status = 'DEPLOYMENT_RECOVERED'
-                                  AND order_id > $1
                             )
                             """,
-                            last_order_id,
                         )
                 except asyncio.CancelledError:
                     raise
