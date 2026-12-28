@@ -146,7 +146,7 @@ class UnlinkedRenderReconciliationTests(unittest.IsolatedAsyncioTestCase):
             {"order_id": 3018, "review_reason": "payload_not_object"},
             {"order_id": 3019, "review_reason": "invalid_render_identity"},
         ]
-        namespace = {"db_pool": pool}
+        namespace = {"db_pool": pool, "RENDER_RECOVERY_QUARANTINE_BATCH_SIZE": 100}
         function = load_function(
             "mark_invalid_interrupted_render_orders_for_manual_review", namespace
         )
@@ -160,6 +160,9 @@ class UnlinkedRenderReconciliationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("render_recovery_original_payload", query)
         self.assertIn("payload_not_object", query)
         self.assertIn("render_recovery_manual_review", query)
+        self.assertIn("ORDER BY candidate.order_id ASC", query)
+        self.assertIn("LIMIT $1", query)
+        self.assertEqual(pool.connection.fetch_calls[0][1], (100,))
 
     async def test_missing_service_is_marked_for_bounded_retry(self):
         row = {
