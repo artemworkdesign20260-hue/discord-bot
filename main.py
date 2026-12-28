@@ -3595,6 +3595,8 @@ def validate_generated_project(
                         importlib_aliases.add(alias.asname or alias.name.split(".", 1)[0])
                     elif alias.name == "concurrent.futures":
                         concurrent_futures_aliases.add(alias.asname or "concurrent")
+                    elif alias.name == "concurrent":
+                        concurrent_futures_aliases.add(alias.asname or "concurrent")
                     elif alias.name == "concurrent.futures.process":
                         errors.append(f"У {filename} заборонено імпорт модуля створення процесів concurrent.futures.process.")
             elif isinstance(node, ast.ImportFrom) and node.module == "operator":
@@ -3605,7 +3607,13 @@ def validate_generated_project(
                 for alias in node.names:
                     if alias.name == "import_module":
                         import_module_aliases.add(alias.asname or alias.name)
+            elif isinstance(node, ast.ImportFrom) and node.module == "concurrent":
+                for alias in node.names:
+                    if alias.name == "futures":
+                        concurrent_futures_aliases.add(alias.asname or alias.name)
             elif isinstance(node, ast.ImportFrom) and node.module in {"concurrent.futures", "concurrent.futures.process"}:
+                if any(alias.name == "*" for alias in node.names):
+                    errors.append(f"У {filename} заборонено wildcard-імпорт API створення дочірніх процесів з {node.module}.")
                 for alias in node.names:
                     if alias.name == "ProcessPoolExecutor":
                         process_pool_aliases.add(alias.asname or alias.name)
