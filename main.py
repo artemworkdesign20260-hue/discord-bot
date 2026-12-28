@@ -551,7 +551,7 @@ RECOVERY_CLAIM_LEASE_MINUTES = 20
 
 
 async def recover_unlinked_render_services():
-    """Link already-created Render services using bounded keyset pagination."""
+    """Link existing Render services in bounded, fair queue passes."""
     if db_pool is None or not RENDER_API_KEY or not GITHUB_REPO:
         return False
 
