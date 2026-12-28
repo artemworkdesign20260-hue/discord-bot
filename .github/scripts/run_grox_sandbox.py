@@ -118,7 +118,8 @@ def run_project_self_test(project_dir: Path, generated_root: Path) -> None:
     with tempfile.TemporaryDirectory(prefix="grox-sandbox-") as temp_dir:
         temp_root = Path(temp_dir)
         wheelhouse = temp_root / "wheelhouse"
-        wheelhouse.mkdir(mode=0o700)
+        # The sandbox runs as UID 65532 and needs read/traverse access only.
+        wheelhouse.mkdir(mode=0o755)
         requirements_file = temp_root / "requirements.txt"
         requirements_file.write_text(requirements, encoding="utf-8")
 
