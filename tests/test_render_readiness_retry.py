@@ -99,6 +99,8 @@ class RenderReadinessRetryStateTests(unittest.TestCase):
         namespace = {
             "order_tasks": set(),
             "recovered_order_verification_requested": True,
+            "discord_ready": True,
+            "db_pool": object(),
             "schedule_recovered_order_verification": lambda: events.append("scheduled"),
         }
         module = ast.Module(
