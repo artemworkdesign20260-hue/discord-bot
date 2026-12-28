@@ -5674,24 +5674,24 @@ def validate_generated_project(
             ]
 
         def guarded_helper_calls(function_node, helper_name):
-            """Return policy calls used as an if-condition with an early return."""
+            """Accept only a negative policy check whose failure branch returns."""
             guarded = []
             for statement in ast.walk(function_node):
                 if not isinstance(statement, ast.If):
                     continue
-                calls_in_condition = [
-                    node for node in ast.walk(statement.test)
-                    if isinstance(node, ast.Call)
-                    and isinstance(node.func, ast.Name)
-                    and node.func.id == helper_name
-                ]
-                has_early_return = any(
-                    isinstance(node, ast.Return)
-                    for child in statement.body
-                    for node in ast.walk(child)
-                )
-                if calls_in_condition and has_early_return:
-                    guarded.extend(calls_in_condition)
+                condition = statement.test
+                if not (
+                    isinstance(condition, ast.UnaryOp)
+                    and isinstance(condition.op, ast.Not)
+                    and isinstance(condition.operand, ast.Call)
+                    and isinstance(condition.operand.func, ast.Name)
+                    and condition.operand.func.id == helper_name
+                ):
+                    continue
+                # A nested return may belong to another conditional or nested
+                # function and does not prove that the command is blocked.
+                if any(isinstance(child, ast.Return) for child in statement.body):
+                    guarded.append(condition.operand)
             return guarded
 
         def contains_attribute_path(node, expected):
@@ -5749,8 +5749,8 @@ def validate_generated_project(
                 candidate = decorator.func if isinstance(decorator, ast.Call) else decorator
                 path = attribute_path(candidate)
                 if path and (
-                    path.endswith(".command")
-                    or path in {"command", "app_commands.command"}
+                    path.endswith(".tree.command")
+                    or path in {"tree.command", "app_commands.command"}
                 ):
                     return True
             return False
