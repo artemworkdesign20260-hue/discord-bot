@@ -1497,7 +1497,7 @@ async def recover_interrupted_sandbox_checkpoints():
 
     run_id = result.get("run_id")
     run_url = result.get("run_url")
-    if not isinstance(run_id, int) or run_id <= 0:
+    if not isinstance(run_id, int) or isinstance(run_id, bool) or run_id <= 0:
         await release_claim()
         print(
             f"[SANDBOX RECOVERY] Order #{order_id} returned an invalid run identity; "
