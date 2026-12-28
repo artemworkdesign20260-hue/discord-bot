@@ -4139,7 +4139,11 @@ def validate_generated_project(
                     errors.append(
                         f"У {filename} заборонено імпортувати urllib.request для зовнішнього мережевого доступу."
                     )
-                if any(alias.name == "*" for alias in node.names) and module in {"os", "builtins", "importlib", "subprocess", "pickle"}:
+                if any(alias.name == "*" for alias in node.names) and module == "sys":
+                    errors.append(
+                        f"У {filename} заборонено wildcard-імпорт з sys, який відкриває обхід через sys.modules."
+                    )
+                elif any(alias.name == "*" for alias in node.names) and module in {"os", "builtins", "importlib", "subprocess", "pickle"}:
                     errors.append(
                         f"У {filename} заборонено wildcard-імпорт з модуля {module}."
                     )
