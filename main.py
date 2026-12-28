@@ -5658,6 +5658,27 @@ def validate_generated_project(
                 and node.func.id == helper_name
             ]
 
+        def guarded_helper_calls(function_node, helper_name):
+            """Return policy calls used as an if-condition with an early return."""
+            guarded = []
+            for statement in ast.walk(function_node):
+                if not isinstance(statement, ast.If):
+                    continue
+                calls_in_condition = [
+                    node for node in ast.walk(statement.test)
+                    if isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Name)
+                    and node.func.id == helper_name
+                ]
+                has_early_return = any(
+                    isinstance(node, ast.Return)
+                    for child in statement.body
+                    for node in ast.walk(child)
+                )
+                if calls_in_condition and has_early_return:
+                    guarded.extend(calls_in_condition)
+            return guarded
+
         def contains_attribute_path(node, expected):
             return any(
                 attribute_path(candidate) == expected
@@ -5692,7 +5713,7 @@ def validate_generated_project(
                 f"{message_parameter}.guild.member_count"
                 if message_parameter else None
             )
-            for call in call_nodes(handler, "meets_minimum_member_filter"):
+            for call in guarded_helper_calls(handler, "meets_minimum_member_filter"):
                 if (
                     call.args
                     and expected_member_count_path
@@ -5726,7 +5747,7 @@ def validate_generated_project(
         ]
         moderator_authorization_is_wired = False
         for handler in moderator_commands:
-            for call in call_nodes(handler, "is_authorized_moderator"):
+            for call in guarded_helper_calls(handler, "is_authorized_moderator"):
                 if len(call.args) < 5:
                     continue
                 actor_id_is_interaction_user = contains_attribute_path(
