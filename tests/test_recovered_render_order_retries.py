@@ -79,6 +79,17 @@ class RecoveredRenderOrderRetryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(calls), 3)
         self.assertEqual(fake_asyncio.delays, [60, 300])
 
+    async def test_unexpected_verification_exception_uses_bounded_retry(self):
+        runner, calls, fake_asyncio = self.make_runner([
+            RuntimeError("unexpected verification failure"),
+            False,
+        ])
+
+        await runner()
+
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(fake_asyncio.delays, [60])
+
     async def test_stops_when_second_pass_clears_queue(self):
         runner, calls, fake_asyncio = self.make_runner([True, False])
 
