@@ -112,6 +112,7 @@ class SandboxRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "project_branch": "generated-projects/order_41",
             "render_service_name": None,
             "render_service_id": None,
+            "sandbox_recovery_claim_until_epoch": 12345,
         }
         connection = FakeConnection(
             payload, execute_result, return_row=return_row, pending_exists=pending_exists
@@ -252,7 +253,7 @@ class SandboxRecoveryTests(unittest.IsolatedAsyncioTestCase):
         query, args = connection.execute_calls[0]
         self.assertIn("invalid_persisted_sandbox_checkpoint", query)
         self.assertIn("sandbox_recovery_manual_review", query)
-        self.assertEqual(args, (41, "a" * 32, str(180 + int(time.time()))))
+        self.assertEqual(args, (41, "a" * 32, "12345"))
 
     async def test_missing_github_credentials_does_not_claim_or_mutate_orders(self):
         function, connection, _calls = self.make_namespace(token="")
