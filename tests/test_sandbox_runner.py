@@ -1,0 +1,191 @@
+import asyncio
+import unittest
+
+from sandbox_runner import (
+    run_generated_project_self_test,
+    validate_sandbox_reference,
+)
+
+
+REPO = "owner/repo"
+BRANCH = "generated-projects/order_1049_f9ffcb"
+PATH = "generated_projects/order_1049_f9ffcb"
+COMMIT = "a" * 40
+REQUEST = "b" * 32
+API = "https://api.github.com"
+HEADERS = {"Authorization": "Bearer test-token"}
+
+
+class FakeResponse:
+    def __init__(self, status, payload=None):
+        self.status = status
+        self.payload = payload or {}
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *args):
+        return False
+
+    async def json(self):
+        return self.payload
+
+
+class FakeSession:
+    def __init__(self, post_response=None, get_responses=()):
+        self.post_response = post_response or FakeResponse(204)
+        self.get_responses = list(get_responses)
+        self.calls = []
+
+    def post(self, url, **kwargs):
+        self.calls.append(("POST", url, kwargs))
+        return self.post_response
+
+    def get(self, url, **kwargs):
+        self.calls.append(("GET", url, kwargs))
+        if not self.get_responses:
+            raise AssertionError("Unexpected sandbox status poll.")
+        return self.get_responses.pop(0)
+
+
+class FakeClock:
+    def __init__(self):
+        self.value = 0.0
+
+    def monotonic(self):
+        return self.value
+
+    async def sleep(self, seconds):
+        self.value += seconds
+
+
+class SandboxReferenceTests(unittest.TestCase):
+    def test_accepts_exact_generated_project_reference(self):
+        validate_sandbox_reference(REPO, BRANCH, PATH, COMMIT, REQUEST)
+
+    def test_accepts_configured_nested_branch_prefix(self):
+        validate_sandbox_reference(
+            REPO,
+            "team/generated-projects/order_1049_f9ffcb",
+            PATH,
+            COMMIT,
+            REQUEST,
+        )
+
+    def test_rejects_path_traversal_and_noncanonical_paths(self):
+        for path in (
+            "../generated_projects/order_1049_f9ffcb",
+            "generated_projects/../order_1049_f9ffcb",
+            "generated_projects/order_1049_f9ffcb/main.py",
+            "generated_projects/order_0_f9ffcb",
+        ):
+            with self.subTest(path=path):
+                with self.assertRaises(ValueError):
+                    validate_sandbox_reference(REPO, BRANCH, path, COMMIT, REQUEST)
+
+    def test_rejects_branch_path_mismatch(self):
+        with self.assertRaises(ValueError):
+            validate_sandbox_reference(
+                REPO, "generated-projects/order_1048_f9ffcb", PATH, COMMIT, REQUEST
+            )
+
+    def test_rejects_invalid_commit_request_id_and_repo(self):
+        invalid = (
+            ("owner/repo", BRANCH, PATH, "not-a-commit", REQUEST),
+            ("owner/repo", BRANCH, PATH, COMMIT, "not-a-request-id"),
+            ("https://github.com/owner/repo", BRANCH, PATH, COMMIT, REQUEST),
+        )
+        for values in invalid:
+            with self.subTest(values=values):
+                with self.assertRaises(ValueError):
+                    validate_sandbox_reference(*values)
+
+
+class SandboxDispatchTests(unittest.IsolatedAsyncioTestCase):
+    async def test_dispatches_exact_commit_and_waits_for_matching_success(self):
+        session = FakeSession(get_responses=[
+            FakeResponse(200, {"workflow_runs": [{
+                "event": "repository_dispatch",
+                "name": "Grox sandbox self-test",
+                "display_title": f"Grox sandbox self-test {REQUEST}",
+                "head_branch": "main",
+                "status": "completed",
+                "conclusion": "success",
+                "id": 123,
+                "html_url": "https://github.com/owner/repo/actions/runs/123",
+            }]}),
+        ])
+        result = await run_generated_project_self_test(
+            session, API, HEADERS, REPO, BRANCH, PATH, COMMIT, REQUEST
+        )
+
+        self.assertTrue(result["success"])
+        self.assertEqual(result["run_id"], 123)
+        self.assertEqual([call[0] for call in session.calls], ["POST", "GET"])
+        dispatch = session.calls[0][2]["json"]
+        self.assertEqual(dispatch["event_type"], "grox_sandbox_self_test")
+        self.assertEqual(dispatch["client_payload"]["project_commit"], COMMIT)
+        self.assertEqual(dispatch["client_payload"]["project_path"], PATH)
+        self.assertEqual(dispatch["client_payload"]["request_id"], REQUEST)
+        self.assertIn("event=repository_dispatch", session.calls[1][1])
+
+    async def test_ignores_other_runs_with_similar_names(self):
+        clock = FakeClock()
+        session = FakeSession(get_responses=[
+            FakeResponse(200, {"workflow_runs": [{
+                "event": "repository_dispatch",
+                "name": "Grox sandbox self-test",
+                "display_title": "Grox sandbox self-test another-request",
+                "head_branch": "main",
+                "status": "completed",
+                "conclusion": "success",
+            }]}),
+            FakeResponse(200, {"workflow_runs": [{
+                "event": "repository_dispatch",
+                "name": "Grox sandbox self-test",
+                "display_title": f"Grox sandbox self-test {REQUEST}",
+                "head_branch": "main",
+                "status": "completed",
+                "conclusion": "failure",
+                "id": 456,
+            }]}),
+        ])
+        result = await run_generated_project_self_test(
+            session, API, HEADERS, REPO, BRANCH, PATH, COMMIT, REQUEST,
+            timeout_seconds=30, poll_interval=1,
+            sleep=clock.sleep, monotonic=clock.monotonic,
+        )
+        self.assertFalse(result["success"])
+        self.assertEqual(result["conclusion"], "failure")
+        self.assertEqual(result["run_id"], 456)
+
+    async def test_rejects_dispatch_permission_failure(self):
+        session = FakeSession(post_response=FakeResponse(403))
+        with self.assertRaisesRegex(RuntimeError, "dispatch"):
+            await run_generated_project_self_test(
+                session, API, HEADERS, REPO, BRANCH, PATH, COMMIT, REQUEST
+            )
+        self.assertEqual(len(session.calls), 1)
+
+    async def test_rejects_status_permission_failure(self):
+        session = FakeSession(get_responses=[FakeResponse(403)])
+        with self.assertRaisesRegex(RuntimeError, "status lookup"):
+            await run_generated_project_self_test(
+                session, API, HEADERS, REPO, BRANCH, PATH, COMMIT, REQUEST
+            )
+
+    async def test_times_out_if_exact_run_never_appears(self):
+        clock = FakeClock()
+        session = FakeSession(get_responses=[
+            FakeResponse(200, {"workflow_runs": []}),
+        ])
+        with self.assertRaises(TimeoutError):
+            await run_generated_project_self_test(
+                session, API, HEADERS, REPO, BRANCH, PATH, COMMIT, REQUEST,
+                timeout_seconds=1, poll_interval=1,
+                sleep=clock.sleep, monotonic=clock.monotonic,
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()
