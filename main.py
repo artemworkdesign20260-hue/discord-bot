@@ -1110,6 +1110,10 @@ async def verify_recovered_render_orders():
                                     updated_at = NOW()
                                 WHERE order_id = $1
                                   AND status = 'DEPLOYMENT_RECOVERED'
+                                  AND COALESCE(
+                                      payload->'recovered_verify_manual_review',
+                                      'false'::jsonb
+                                  ) <> 'true'::jsonb
                                 """,
                                 order_id,
                             )
