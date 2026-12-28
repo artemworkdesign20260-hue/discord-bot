@@ -193,7 +193,7 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
         names = [event[0] for event in state["events"]]
         self.assertEqual(
             names,
-            ["generate", "request_token", "reserve_token", "publish", "save", "save", "deploy", "save", "readiness"],
+            ["generate", "request_token", "reserve_token", "publish", "save", "sandbox", "save", "deploy", "save", "readiness"],
         )
         self.assertEqual(state["events"][-1][1]["require_discord_ready"], True)
         self.assertEqual(state["render_env"]["DISCORD_TOKEN"], "separate-discord-token")
