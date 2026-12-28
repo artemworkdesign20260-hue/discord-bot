@@ -143,7 +143,8 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
             "Order": FakeOrder,
             "discord": FakeDiscord,
             "db_pool": pool,
-            "RECOVERED_ORDER_VERIFY_PAGE_SIZE": 100,
+            "RECOVERED_ORDER_VERIFY_PAGE_SIZE": 5,
+            "RECOVERY_CLAIM_LEASE_MINUTES": 20,
             "discord_ready": ready,
             "recovered_order_verification_lock": asyncio.Lock(),
             "bot": bot,
@@ -162,12 +163,14 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertFalse(needs_retry)
         query = pool.connection.fetch_query
-        self.assertIn("ORDER BY o.order_id ASC", query)
+        self.assertIn("ORDER BY order_id ASC", query)
+        self.assertIn("FOR UPDATE SKIP LOCKED", query)
+        self.assertIn("recovered_verify_claim_until_epoch", query)
         self.assertIn("o.order_id > $1", query)
         self.assertIn("LIMIT $2", query)
         self.assertIn("LEFT JOIN LATERAL", query)
         self.assertIn("COUNT(*) AS reservation_count", query)
-        self.assertEqual(pool.connection.fetch_calls[0][1], (0, 100))
+        self.assertEqual(pool.connection.fetch_calls[0][1], (0, 5, 20))
 
     async def test_verification_reads_multiple_bounded_pages(self):
         first = valid_row()
@@ -183,6 +186,7 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(needs_retry)
         self.assertEqual(bot.fetched, [6001, 6002])
         self.assertEqual([args[0] for _, args in pool.connection.fetch_calls], [0, 3001, 3002])
+        self.assertTrue(all(args[2] == 20 for _, args in pool.connection.fetch_calls))
         self.assertEqual(len(pool.connection.executed), 2)
         self.assertEqual(notifications, ["completed 3001", "completed 3002"])
         self.assertTrue(all("LIMIT $2" in query for query, _ in pool.connection.fetch_calls))
