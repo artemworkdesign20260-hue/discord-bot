@@ -73,7 +73,13 @@ class OrderSnapshotPersistenceTests(unittest.IsolatedAsyncioTestCase):
                 "'deployment_url', 'https://order-3.onrender.com')), "
                 "(4, 104, 204, 'EXPIRED', '{}'::jsonb), "
                 "(5, 105, 205, 'UNSUPPORTED', '{}'::jsonb), "
-                "(6, 106, 206, 'ERROR', '{}'::jsonb)"
+                "(6, 106, 206, 'ERROR', '{}'::jsonb), "
+                "(7, 107, 207, 'IN_PROGRESS', jsonb_build_object("
+                "'order_id', 7, 'discord_message_id', 107, 'client_id', 207, "
+                "'status', 'IN_PROGRESS', 'thread_id', 0, "
+                "'render_service_name', NULL, 'project_repo_path', NULL, "
+                "'project_branch', NULL, 'render_service_id', NULL, "
+                "'deployment_url', NULL))"
             )
 
             upsert_sql = production_save_order_sql()
@@ -176,6 +182,37 @@ class OrderSnapshotPersistenceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(deployment_payload["render_service_id"], "srv-order-3")
             self.assertEqual(
                 deployment_payload["deployment_url"], "https://order-3.onrender.com"
+            )
+
+            # When the database has no identity yet, a fresh snapshot must still
+            # be able to populate the thread and Render identity for the first time.
+            await connection.execute(
+                upsert_sql,
+                7,
+                107,
+                207,
+                "IN_PROGRESS",
+                json.dumps({
+                    "order_id": 7,
+                    "discord_message_id": 107,
+                    "client_id": 207,
+                    "status": "IN_PROGRESS",
+                    "thread_id": 707,
+                    "render_service_name": "grox-order-7",
+                    "project_repo_path": "generated_projects/order_7",
+                    "project_branch": "generated-projects/order_7",
+                    "render_service_id": "srv-order-7",
+                    "deployment_url": "https://order-7.onrender.com",
+                }),
+            )
+            first_identity = await connection.fetchval(
+                "SELECT payload FROM grox_orders WHERE order_id = 7"
+            )
+            first_identity_payload = json.loads(first_identity)
+            self.assertEqual(first_identity_payload["thread_id"], 707)
+            self.assertEqual(first_identity_payload["render_service_id"], "srv-order-7")
+            self.assertEqual(
+                first_identity_payload["deployment_url"], "https://order-7.onrender.com"
             )
         finally:
             await connection.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
