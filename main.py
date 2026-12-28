@@ -831,7 +831,7 @@ async def mark_invalid_recovered_render_orders_for_manual_review():
                              OR candidate.payload->>'client_id' IS DISTINCT FROM candidate.client_id::text
                                THEN 'payload_identity_mismatch'
                            WHEN jsonb_typeof(candidate.payload->'client_name') IS DISTINCT FROM 'string'
-                             OR COALESCE(candidate.payload->>'client_name', '') = ''
+                             OR COALESCE(BTRIM(candidate.payload->>'client_name'), '') = ''
                                THEN 'invalid_client_name'
                            WHEN COALESCE(candidate.payload->>'thread_id', '') = ''
                              OR COALESCE(candidate.payload->>'thread_id', '') ~ '[^0-9]'
@@ -869,7 +869,7 @@ async def mark_invalid_recovered_render_orders_for_manual_review():
                       AND candidate.payload->>'discord_message_id' = candidate.discord_message_id::text
                       AND candidate.payload->>'client_id' = candidate.client_id::text
                       AND jsonb_typeof(candidate.payload->'client_name') = 'string'
-                      AND COALESCE(candidate.payload->>'client_name', '') <> ''
+                      AND COALESCE(BTRIM(candidate.payload->>'client_name'), '') <> ''
                       AND COALESCE(candidate.payload->>'thread_id', '') <> ''
                       AND COALESCE(candidate.payload->>'thread_id', '') !~ '[^0-9]'
                       AND jsonb_typeof(candidate.payload->'render_service_id') = 'string'
