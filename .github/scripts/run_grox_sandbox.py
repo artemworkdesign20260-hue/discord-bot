@@ -282,10 +282,6 @@ def run_project_self_test(project_dir: Path, generated_root: Path) -> None:
 
         validate_wheelhouse(wheelhouse)
 
-        pull = _run(["docker", "pull", DOCKER_IMAGE], timeout=PIP_DOWNLOAD_TIMEOUT)
-        if pull.returncode != 0:
-            raise RuntimeError("Could not pull the pinned Python sandbox runtime image.")
-
         container_name = "grox-sandbox-" + uuid.uuid4().hex
         container_command = [
             "docker", "run", "--rm", "--init",
