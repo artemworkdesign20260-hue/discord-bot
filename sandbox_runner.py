@@ -105,17 +105,23 @@ async def run_generated_project_self_test(
         },
     ) as response:
         if response.status != 204:
+            if response.status in (401, 403):
+                detail = "GITHUB_TOKEN needs Contents: write permission for repository_dispatch."
+            else:
+                detail = f"HTTP {response.status}"
             raise RuntimeError(
-                f"GitHub rejected the sandbox self-test dispatch (HTTP {response.status})."
+                "GitHub rejected the sandbox self-test dispatch; " + detail
             )
 
     deadline = clock() + timeout_seconds
     while clock() < deadline:
         async with session.get(runs_url, headers=headers) as response:
             if response.status != 200:
-                raise RuntimeError(
-                    f"GitHub sandbox status lookup failed (HTTP {response.status})."
-                )
+                if response.status in (401, 403):
+                    detail = "GITHUB_TOKEN needs Actions: read permission to inspect workflow runs."
+                else:
+                    detail = f"HTTP {response.status}"
+                raise RuntimeError("GitHub sandbox status lookup failed; " + detail)
             payload = await _response_json(response)
 
         runs = payload.get("workflow_runs")
