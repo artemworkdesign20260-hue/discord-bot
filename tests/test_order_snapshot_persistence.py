@@ -62,7 +62,18 @@ class OrderSnapshotPersistenceTests(unittest.IsolatedAsyncioTestCase):
                 "(2, 102, 202, 'DEPLOYMENT_RECOVERED', "
                 "jsonb_build_object('recovered_verify_manual_review', true, "
                 "'recovered_verify_manual_review_reason', 'discord_thread_not_found', "
-                "'recovered_verify_claim_until_epoch', 9999999999))"
+                "'recovered_verify_claim_until_epoch', 9999999999)), "
+                "(3, 103, 203, 'CANCELLED', jsonb_build_object("
+                "'order_id', 3, 'discord_message_id', 103, 'client_id', 203, "
+                "'status', 'CANCELLED', 'thread_id', 303, "
+                "'render_service_name', 'grox-order-3', "
+                "'project_repo_path', 'generated_projects/order_3', "
+                "'project_branch', 'generated-projects/order_3', "
+                "'render_service_id', 'srv-order-3', "
+                "'deployment_url', 'https://order-3.onrender.com')), "
+                "(4, 104, 204, 'EXPIRED', '{}'::jsonb), "
+                "(5, 105, 205, 'UNSUPPORTED', '{}'::jsonb), "
+                "(6, 106, 206, 'ERROR', '{}'::jsonb)"
             )
 
             upsert_sql = production_save_order_sql()
@@ -105,6 +116,66 @@ class OrderSnapshotPersistenceTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(
                 recovered_payload["recovered_verify_claim_until_epoch"], 9999999999
+            )
+
+            # Terminal business states, immutable ownership IDs, and persisted
+            # deployment identity must survive a stale snapshot with wrong IDs
+            # and NULL deployment fields.
+            for order_id, expected_status in (
+                (3, "CANCELLED"),
+                (4, "EXPIRED"),
+                (5, "UNSUPPORTED"),
+                (6, "ERROR"),
+            ):
+                await connection.execute(
+                    upsert_sql,
+                    order_id,
+                    900 + order_id,
+                    9000 + order_id,
+                    "IN_PROGRESS",
+                    json.dumps({
+                        "order_id": order_id,
+                        "discord_message_id": 900 + order_id,
+                        "client_id": 9000 + order_id,
+                        "status": "IN_PROGRESS",
+                        "thread_id": 0,
+                        "render_service_name": None,
+                        "project_repo_path": None,
+                        "project_branch": None,
+                        "render_service_id": None,
+                        "deployment_url": None,
+                    }),
+                )
+
+                row = await connection.fetchrow(
+                    "SELECT discord_message_id, client_id, status, payload "
+                    "FROM grox_orders WHERE order_id = $1",
+                    order_id,
+                )
+                row_payload = json.loads(row["payload"])
+                self.assertEqual(row["discord_message_id"], 100 + order_id)
+                self.assertEqual(row["client_id"], 200 + order_id)
+                self.assertEqual(row["status"], expected_status)
+                self.assertEqual(row_payload["order_id"], order_id)
+                self.assertEqual(row_payload["discord_message_id"], 100 + order_id)
+                self.assertEqual(row_payload["client_id"], 200 + order_id)
+                self.assertEqual(row_payload["status"], expected_status)
+
+            deployment = await connection.fetchrow(
+                "SELECT payload FROM grox_orders WHERE order_id = 3"
+            )
+            deployment_payload = json.loads(deployment["payload"])
+            self.assertEqual(deployment_payload["thread_id"], 303)
+            self.assertEqual(deployment_payload["render_service_name"], "grox-order-3")
+            self.assertEqual(
+                deployment_payload["project_repo_path"], "generated_projects/order_3"
+            )
+            self.assertEqual(
+                deployment_payload["project_branch"], "generated-projects/order_3"
+            )
+            self.assertEqual(deployment_payload["render_service_id"], "srv-order-3")
+            self.assertEqual(
+                deployment_payload["deployment_url"], "https://order-3.onrender.com"
             )
         finally:
             await connection.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
