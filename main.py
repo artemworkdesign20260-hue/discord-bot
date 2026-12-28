@@ -3602,6 +3602,11 @@ def validate_generated_project(
                         concurrent_futures_aliases.add(alias.asname or "concurrent")
                     elif alias.name == "concurrent.futures.process":
                         errors.append(f"У {filename} заборонено імпорт модуля створення процесів concurrent.futures.process.")
+            elif isinstance(node, ast.ImportFrom) and node.module == "sys":
+                if any(alias.name == "modules" for alias in node.names):
+                    errors.append(
+                        f"У {filename} заборонено імпорт sys.modules, який обходить перевірки API."
+                    )
             elif isinstance(node, ast.ImportFrom) and node.module == "operator":
                 for alias in node.names:
                     if alias.name == "attrgetter":
