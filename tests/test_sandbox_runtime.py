@@ -110,7 +110,7 @@ class SandboxRuntimeValidationTests(unittest.TestCase):
             contents = lock.read_text(encoding="utf-8")
             self.assertIn("discord-py==2.7.1 --hash=sha256:" + "a" * 64, contents)
             self.assertIn("aiohttp==3.14.5 --hash=sha256:" + "b" * 64, contents)
-            self.assertEqual(contents.count("\\n"), 2)
+            self.assertEqual(contents.count("\n"), 2)
 
     def test_hashed_lock_fails_closed_without_sha256(self):
         with tempfile.TemporaryDirectory() as temp_dir:
