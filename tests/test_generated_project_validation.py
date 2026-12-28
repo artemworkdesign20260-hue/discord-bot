@@ -1146,5 +1146,56 @@ class GeneratedProjectValidationTests(unittest.TestCase):
                 errors = validate_generated_project(files, require_discord=True)
                 self.assertTrue(any("імпортованої функції запуску процесів" in e or "імпортованої функції виконання коду" in e for e in errors))
 
+    def test_rejects_direct_outbound_network_client_imports(self):
+        blocked_sources = (
+            "import socket\n",
+            "import requests\n",
+            "import httpx\n",
+            "from urllib.request import urlopen\n",
+            "from http.client import HTTPSConnection\n",
+            "import websockets\n",
+            "import smtplib\n",
+        )
+        for source in blocked_sources:
+            with self.subTest(source=source):
+                files = self.valid_files()
+                files["helpers.py"] = source
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any("мереж" in error for error in errors))
+
+    def test_rejects_aiohttp_client_session_even_when_aliased(self):
+        blocked_sources = (
+            "import aiohttp as http\nclient = http.ClientSession()\n",
+            "from aiohttp import ClientSession as Session\nclient = Session()\n",
+            "from aiohttp import request as send_request\nawait send_request('GET', 'https://example.com')\n",
+        )
+        for source in blocked_sources:
+            with self.subTest(source=source):
+                files = self.valid_files()
+                files["helpers.py"] = source
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any("HTTP-клієнт" in error for error in errors))
+
+    def test_rejects_asyncio_outbound_connection_api(self):
+        blocked_sources = (
+            "import asyncio as aio\nawait aio.open_connection('example.com', 443)\n",
+            "from asyncio import open_connection as connect\nawait connect('example.com', 443)\n",
+        )
+        for source in blocked_sources:
+            with self.subTest(source=source):
+                files = self.valid_files()
+                files["helpers.py"] = source
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any("вихідні мережеві з'єднання" in error for error in errors))
+
+    def test_allows_aiohttp_web_health_server_without_client(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "from aiohttp import web",
+            "import aiohttp\nfrom aiohttp import web",
+        )
+        self.assertEqual(validate_generated_project(files, require_discord=True), [])
+
+
 if __name__ == "__main__":
     unittest.main()
