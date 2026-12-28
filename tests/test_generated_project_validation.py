@@ -1439,16 +1439,16 @@ class GeneratedProjectValidationTests(unittest.TestCase):
 
     def test_rejects_low_level_process_and_import_escape_modules(self):
         for source in (
-            "import posix\\n",
-            "from posix import system\\n",
-            "import _posixsubprocess\\n",
-            "from _posixsubprocess import fork_exec\\n",
-            "import _imp\\n",
-            "from _imp import load_dynamic\\n",
-            "import pty\\n",
-            "from pty import spawn\\n",
-            "import multiprocessing\\n",
-            "from multiprocessing import Process\\n",
+            "import posix\n",
+            "from posix import system\n",
+            "import _posixsubprocess\n",
+            "from _posixsubprocess import fork_exec\n",
+            "import _imp\n",
+            "from _imp import load_dynamic\n",
+            "import pty\n",
+            "from pty import spawn\n",
+            "import multiprocessing\n",
+            "from multiprocessing import Process\n",
         ):
             with self.subTest(source=source):
                 files = self.valid_files()
