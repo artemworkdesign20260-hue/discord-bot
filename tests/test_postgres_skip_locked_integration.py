@@ -124,7 +124,7 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
                       AND payload ?& ARRAY[
                           'order_id', 'discord_message_id', 'client_id', 'client_name'
                       ]
-                      AND COALESCE(payload->>'thread_id', '') ~ '^[0-9]+    unittest.main()
+                      AND COALESCE(payload->>'thread_id', '') ~ '^[0-9]+
 
                       AND COALESCE(payload->>'render_service_id', '') <> ''
                       AND COALESCE(payload->>'deployment_url', '') LIKE 'https://%'
@@ -138,6 +138,51 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
                           FROM public."{reservations}"
                           WHERE order_id = grox_orders.order_id
                       ) ~ '^[0-9]+    unittest.main()
+
+                )
+            """
+            self.assertTrue(await connection.fetchval(pending_sql))
+
+            await connection.execute(f'DELETE FROM public."{orders}" WHERE order_id = 2')
+            self.assertFalse(await connection.fetchval(pending_sql))
+        finally:
+            await connection.execute(f'DROP TABLE IF EXISTS public."{reservations}"')
+            await connection.execute(f'DROP TABLE IF EXISTS public."{orders}"')
+            await connection.close()
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+                      AND COALESCE(payload->>'render_service_id', '') <> ''
+                      AND COALESCE(payload->>'deployment_url', '') LIKE 'https://%'
+                      AND (
+                          SELECT COUNT(*)
+                          FROM public."{reservations}"
+                          WHERE order_id = grox_orders.order_id
+                      ) = 1
+                      AND (
+                          SELECT MIN(bot_id)
+                          FROM public."{reservations}"
+                          WHERE order_id = grox_orders.order_id
+                      ) ~ '^[0-9]+
+
+                )
+            """
+            self.assertTrue(await connection.fetchval(pending_sql))
+
+            await connection.execute(f'DELETE FROM public."{orders}" WHERE order_id = 2')
+            self.assertFalse(await connection.fetchval(pending_sql))
+        finally:
+            await connection.execute(f'DROP TABLE IF EXISTS public."{reservations}"')
+            await connection.execute(f'DROP TABLE IF EXISTS public."{orders}"')
+            await connection.close()
+
+
+if __name__ == "__main__":
+    unittest.main()
+
 
                 )
             """
