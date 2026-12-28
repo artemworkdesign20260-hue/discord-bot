@@ -545,7 +545,7 @@ async def initialize_database():
         )
 
 
-RENDER_RECOVERY_PAGE_SIZE = 5
+RENDER_RECOVERY_PAGE_SIZE = 1
 RECOVERY_CLAIM_LEASE_MINUTES = 20
 
 
@@ -6733,6 +6733,9 @@ async def github_upsert_file(
 # RENDER DEPLOY
 # ============================================================
 
+RENDER_RECONCILIATION_MAX_PAGES = 20
+
+
 async def reconcile_render_service(
     session: aiohttp.ClientSession,
     api_url: str,
@@ -6751,7 +6754,10 @@ async def reconcile_render_service(
     cursor = None
     seen_cursors = set()
     candidate = None
+    pages_fetched = 0
     while True:
+        if pages_fetched >= RENDER_RECONCILIATION_MAX_PAGES:
+            raise RuntimeError("Render reconciliation exceeded the safe pagination limit.")
         params = {"name": service_name, "ownerId": owner_id, "limit": 100}
         if cursor is not None:
             params["cursor"] = cursor
@@ -6766,6 +6772,7 @@ async def reconcile_render_service(
                 )
             listed = await response.json()
 
+        pages_fetched += 1
         if not isinstance(listed, list):
             raise RuntimeError("Render reconciliation list returned an unexpected payload.")
 
