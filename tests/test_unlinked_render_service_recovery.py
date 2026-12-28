@@ -81,9 +81,8 @@ class FakeConnection:
         pages = getattr(self, "pages", None)
         if pages is not None:
             return pages.pop(0) if pages else []
-        if args and args[0] not in (None, 0):
-            return []
-        return self.rows
+        self.default_fetch_count = getattr(self, "default_fetch_count", 0) + 1
+        return self.rows if self.default_fetch_count == 1 else []
 
     async def fetchval(self, query, *args):
         self.pending_query = query
@@ -181,7 +180,7 @@ class UnlinkedRenderReconciliationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls, [])
         self.assertIn("ORDER BY order_id ASC", pool.connection.query)
         self.assertIn("LIMIT $2", pool.connection.query)
-        self.assertEqual(pool.connection.fetch_calls[0][1], (0, 1, 20))
+        self.assertEqual(pool.connection.fetch_calls[0][1], (1, 20))
 
     async def test_recovered_service_is_persisted_and_does_not_request_retry(self):
         row = {
@@ -235,9 +234,9 @@ class UnlinkedRenderReconciliationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([call["service_name"] for call in calls], [
             "grox-order-3010-abcdef", "grox-order-3020-abcdef"
         ])
-        self.assertEqual([args[0] for _, args in pool.connection.fetch_calls], [0, 3010, 3020])
+        self.assertEqual([args for _, args in pool.connection.fetch_calls], [(1, 20), (1, 20), (1, 20)])
         self.assertTrue(all(args[2] == 20 for _, args in pool.connection.fetch_calls))
-        self.assertTrue(all("LIMIT $2" in query for query, _ in pool.connection.fetch_calls))
+        self.assertTrue(all("ORDER BY updated_at ASC NULLS FIRST, order_id ASC" in query for query, _ in pool.connection.fetch_calls))
         self.assertTrue(all("FOR UPDATE SKIP LOCKED" in query for query, _ in pool.connection.fetch_calls))
         self.assertTrue(all("render_recovery_claim_until_epoch" in query for query, _ in pool.connection.fetch_calls))
 
