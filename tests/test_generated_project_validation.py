@@ -1461,6 +1461,21 @@ class GeneratedProjectValidationTests(unittest.TestCase):
                 errors = validate_generated_project(files, require_discord=True)
                 self.assertTrue(any("sys.modules" in error for error in errors))
 
+    def test_rejects_alternate_dynamic_module_loaders(self):
+        blocked_sources = (
+            "import runpy\nrunpy.run_module('subprocess')\n",
+            "from runpy import run_path\nrun_path('payload.py')\n",
+            "import pkgutil\npkgutil.resolve_name('subprocess.Popen')\n",
+            "from zipimport import zipimporter\n",
+            "import pydoc\npydoc.locate('subprocess.Popen')\n",
+        )
+        for source in blocked_sources:
+            with self.subTest(source=source):
+                files = self.valid_files()
+                files["helpers.py"] = source
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any("обхід перевірки імпорту" in error for error in errors))
+
     def test_rejects_low_level_process_and_import_escape_modules(self):
         for source in (
             "import posix\n",
