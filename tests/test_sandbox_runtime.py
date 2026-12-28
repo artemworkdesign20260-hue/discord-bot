@@ -1,4 +1,5 @@
 import importlib.util
+import json
 import os
 from pathlib import Path
 import tempfile
@@ -87,6 +88,43 @@ class SandboxRuntimeValidationTests(unittest.TestCase):
                 SANDBOX_SCRIPT.validate_project_directory(
                     parent / "order_1049_f9ffcb", root
                 )
+
+    def test_hashed_lock_contains_every_resolved_package_and_digest(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            report = root / "report.json"
+            lock = root / "requirements.lock"
+            report.write_text(json.dumps({
+                "install": [
+                    {
+                        "metadata": {"name": "Discord.py", "version": "2.7.1"},
+                        "download_info": {"archive_info": {"hashes": {"sha256": "a" * 64}}},
+                    },
+                    {
+                        "metadata": {"name": "aiohttp", "version": "3.14.5"},
+                        "download_info": {"archive_info": {"hashes": {"sha256": "b" * 64}}},
+                    },
+                ]
+            }), encoding="utf-8")
+            self.assertEqual(SANDBOX_SCRIPT.write_hashed_lock(report, lock), 2)
+            contents = lock.read_text(encoding="utf-8")
+            self.assertIn("discord-py==2.7.1 --hash=sha256:" + "a" * 64, contents)
+            self.assertIn("aiohttp==3.14.5 --hash=sha256:" + "b" * 64, contents)
+            self.assertEqual(contents.count("\\n"), 2)
+
+    def test_hashed_lock_fails_closed_without_sha256(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            report = root / "report.json"
+            lock = root / "requirements.lock"
+            report.write_text(json.dumps({
+                "install": [{
+                    "metadata": {"name": "aiohttp", "version": "3.14.5"},
+                    "download_info": {"archive_info": {"hashes": {}}},
+                }]
+            }), encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "SHA-256"):
+                SANDBOX_SCRIPT.write_hashed_lock(report, lock)
 
     def test_wheelhouse_accepts_only_regular_wheels(self):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -177,8 +215,13 @@ class SandboxWorkflowHardeningTests(unittest.TestCase):
             '"--tmpfs", "/tmp:rw,noexec,nosuid,nodev',
             '"--mount", f"type=bind,src={project_dir},dst=/src,readonly"',
             '"--mount", f"type=bind,src={wheelhouse},dst=/wheelhouse,readonly"',
-            '"--no-index --no-deps"',
-            '"/wheelhouse/*.whl; "',
+            '"--dry-run", "--ignore-installed"',
+            '"--report", str(report_file)',
+            '"--only-binary=:all:", "--require-hashes"',
+            '"--mount", f"type=bind,src={lock_file},dst=/requirements.lock,readonly"',
+            '"--no-index --require-hashes"',
+            '"--find-links=/wheelhouse"',
+            '"--no-input -r /requirements.lock; "',
             '"/tmp/venv/bin/python -I /src/main.py --self-test"',
         ):
             with self.subTest(control=control):
