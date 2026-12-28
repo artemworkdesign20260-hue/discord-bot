@@ -3398,6 +3398,7 @@ def validate_generated_project(
         getenv_aliases = set()
         environ_aliases = set()
         aiohttp_aliases = {"aiohttp"}
+        urllib_aliases = {"urllib"}
         aiohttp_client_aliases = set()
         asyncio_aliases = {"asyncio"}
         asyncio_connection_aliases = set()
@@ -3437,6 +3438,8 @@ def validate_generated_project(
                         os_aliases.add(alias.asname or "os")
                     elif alias.name == "aiohttp" or alias.name.startswith("aiohttp."):
                         aiohttp_aliases.add(alias.asname or alias.name.split(".", 1)[0])
+                    elif alias.name == "urllib" or (alias.name.startswith("urllib.") and not alias.asname):
+                        urllib_aliases.add(alias.asname or "urllib")
                     elif alias.name == "asyncio" or alias.name.startswith("asyncio."):
                         asyncio_aliases.add(alias.asname or alias.name.split(".", 1)[0])
                     elif alias.name == "builtins":
@@ -3660,6 +3663,17 @@ def validate_generated_project(
                                 changed = True
 
         for node in ast.walk(tree):
+            # urllib.request exposes outbound HTTP even through `import urllib`.
+            if (
+                isinstance(node, ast.Attribute)
+                and node.attr == "request"
+                and isinstance(node.value, ast.Name)
+                and node.value.id in urllib_aliases
+            ):
+                errors.append(
+                    f"У {filename} заборонено використовувати urllib.request для зовнішнього мережевого доступу."
+                )
+
             # Frame introspection exposes globals/builtins dictionaries without
             # using globals(), locals(), vars(), or module __dict__ directly.
             if isinstance(node, ast.Attribute) and node.attr in {"f_globals", "f_builtins"}:
@@ -3927,6 +3941,10 @@ def validate_generated_project(
                     errors.append(
                         f"У {filename} заборонено імпорт мережевого клієнта {full_module}."
                     )
+                if module == "urllib" and any(alias.name in {"request", "*"} for alias in node.names):
+                    errors.append(
+                        f"У {filename} заборонено імпортувати urllib.request для зовнішнього мережевого доступу."
+                    )
                 if any(alias.name == "*" for alias in node.names) and module in {"os", "builtins", "importlib", "subprocess", "pickle"}:
                     errors.append(
                         f"У {filename} заборонено wildcard-імпорт з модуля {module}."
@@ -3991,6 +4009,26 @@ def validate_generated_project(
                     and function.id in import_module_aliases
                 ):
                     errors.append(f"У {filename} заборонено динамічне завантаження модулів через import_module().")
+                if (
+                    (
+                        isinstance(function, ast.Name)
+                        and function.id in dynamic_getattr_aliases
+                    )
+                    or (
+                        isinstance(function, ast.Attribute)
+                        and function.attr == "getattr"
+                        and isinstance(function.value, ast.Name)
+                        and function.value.id in builtins_aliases
+                    )
+                ) and (
+                    len(node.args) >= 2
+                    and isinstance(node.args[0], ast.Name)
+                    and node.args[0].id in urllib_aliases
+                    and static_string_value(node.args[1]) == "request"
+                ):
+                    errors.append(
+                        f"У {filename} заборонено отримувати urllib.request через getattr()."
+                    )
                 if (
                     isinstance(function, ast.Name)
                     and function.id in dynamic_getattr_aliases
