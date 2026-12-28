@@ -57,6 +57,11 @@ class FakeConnection:
             return []
         return self.rows
 
+    async def fetchval(self, query, *args):
+        self.pending_query = query
+        self.pending_args = args
+        return getattr(self, "pending_exists", False)
+
     async def execute(self, query, order_id):
         self.executed.append((query, order_id))
         return self.execute_result
@@ -215,6 +220,18 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(bot.fetched, [])
         self.assertEqual(calls, [])
         self.assertEqual(pool.connection.executed, [])
+
+    async def test_leased_verification_orders_remain_pending_for_retry(self):
+        function, pool, bot, calls, _notifications = self.make_namespace([])
+        pool.connection.pending_exists = True
+
+        needs_retry = await function()
+
+        self.assertTrue(needs_retry)
+        self.assertIn("status = 'DEPLOYMENT_RECOVERED'", pool.connection.pending_query)
+        self.assertEqual(pool.connection.pending_args, (0,))
+        self.assertEqual(bot.fetched, [])
+        self.assertEqual(calls, [])
 
     async def test_missing_reserved_bot_id_fails_closed(self):
         function, pool, bot, calls, _notifications = self.make_namespace([
