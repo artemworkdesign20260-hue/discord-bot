@@ -250,14 +250,14 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 "(order_id, discord_message_id, client_id, status, payload) VALUES "
                 "(1, 11, 21, 'DEPLOYMENT_RECOVERED', jsonb_build_object("
                 "'order_id', 1, 'discord_message_id', 11, 'client_id', 21, "
-                "'client_name', 'valid', 'thread_id', '31', "
-                "'render_service_id', 'srv_valid', "
-                "'deployment_url', 'https://valid.onrender.com')), "
-                "(2, 12, 22, 'DEPLOYMENT_RECOVERED', jsonb_build_object("
-                "'order_id', 2, 'discord_message_id', 12, 'client_id', 22, "
-                "'client_name', 'no reservation', 'thread_id', '32', "
+                "'client_name', 'no reservation', 'thread_id', '31', "
                 "'render_service_id', 'srv_no_reservation', "
                 "'deployment_url', 'https://no-reservation.onrender.com')), "
+                "(2, 12, 22, 'DEPLOYMENT_RECOVERED', jsonb_build_object("
+                "'order_id', 2, 'discord_message_id', 12, 'client_id', 22, "
+                "'client_name', 'valid', 'thread_id', '32', "
+                "'render_service_id', 'srv_valid', "
+                "'deployment_url', 'https://valid.onrender.com')), "
                 "(3, 13, 23, 'DEPLOYMENT_RECOVERED', jsonb_build_object("
                 "'order_id', 3, 'discord_message_id', 13, 'client_id', 23, "
                 "'client_name', 'multiple', 'thread_id', '33', "
@@ -276,21 +276,21 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
             )
             await connection.execute(
                 "INSERT INTO grox_discord_token_reservations (order_id, bot_id) VALUES "
-                "(1, '123456789'), (3, '123456790'), (3, '123456791'), (4, 'not-numeric'), "
+                "(2, '123456789'), (3, '123456790'), (3, '123456791'), (4, 'not-numeric'), "
                 "(5, '123456792')"
             )
 
             claim_sql = production_query("verify_recovered_render_orders", "fetch")
-            claimed = await connection.fetch(claim_sql, 0, 10, 20)
+            claimed = await connection.fetch(claim_sql, 0, 1, 20)
 
-            self.assertEqual([row["order_id"] for row in claimed], [1])
+            self.assertEqual([row["order_id"] for row in claimed], [2])
             self.assertEqual(claimed[0]["reservation_count"], 1)
             self.assertEqual(claimed[0]["bot_id"], "123456789")
             untouched = await connection.fetch(
                 "SELECT order_id, payload ? 'recovered_verify_claim_until_epoch' AS claimed "
-                "FROM grox_orders WHERE order_id > 1 ORDER BY order_id"
+                "FROM grox_orders WHERE order_id <> 2 ORDER BY order_id"
             )
-            self.assertEqual([row["order_id"] for row in untouched], [2, 3, 4, 5])
+            self.assertEqual([row["order_id"] for row in untouched], [1, 3, 4, 5])
             self.assertTrue(all(not row["claimed"] for row in untouched))
         finally:
             await connection.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
