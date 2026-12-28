@@ -628,16 +628,21 @@ async def recover_unlinked_render_services():
                               END <= EXTRACT(EPOCH FROM NOW())
                         -- Move every examined row to the back of the queue when its
                         -- claim is released. This makes bounded passes fair across runs.
-                        ORDER BY updated_at ASC NULLS FIRST, order_id ASC
+                        ORDER BY CASE
+                                WHEN jsonb_typeof(payload->'render_recovery_last_checked_at_epoch') = 'number'
+                                THEN (payload->>'render_recovery_last_checked_at_epoch')::numeric
+                                ELSE 0
+                              END ASC, updated_at ASC NULLS FIRST, order_id ASC
                         LIMIT $1
                         FOR UPDATE SKIP LOCKED
                     )
                     UPDATE grox_orders AS orders
                     SET payload = orders.payload || jsonb_build_object(
                             'render_recovery_claim_until_epoch',
-                            EXTRACT(EPOCH FROM NOW() + ($2 * INTERVAL '1 minute'))
-                        ),
-                        updated_at = NOW()
+                            EXTRACT(EPOCH FROM NOW() + ($2 * INTERVAL '1 minute')),
+                            'render_recovery_last_checked_at_epoch',
+                            EXTRACT(EPOCH FROM NOW())
+                        )
                     FROM candidates
                     WHERE orders.order_id = candidates.order_id
                     RETURNING orders.order_id, orders.payload, orders.payload->>'render_recovery_claim_until_epoch' AS claim_until_epoch
@@ -777,8 +782,7 @@ async def recover_unlinked_render_services():
                                 await connection.execute(
                                     """
                                     UPDATE grox_orders
-                                    SET payload = payload - 'render_recovery_claim_until_epoch',
-                                        updated_at = NOW()
+                                    SET payload = payload - 'render_recovery_claim_until_epoch'
                                     WHERE order_id = $1
                                       AND payload->>'render_recovery_claim_until_epoch' = $2
                                     """,
