@@ -702,15 +702,24 @@ async def recover_unlinked_render_services():
                 finally:
                     claim_until_epoch = row.get("claim_until_epoch")
                     if claim_until_epoch is not None:
-                        async with db_pool.acquire() as connection:
-                            await connection.execute(
-                                """
-                                UPDATE grox_orders
-                                SET payload = payload - 'render_recovery_claim_until_epoch'
-                                WHERE order_id = $1
-                                  AND payload->>'render_recovery_claim_until_epoch' = $2
-                                """,
-                                row["order_id"], str(claim_until_epoch),
+                        try:
+                            async with db_pool.acquire() as connection:
+                                await connection.execute(
+                                    """
+                                    UPDATE grox_orders
+                                    SET payload = payload - 'render_recovery_claim_until_epoch'
+                                    WHERE order_id = $1
+                                      AND payload->>'render_recovery_claim_until_epoch' = $2
+                                    """,
+                                    row["order_id"], str(claim_until_epoch),
+                                )
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception as error:
+                            retry_needed = True
+                            print(
+                                f"[RENDER RECOVERY] Could not release claim for order "
+                                f"#{row['order_id']} ({type(error).__name__}); lease will expire."
                             )
             last_order_id = page_last_order_id
 
@@ -922,15 +931,24 @@ async def verify_recovered_render_orders():
                 finally:
                     claim_until_epoch = row.get("claim_until_epoch")
                     if claim_until_epoch is not None:
-                        async with db_pool.acquire() as connection:
-                            await connection.execute(
-                                """
-                                UPDATE grox_orders
-                                SET payload = payload - 'recovered_verify_claim_until_epoch'
-                                WHERE order_id = $1
-                                  AND payload->>'recovered_verify_claim_until_epoch' = $2
-                                """,
-                                order_id, str(claim_until_epoch),
+                        try:
+                            async with db_pool.acquire() as connection:
+                                await connection.execute(
+                                    """
+                                    UPDATE grox_orders
+                                    SET payload = payload - 'recovered_verify_claim_until_epoch'
+                                    WHERE order_id = $1
+                                      AND payload->>'recovered_verify_claim_until_epoch' = $2
+                                    """,
+                                    order_id, str(claim_until_epoch),
+                                )
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception as error:
+                            needs_retry = True
+                            print(
+                                f"[RENDER RECOVERY VERIFY] Could not release claim for order "
+                                f"#{order_id} ({type(error).__name__}); lease will expire."
                             )
             last_order_id = page_last_order_id
         return needs_retry
