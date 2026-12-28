@@ -151,6 +151,16 @@ class SandboxWorkflowHardeningTests(unittest.TestCase):
         self.assertIn("wheelhouse.mkdir(mode=0o755)", SCRIPT_PATH.read_text(encoding="utf-8"))
         self.assertIn("Verify the exact published commit", workflow)
 
+    def test_sandbox_smoke_workflow_runs_for_stacked_fix_branches(self):
+        workflow = (
+            Path(__file__).resolve().parents[1]
+            / ".github"
+            / "workflows"
+            / "grox-sandbox-smoke.yml"
+        ).read_text(encoding="utf-8")
+        self.assertIn('      - "fix/**"', workflow)
+        self.assertEqual(workflow.count('      - "fix/**"'), 2)
+
     def test_container_runner_has_required_isolation_controls(self):
         source = SCRIPT_PATH.read_text(encoding="utf-8")
         for control in (
