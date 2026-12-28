@@ -330,6 +330,12 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
             pending_sql = production_query("verify_recovered_render_orders", "fetchval")
             self.assertTrue(await connection.fetchval(pending_sql))
 
+            await connection.execute(
+                "UPDATE grox_orders SET payload = jsonb_set("
+                "payload, '{order_id}', to_jsonb(999), true) WHERE order_id = 2"
+            )
+            self.assertFalse(await connection.fetchval(pending_sql))
+
             await connection.execute("DELETE FROM grox_orders WHERE order_id = 2")
             self.assertFalse(await connection.fetchval(pending_sql))
         finally:
