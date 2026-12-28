@@ -67,12 +67,18 @@ async def run_generated_project_self_test(
     project_commit: str,
     request_id: str,
     *,
+    dispatch: bool = True,
     timeout_seconds: float = 360,
     poll_interval: float = 5,
     sleep=asyncio.sleep,
     monotonic=None,
 ) -> dict:
-    """Dispatch a secretless sandbox workflow and wait for its exact run result."""
+    """Optionally dispatch, then observe only the exact request's workflow run.
+
+    Set dispatch=False when recovering a persisted request ID after a process
+    interruption. In that mode this function is strictly read-only against
+    GitHub Actions and can never create a duplicate workflow run.
+    """
     validate_sandbox_reference(
         repo, project_branch, project_path, project_commit, request_id
     )
@@ -91,27 +97,28 @@ async def run_generated_project_self_test(
     )
     expected_title = f"{_WORKFLOW_NAME} {request_id}"
 
-    async with session.post(
-        dispatch_url,
-        headers=headers,
-        json={
-            "event_type": _EVENT_TYPE,
-            "client_payload": {
-                "project_branch": project_branch,
-                "project_path": project_path,
-                "project_commit": project_commit,
-                "request_id": request_id,
+    if dispatch:
+        async with session.post(
+            dispatch_url,
+            headers=headers,
+            json={
+                "event_type": _EVENT_TYPE,
+                "client_payload": {
+                    "project_branch": project_branch,
+                    "project_path": project_path,
+                    "project_commit": project_commit,
+                    "request_id": request_id,
+                },
             },
-        },
-    ) as response:
-        if response.status != 204:
-            if response.status in (401, 403):
-                detail = "GITHUB_TOKEN needs Contents: write permission for repository_dispatch."
-            else:
-                detail = f"HTTP {response.status}"
-            raise RuntimeError(
-                "GitHub rejected the sandbox self-test dispatch; " + detail
-            )
+        ) as response:
+            if response.status != 204:
+                if response.status in (401, 403):
+                    detail = "GITHUB_TOKEN needs Contents: write permission for repository_dispatch."
+                else:
+                    detail = f"HTTP {response.status}"
+                raise RuntimeError(
+                    "GitHub rejected the sandbox self-test dispatch; " + detail
+                )
 
     deadline = clock() + timeout_seconds
     while clock() < deadline:
@@ -128,17 +135,20 @@ async def run_generated_project_self_test(
         if not isinstance(runs, list):
             raise RuntimeError("GitHub sandbox status response omitted workflow_runs.")
 
-        matching = next(
-            (
-                run for run in runs
-                if isinstance(run, dict)
-                and run.get("event") == "repository_dispatch"
-                and run.get("name") == _WORKFLOW_NAME
-                and run.get("display_title") == expected_title
-                and run.get("head_branch") == "main"
-            ),
-            None,
-        )
+        matches = [
+            run for run in runs
+            if isinstance(run, dict)
+            and run.get("event") == "repository_dispatch"
+            and run.get("name") == _WORKFLOW_NAME
+            and run.get("display_title") == expected_title
+            and run.get("head_branch") == "main"
+        ]
+        if len(matches) > 1:
+            raise RuntimeError(
+                "Multiple GitHub sandbox runs match the same persisted request ID; "
+                "refusing to choose an ambiguous result."
+            )
+        matching = matches[0] if matches else None
         if matching is not None and matching.get("status") == "completed":
             return {
                 "success": matching.get("conclusion") == "success",
