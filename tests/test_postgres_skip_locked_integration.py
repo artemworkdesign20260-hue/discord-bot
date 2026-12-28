@@ -64,6 +64,53 @@ def production_query_containing(function_name, method_name, marker):
     "requires asyncpg and GROX_TEST_DATABASE_URL",
 )
 class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_sandbox_pending_probe_sees_valid_checkpoint_with_active_lease(self):
+        connection = await asyncpg.connect(os.environ["GROX_TEST_DATABASE_URL"])
+        schema = f"grox_sandbox_pending_{uuid.uuid4().hex}"
+
+        try:
+            await connection.execute(f'CREATE SCHEMA "{schema}"')
+            await connection.execute(f'SET search_path TO "{schema}", public')
+            await connection.execute(
+                "CREATE TABLE grox_orders ("
+                "order_id BIGINT PRIMARY KEY, status TEXT NOT NULL, "
+                "payload JSONB NOT NULL, updated_at TIMESTAMPTZ)"
+            )
+            await connection.execute(
+                "INSERT INTO grox_orders (order_id, status, payload) VALUES "
+                "(1, 'INTERRUPTED', jsonb_build_object("
+                "'sandbox_status', 'UNKNOWN', "
+                "'sandbox_request_id', repeat('a', 32), "
+                "'project_commit_sha', repeat('b', 40), "
+                "'project_repo_path', 'generated_projects/order_1', "
+                "'project_branch', 'generated-projects/order_1', "
+                "'sandbox_recovery_claim_until_epoch', (extract(epoch from now())::bigint + 180)::text)), "
+                "(2, 'INTERRUPTED', jsonb_build_object("
+                "'sandbox_status', 'UNKNOWN', "
+                "'sandbox_request_id', repeat('c', 32), "
+                "'project_commit_sha', repeat('d', 40), "
+                "'project_repo_path', 'generated_projects/order_2', "
+                "'project_branch', 'generated-projects/order_2', "
+                "'sandbox_recovery_manual_review', TRUE))"
+            )
+
+            pending_sql = production_query_containing(
+                "recover_interrupted_sandbox_checkpoints",
+                "fetchval",
+                "SELECT EXISTS",
+            )
+            self.assertTrue(await connection.fetchval(pending_sql))
+
+            await connection.execute(
+                "UPDATE grox_orders SET payload = jsonb_set("
+                "payload, '{sandbox_recovery_manual_review}', 'true'::jsonb) "
+                "WHERE order_id = 1"
+            )
+            self.assertFalse(await connection.fetchval(pending_sql))
+        finally:
+            await connection.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
+            await connection.close()
+
     async def test_malformed_interrupted_render_orders_are_quarantined(self):
         connection = await asyncpg.connect(os.environ["GROX_TEST_DATABASE_URL"])
         schema = f"grox_interrupted_quarantine_{uuid.uuid4().hex}"
