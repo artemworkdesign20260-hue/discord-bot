@@ -24,6 +24,7 @@ validate_generated_project = load_validator()
 
 VALID_DISCORD_MAIN = '''
 import os
+import sys
 import asyncio
 import discord
 from discord.ext import commands
@@ -208,9 +209,9 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_rejects_regular_discord_bot_without_self_tests(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
-            "def test_bot_status_label():\\n    assert bot_status_label() == \"ready\"\\n\\n",
+            "def test_bot_status_label():\n    assert bot_status_label() == \"ready\"\n\n",
             "",
-        ).replace("def run_self_tests():\\n    test_bot_status_label()\\n\\n", "")
+        ).replace("def run_self_tests():\n    test_bot_status_label()\n\n", "")
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any("test_* самотест" in error for error in errors))
 
@@ -226,7 +227,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_rejects_self_test_branch_that_does_not_exit(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
-            "        raise SystemExit(0)\\n",
+            "        raise SystemExit(0)\n",
             "",
         )
         errors = validate_generated_project(files, require_discord=True)
@@ -235,14 +236,14 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_rejects_self_test_branch_after_gateway_start(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
-            '    if "--self-test" in sys.argv:\\n'
-            '        run_self_tests()\\n'
-            '        raise SystemExit(0)\\n'
-            '    else:\\n'
+            '    if "--self-test" in sys.argv:\n'
+            '        run_self_tests()\n'
+            '        raise SystemExit(0)\n'
+            '    else:\n'
             '        asyncio.run(main())',
             '    asyncio.run(main())\\n'
-            '    if "--self-test" in sys.argv:\\n'
-            '        run_self_tests()\\n'
+            '    if "--self-test" in sys.argv:\n'
+            '        run_self_tests()\n'
             '        raise SystemExit(0)',
         )
         errors = validate_generated_project(files, require_discord=True)
