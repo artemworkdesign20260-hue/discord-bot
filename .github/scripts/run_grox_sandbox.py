@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run a generated Bot 2 self-test in a disposable, network-isolated container."""
+"""Run a generated Discord bot self-test in a disposable, network-isolated container."""
 from __future__ import annotations
 
 import os
@@ -233,7 +233,7 @@ def run_project_self_test(project_dir: Path, generated_root: Path) -> None:
 
                 if return_code != 0:
                     raise RuntimeError(
-                        "Generated Bot 2 self-test failed inside the isolated container.\n"
+                        "Generated Discord bot self-test failed inside the isolated container.\n"
                         + _tail(output)
                     )
         finally:
