@@ -85,7 +85,13 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 "'project_repo_path', 'generated_projects/order_3', "
                 "'project_branch', 'generated-projects/order_3')), "
                 "(4, 'INTERRUPTED', '{}'::jsonb), "
-                "(5, 'INTERRUPTED', jsonb_build_object('render_service_id', 'srv-orphaned'))"
+                "(5, 'INTERRUPTED', jsonb_build_object('render_service_id', 'srv-orphaned')), "
+                "(6, 'INTERRUPTED', jsonb_build_object("
+                "'sandbox_status', 'UNKNOWN', "
+                "'sandbox_request_id', repeat('a', 32), "
+                "'project_commit_sha', repeat('b', 40), "
+                "'project_repo_path', 'generated_projects/order_6', "
+                "'project_branch', 'generated-projects/order_6'))"
             )
 
             quarantine_sql = production_query(
@@ -125,6 +131,13 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([row["order_id"] for row in fourth_batch], [5])
             self.assertEqual(fourth_batch[0]["review_reason"], "invalid_render_identity")
             self.assertEqual(await connection.fetch(quarantine_sql, 1), [])
+            sandbox_checkpoint = await connection.fetchval(
+                "SELECT status = 'INTERRUPTED' "
+                "AND payload->>'sandbox_status' = 'UNKNOWN' "
+                "AND payload->>'render_recovery_manual_review' IS NULL "
+                "FROM grox_orders WHERE order_id = 6"
+            )
+            self.assertTrue(sandbox_checkpoint)
             orphaned_id = await connection.fetchval(
                 "SELECT payload->>'render_recovery_manual_review' = 'true' "
                 "AND payload->>'render_recovery_manual_review_reason' = 'invalid_render_identity' "
