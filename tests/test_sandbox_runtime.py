@@ -205,6 +205,19 @@ class SandboxWorkflowHardeningTests(unittest.TestCase):
         self.assertIn('      - "fix/**"', workflow)
         self.assertEqual(workflow.count('      - "fix/**"'), 2)
 
+    def test_dependency_resolution_uses_pinned_image_without_project_mount(self):
+        source = SCRIPT_PATH.read_text(encoding="utf-8")
+        self.assertIn('"--network", "bridge"', source)
+        self.assertIn("dependency_limits + [", source)
+        self.assertIn('"/usr/local/bin/python -m pip install --dry-run', source)
+        self.assertIn('"/usr/local/bin/python -m pip download --only-binary=:all: "', source)
+        self.assertIn('"--mount", f"type=bind,src={work_root},dst=/work,rw"', source)
+        self.assertIn('"--mount", f"type=bind,src={wheelhouse},dst=/wheelhouse,rw"', source)
+        self.assertIn("DOCKER_IMAGE", source)
+        project_mount = '"--mount", f"type=bind,src={project_dir},dst=/src,readonly"'
+        self.assertEqual(source.count(project_mount), 1)
+        self.assertIn('"--network", "none"', source)
+
     def test_container_runner_has_required_isolation_controls(self):
         source = SCRIPT_PATH.read_text(encoding="utf-8")
         for control in (
