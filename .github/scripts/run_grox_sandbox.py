@@ -85,6 +85,21 @@ def validate_project_directory(project_dir: Path, generated_root: Path) -> tuple
     return source, requirements
 
 
+def validate_wheelhouse(wheelhouse: Path) -> int:
+    """Accept only regular wheel files and enforce the aggregate download limit."""
+    items = list(Path(wheelhouse).iterdir())
+    if not items:
+        raise RuntimeError("Offline dependency wheelhouse is empty.")
+    total_bytes = 0
+    for item in items:
+        if item.is_symlink() or not item.is_file() or item.suffix != ".whl":
+            raise RuntimeError("Offline dependency wheelhouse contains an unexpected entry.")
+        total_bytes += item.stat().st_size
+        if total_bytes > MAX_WHEELHOUSE_BYTES:
+            raise RuntimeError("Offline dependency wheelhouse exceeds its size limit.")
+    return total_bytes
+
+
 def _run(command: list[str], *, timeout: int, output=None, cwd=None) -> subprocess.CompletedProcess:
     return subprocess.run(
         command,
@@ -128,6 +143,7 @@ def run_project_self_test(project_dir: Path, generated_root: Path) -> None:
                 sys.executable, "-m", "pip", "download",
                 "--only-binary=:all:",
                 "--disable-pip-version-check",
+                "--no-cache-dir",
                 "--no-input",
                 "--retries", "1",
                 "--timeout", "15",
@@ -144,11 +160,7 @@ def run_project_self_test(project_dir: Path, generated_root: Path) -> None:
                 + output
             )
 
-        wheelhouse_bytes = sum(
-            item.stat().st_size for item in wheelhouse.iterdir() if item.is_file()
-        )
-        if not any(wheelhouse.iterdir()) or wheelhouse_bytes > MAX_WHEELHOUSE_BYTES:
-            raise RuntimeError("Offline dependency wheelhouse is empty or exceeds its size limit.")
+        validate_wheelhouse(wheelhouse)
 
         pull = _run(["docker", "pull", DOCKER_IMAGE], timeout=PIP_DOWNLOAD_TIMEOUT)
         if pull.returncode != 0:
