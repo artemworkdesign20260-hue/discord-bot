@@ -916,6 +916,31 @@ class GeneratedProjectValidationTests(unittest.TestCase):
                 ))
 
 
+    def test_rejects_unnecessary_message_content_intent(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "intents = discord.Intents.default()",
+            "intents = discord.Intents.default()\\nintents.message_content = True",
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("зайвий" in error for error in errors))
+
+    def test_accepts_message_content_intent_for_prefix_commands(self):
+        files = self.valid_files()
+        newline = chr(10)
+        files["main.py"] = files["main.py"].replace(
+            "intents = discord.Intents.default()",
+            "intents = discord.Intents.default()" + newline + "intents.message_content = True",
+        ).replace(
+            "async def main():",
+            "@bot.command()" + newline
+            + "async def ping_prefix(ctx):" + newline
+            + "    await ctx.send('pong')" + newline + newline
+            + "async def main():",
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertFalse(any("зайвий" in error for error in errors))
+
     def test_accepts_message_content_when_the_bot_intents_enable_it(self):
         files = self.valid_files()
         newline = chr(10)
