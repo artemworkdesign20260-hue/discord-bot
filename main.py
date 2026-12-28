@@ -3884,6 +3884,17 @@ def validate_generated_project(
                 errors.append(
                     f"У {filename} заборонено отримувати sys.modules через operator.attrgetter()."
                 )
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id in vars_aliases
+                and node.args
+                and isinstance(node.args[0], ast.Name)
+                and node.args[0].id in sys_aliases
+            ):
+                errors.append(
+                    f"У {filename} заборонено отримувати словник sys через vars(), щоб обійти перевірки імпорту."
+                )
             if isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Constant) and node.slice.value == "modules":
                 receiver = node.value
                 if (
