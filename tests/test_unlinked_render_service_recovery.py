@@ -116,12 +116,17 @@ class UnlinkedRenderReconciliationTests(unittest.IsolatedAsyncioTestCase):
         async def quarantine_invalid_orders():
             return 0
 
+        scheduled_followups = []
+        def schedule_verification(**kwargs):
+            scheduled_followups.append(kwargs)
+
         namespace = {
             "db_pool": pool,
             "RENDER_RECOVERY_PAGE_SIZE": 1,
             "RENDER_RECOVERY_MAX_ORDERS_PER_PASS": 1,
             "RENDER_RECOVERY_QUARANTINE_BATCH_SIZE": 100,
             "mark_invalid_interrupted_render_orders_for_manual_review": quarantine_invalid_orders,
+            "schedule_recovered_order_verification": schedule_verification,
             "RENDER_RECOVERY_ORDER_TIMEOUT_SECONDS": 120,
             "RECOVERY_CLAIM_LEASE_MINUTES": 20,
             "RENDER_API_KEY": "test-render-key",
@@ -181,6 +186,7 @@ class UnlinkedRenderReconciliationTests(unittest.IsolatedAsyncioTestCase):
         needs_retry = await function()
 
         self.assertTrue(needs_retry)
+        self.assertEqual(scheduled_followups, [{"force_followup": True}])
 
     async def test_missing_service_is_marked_for_bounded_retry(self):
         row = {
