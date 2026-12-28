@@ -178,7 +178,7 @@ class UnlinkedRenderReconciliationTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertFalse(needs_retry)
         self.assertEqual(calls, [])
-        self.assertIn("ORDER BY order_id ASC", pool.connection.query)
+        self.assertIn("ORDER BY updated_at ASC NULLS FIRST, order_id ASC", pool.connection.query)
         self.assertIn("LIMIT $2", pool.connection.query)
         self.assertEqual(pool.connection.fetch_calls[0][1], (1, 20))
 
@@ -235,7 +235,7 @@ class UnlinkedRenderReconciliationTests(unittest.IsolatedAsyncioTestCase):
             "grox-order-3010-abcdef", "grox-order-3020-abcdef"
         ])
         self.assertEqual([args for _, args in pool.connection.fetch_calls], [(1, 20), (1, 20), (1, 20)])
-        self.assertTrue(all(args[2] == 20 for _, args in pool.connection.fetch_calls))
+        self.assertTrue(all(args == (1, 20) for _, args in pool.connection.fetch_calls))
         self.assertTrue(all("ORDER BY updated_at ASC NULLS FIRST, order_id ASC" in query for query, _ in pool.connection.fetch_calls))
         self.assertTrue(all("FOR UPDATE SKIP LOCKED" in query for query, _ in pool.connection.fetch_calls))
         self.assertTrue(all("render_recovery_claim_until_epoch" in query for query, _ in pool.connection.fetch_calls))
@@ -265,7 +265,7 @@ class UnlinkedRenderReconciliationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(calls), 2)
         self.assertEqual(
             [args[0] for _, args in pool.connection.fetch_calls],
-            [0, 3010],
+            [(1, 20), (1, 20)],
         )
         self.assertEqual(pool.connection.pending_args, ())
         self.assertIn("status = 'INTERRUPTED'", pool.connection.pending_query)
