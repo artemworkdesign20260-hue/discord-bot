@@ -205,6 +205,12 @@ class SandboxWorkflowHardeningTests(unittest.TestCase):
         self.assertIn('      - "fix/**"', workflow)
         self.assertEqual(workflow.count('      - "fix/**"'), 2)
 
+    def test_timeout_handler_keeps_timeout_error_when_process_exits_during_cleanup(self):
+        source = SCRIPT_PATH.read_text(encoding="utf-8")
+        self.assertIn("except OSError:", source)
+        self.assertIn("except (OSError, subprocess.TimeoutExpired):", source)
+        self.assertIn("Generated self-test exceeded the 180-second sandbox limit.", source)
+
     def test_container_cleanup_does_not_mask_original_failure(self):
         with patch.object(
             SANDBOX_SCRIPT.subprocess,
