@@ -3378,6 +3378,15 @@ def validate_generated_project(
         os_aliases = {"os"}
         getenv_aliases = set()
         environ_aliases = set()
+        aiohttp_aliases = {"aiohttp"}
+        aiohttp_client_aliases = set()
+        asyncio_aliases = {"asyncio"}
+        asyncio_connection_aliases = set()
+        forbidden_network_modules = {
+            "socket", "requests", "httpx", "httpcore", "http.client",
+            "urllib.request", "websocket", "websockets", "ftplib",
+            "smtplib", "telnetlib", "paramiko", "asyncssh", "fabric", "scp",
+        }
         dangerous_os_functions = {
             "system", "popen", "popen2", "popen3", "popen4",
             "execl", "execle", "execlp", "execlpe", "execv", "execve",
@@ -3405,6 +3414,10 @@ def validate_generated_project(
                 for alias in node.names:
                     if alias.name == "os":
                         os_aliases.add(alias.asname or "os")
+                    elif alias.name == "aiohttp" or alias.name.startswith("aiohttp."):
+                        aiohttp_aliases.add(alias.asname or alias.name.split(".", 1)[0])
+                    elif alias.name == "asyncio" or alias.name.startswith("asyncio."):
+                        asyncio_aliases.add(alias.asname or alias.name.split(".", 1)[0])
                     elif alias.name == "builtins":
                         builtins_aliases.add(alias.asname or "builtins")
                     elif alias.name == "operator":
@@ -3435,6 +3448,12 @@ def validate_generated_project(
                 for alias in node.names:
                     if alias.name in dangerous_process_call_names:
                         dangerous_process_aliases.add(alias.asname or alias.name)
+                    elif alias.name in {"open_connection", "create_connection"}:
+                        asyncio_connection_aliases.add(alias.asname or alias.name)
+            elif isinstance(node, ast.ImportFrom) and node.module == "aiohttp":
+                for alias in node.names:
+                    if alias.name in {"ClientSession", "request"}:
+                        aiohttp_client_aliases.add(alias.asname or alias.name)
 
         # Track direct and chained aliases of dangerous callables. Without this,
         # assigning os.system or builtins.exec to another name bypasses Call checks.
@@ -3848,6 +3867,16 @@ def validate_generated_project(
                     )
             if isinstance(node, ast.Import):
                 modules = {alias.name.split(".", 1)[0] for alias in node.names}
+                blocked = sorted(
+                    alias.name for alias in node.names
+                    if alias.name in forbidden_network_modules
+                    or alias.name.split(".", 1)[0] in forbidden_network_modules
+                )
+                if blocked:
+                    errors.append(
+                        f"У {filename} заборонено прямий мережевий доступ через: "
+                        + ", ".join(blocked) + "."
+                    )
                 if "subprocess" in modules:
                     errors.append(f"У {filename} заборонено імпорт subprocess.")
                 if "pickle" in modules:
@@ -3855,7 +3884,15 @@ def validate_generated_project(
                 if "importlib" in modules:
                     errors.append(f"У {filename} заборонено динамічне завантаження модулів через importlib.")
             elif isinstance(node, ast.ImportFrom):
-                module = (node.module or "").split(".", 1)[0]
+                full_module = node.module or ""
+                module = full_module.split(".", 1)[0]
+                if (
+                    full_module in forbidden_network_modules
+                    or module in forbidden_network_modules
+                ):
+                    errors.append(
+                        f"У {filename} заборонено імпорт мережевого клієнта {full_module}."
+                    )
                 if any(alias.name == "*" for alias in node.names) and module in {"os", "builtins", "importlib", "subprocess", "pickle"}:
                     errors.append(
                         f"У {filename} заборонено wildcard-імпорт з модуля {module}."
@@ -3873,6 +3910,31 @@ def validate_generated_project(
 
             if isinstance(node, ast.Call):
                 function = node.func
+                if (
+                    isinstance(function, ast.Name)
+                    and function.id in aiohttp_client_aliases
+                ) or (
+                    isinstance(function, ast.Attribute)
+                    and function.attr in {"ClientSession", "request"}
+                    and isinstance(function.value, ast.Name)
+                    and function.value.id in aiohttp_aliases
+                ):
+                    errors.append(
+                        f"У {filename} заборонено створювати HTTP-клієнт або надсилати зовнішні HTTP-запити; "
+                        "дозволено лише health-сервер aiohttp.web."
+                    )
+                if (
+                    isinstance(function, ast.Name)
+                    and function.id in asyncio_connection_aliases
+                ) or (
+                    isinstance(function, ast.Attribute)
+                    and function.attr in {"open_connection", "create_connection"}
+                    and isinstance(function.value, ast.Name)
+                    and function.value.id in asyncio_aliases
+                ):
+                    errors.append(
+                        f"У {filename} заборонено відкривати довільні вихідні мережеві з'єднання."
+                    )
                 if (
                     isinstance(function, ast.Attribute)
                     and function.attr == "import_module"
