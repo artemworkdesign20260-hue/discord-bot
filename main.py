@@ -3384,10 +3384,12 @@ def validate_generated_project(
         asyncio_aliases = {"asyncio"}
         asyncio_connection_aliases = set()
         forbidden_network_modules = {
-            "socket", "requests", "httpx", "httpcore", "http.client",
-            "urllib.request", "websocket", "websockets", "ftplib",
-            "smtplib", "telnetlib", "paramiko", "asyncssh", "fabric", "scp",
+            "socket", "requests", "httpx", "httpcore", "http", "urllib3",
+            "urllib.request", "xmlrpc", "websocket", "websockets", "ftplib",
+            "smtplib", "telnetlib", "imaplib", "poplib", "nntplib",
+            "paramiko", "asyncssh", "fabric", "scp",
         }
+        forbidden_native_modules = {"ctypes", "cffi"}
         dangerous_os_functions = {
             "system", "popen", "popen2", "popen3", "popen4",
             "execl", "execle", "execlp", "execlpe", "execv", "execve",
@@ -3868,6 +3870,15 @@ def validate_generated_project(
                     )
             if isinstance(node, ast.Import):
                 modules = {alias.name.split(".", 1)[0] for alias in node.names}
+                blocked_native = sorted(
+                    alias.name for alias in node.names
+                    if alias.name.split(".", 1)[0] in forbidden_native_modules
+                )
+                if blocked_native:
+                    errors.append(
+                        f"У {filename} заборонено native API, що обходить контроль Python: "
+                        + ", ".join(blocked_native) + "."
+                    )
                 blocked = sorted(
                     alias.name for alias in node.names
                     if alias.name in forbidden_network_modules
@@ -3887,6 +3898,10 @@ def validate_generated_project(
             elif isinstance(node, ast.ImportFrom):
                 full_module = node.module or ""
                 module = full_module.split(".", 1)[0]
+                if module in forbidden_native_modules:
+                    errors.append(
+                        f"У {filename} заборонено native API, що обходить контроль Python: {full_module}."
+                    )
                 if (
                     full_module in forbidden_network_modules
                     or module in forbidden_network_modules
