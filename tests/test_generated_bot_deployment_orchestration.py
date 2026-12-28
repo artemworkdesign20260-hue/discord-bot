@@ -116,6 +116,13 @@ def load_build_function(state, *, readiness=True, publish_error=None,
         state["events"].append(("readiness", kwargs))
         return readiness
 
+    async def persist_readiness_retry(order):
+        order.status = "DEPLOYMENT_RECOVERED"
+        order.error_type = "RenderReadinessFailed"
+        order.error_stage = "render_readiness"
+        await save_order(order)
+        state["events"].append(("schedule_retry",))
+
     namespace = {
         "uuid": __import__("uuid"),
         "os": __import__("os"),
@@ -137,6 +144,7 @@ def load_build_function(state, *, readiness=True, publish_error=None,
         "notify_order_progress": notify,
         "retry_discord_request": retry_send,
         "save_order": save_order,
+        "persist_render_readiness_retry": persist_readiness_retry,
         "generate_software_project": generate,
         "request_generated_discord_token": request_token,
         "reserve_generated_discord_token": reserve,
@@ -240,8 +248,10 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
         result, state = await self.run_build(readiness=False)
 
         self.assertFalse(result)
-        self.assertEqual(state["events"][-1][0], "readiness")
-        self.assertTrue(any("save" == event[0] for event in state["events"]))
+        names = [event[0] for event in state["events"]]
+        self.assertIn("readiness", names)
+        self.assertIn("save", names[names.index("readiness") + 1:])
+        self.assertIn("schedule_retry", names)
 
     async def test_neon_failure_before_render_never_creates_service_and_releases_token(self):
         state = {"events": [], "notifications": []}
