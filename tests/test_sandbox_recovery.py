@@ -47,7 +47,10 @@ class FakeConnection:
 
     async def fetchrow(self, query, *args):
         self.fetchrow_calls.append((query, args))
-        return {"order_id": 41, "payload": self.payload}
+        payload = dict(self.payload)
+        payload["sandbox_recovery_claim_until_epoch"] = args[0] + args[1]
+        self.claimed_payload = payload
+        return {"order_id": 41, "payload": payload}
 
     async def execute(self, query, *args):
         self.execute_calls.append((query, args))
@@ -128,13 +131,18 @@ class SandboxRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(calls), 1)
         self.assertIs(calls[0][1]["dispatch"], False)
         self.assertEqual(calls[0][1]["timeout_seconds"], 25)
-        self.assertIn("FOR UPDATE SKIP LOCKED", connection.fetchrow_calls[0][0])
+        claim_sql = connection.fetchrow_calls[0][0]
+        self.assertIn("FOR UPDATE SKIP LOCKED", claim_sql)
+        self.assertIn("sandbox_recovery_last_checked_at_epoch", claim_sql)
+        self.assertNotIn("updated_at = NOW()", claim_sql)
         update_sql, update_args = connection.execute_calls[0]
         self.assertIn("sandbox_status", update_sql)
         self.assertIn("sandbox_recovery_manual_review", update_sql)
         self.assertNotIn("SET status", update_sql)
         self.assertEqual(update_args[2], "PASSED")
         self.assertEqual(update_args[3], 9876)
+        self.assertEqual(update_args[6], str(connection.claimed_payload["sandbox_recovery_claim_until_epoch"]))
+        self.assertIn("sandbox_recovery_claim_until_epoch' = $7", update_sql)
         self.assertIn("deployment_not_resumed_token_unavailable", update_args[5])
 
     async def test_unfinished_or_unavailable_run_releases_claim_and_retries_observation(self):
@@ -146,7 +154,10 @@ class SandboxRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(calls), 1)
         self.assertIs(calls[0][1]["dispatch"], False)
         self.assertEqual(len(connection.execute_calls), 1)
-        self.assertIn("payload - 'sandbox_recovery_claim_until_epoch'", connection.execute_calls[0][0])
+        release_sql, release_args = connection.execute_calls[0]
+        self.assertIn("payload - 'sandbox_recovery_claim_until_epoch'", release_sql)
+        self.assertIn("sandbox_recovery_claim_until_epoch' = $3", release_sql)
+        self.assertEqual(release_args[2], str(connection.claimed_payload["sandbox_recovery_claim_until_epoch"]))
 
     async def test_invalid_run_identity_is_not_marked_passed(self):
         function, connection, calls = self.make_namespace(
@@ -158,7 +169,10 @@ class SandboxRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(needs_retry)
         self.assertEqual(len(calls), 1)
         self.assertEqual(len(connection.execute_calls), 1)
-        self.assertIn("payload - 'sandbox_recovery_claim_until_epoch'", connection.execute_calls[0][0])
+        release_sql, release_args = connection.execute_calls[0]
+        self.assertIn("payload - 'sandbox_recovery_claim_until_epoch'", release_sql)
+        self.assertIn("sandbox_recovery_claim_until_epoch' = $3", release_sql)
+        self.assertEqual(release_args[2], str(connection.claimed_payload["sandbox_recovery_claim_until_epoch"]))
 
     async def test_missing_github_credentials_does_not_claim_or_mutate_orders(self):
         function, connection, _calls = self.make_namespace(token="")
