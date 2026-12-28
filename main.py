@@ -8270,7 +8270,9 @@ async def on_ready():
         except Exception as error:
             print(f"[DISCORD] Application command sync failed: {type(error).__name__}")
     discord_ready = application_commands_synced
-    schedule_recovered_order_verification()
+    # If a verification task is still unwinding from a disconnect, make sure
+    # it schedules one fresh pass after the gateway is ready again.
+    schedule_recovered_order_verification(force_followup=True)
     print(
         "========================================"
     )
@@ -8322,7 +8324,8 @@ async def on_resumed():
     discord_ready = application_commands_synced
     if discord_ready:
         print("[DISCORD] Gateway session resumed.")
-        schedule_recovered_order_verification()
+        # A task started before the disconnect may still be unwinding.
+        schedule_recovered_order_verification(force_followup=True)
     else:
         print("[DISCORD] Gateway session resumed; application command sync is still pending.")
 
