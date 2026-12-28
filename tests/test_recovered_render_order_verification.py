@@ -202,6 +202,7 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(calls[0][1]["health_path"], "/health")
         self.assertEqual(calls[0][1]["expected_bot_id"], "123456789012345678")
+        self.assertEqual(calls[0][1]["max_wait_seconds"], 120)
         self.assertEqual(len(pool.connection.executed), 1)
         self.assertIn("status = 'DEPLOYMENT_RECOVERED'", pool.connection.executed[0][0])
         self.assertEqual(pool.connection.executed[0][1], 3001)
