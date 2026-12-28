@@ -179,7 +179,9 @@ class UnlinkedRenderReconciliationTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertFalse(needs_retry)
         self.assertEqual(calls, [])
-        self.assertIn("ORDER BY updated_at ASC NULLS FIRST, order_id ASC", pool.connection.query)
+        self.assertIn("render_recovery_last_checked_at_epoch", pool.connection.query)
+        self.assertIn("ORDER BY CASE", pool.connection.query)
+        self.assertIn("updated_at ASC NULLS FIRST, order_id ASC", pool.connection.query)
         self.assertIn("LIMIT $1", pool.connection.query)
         self.assertEqual(pool.connection.fetch_calls[0][1], (1, 20))
 
@@ -205,7 +207,7 @@ class UnlinkedRenderReconciliationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("DEPLOYMENT_RECOVERED", pool.connection.executed[0][0])
         release_query, release_args = pool.connection.executed[1]
         self.assertIn("render_recovery_claim_until_epoch", release_query)
-        self.assertIn("updated_at = NOW()", release_query)
+        self.assertNotIn("updated_at = NOW()", release_query)
         self.assertEqual(release_args, (3011, "12345.0"))
         query, args = pool.connection.executed[0]
         self.assertIn("AND status = 'INTERRUPTED'", query)
@@ -239,7 +241,8 @@ class UnlinkedRenderReconciliationTests(unittest.IsolatedAsyncioTestCase):
         ])
         self.assertEqual([args for _, args in pool.connection.fetch_calls], [(1, 20), (1, 20)])
         self.assertTrue(all(args == (1, 20) for _, args in pool.connection.fetch_calls))
-        self.assertTrue(all("ORDER BY updated_at ASC NULLS FIRST, order_id ASC" in query for query, _ in pool.connection.fetch_calls))
+        self.assertTrue(all("render_recovery_last_checked_at_epoch" in query for query, _ in pool.connection.fetch_calls))
+        self.assertTrue(all("updated_at ASC NULLS FIRST, order_id ASC" in query for query, _ in pool.connection.fetch_calls))
         self.assertTrue(all("FOR UPDATE SKIP LOCKED" in query for query, _ in pool.connection.fetch_calls))
         self.assertTrue(all("render_recovery_claim_until_epoch" in query for query, _ in pool.connection.fetch_calls))
 
