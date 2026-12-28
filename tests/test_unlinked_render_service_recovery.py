@@ -189,6 +189,22 @@ class UnlinkedRenderReconciliationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("interrupted_before_render_identity", query)
         self.assertIn("NOT (candidate.payload ?| ARRAY[", query)
 
+    async def test_valid_sandbox_checkpoint_is_excluded_from_render_quarantine(self):
+        pool = FakePool([])
+        namespace = {"db_pool": pool, "RENDER_RECOVERY_QUARANTINE_BATCH_SIZE": 100}
+        function = load_function(
+            "mark_invalid_interrupted_render_orders_for_manual_review", namespace
+        )
+
+        self.assertEqual(await function(), 0)
+        query = pool.connection.query
+        self.assertIn("sandbox_status", query)
+        self.assertIn("sandbox_request_id", query)
+        self.assertIn("project_commit_sha", query)
+        self.assertIn("^[a-f0-9]{32}$", query)
+        self.assertIn("^[a-f0-9]{40}$", query)
+        self.assertIn("AND NOT (", query)
+
     async def test_quarantine_runs_even_when_render_credentials_are_missing(self):
         calls = []
 
