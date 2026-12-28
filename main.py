@@ -777,6 +777,7 @@ async def verify_recovered_render_orders():
                     require_discord_ready=True,
                     health_path="/health" if is_bot2_project(order.task) else "/",
                     expected_bot_id=bot_id,
+                    max_wait_seconds=120,
                 )
                 if not ready:
                     print(
@@ -5716,6 +5717,7 @@ async def wait_for_generated_service_ready(
     health_path: str = "/",
     invite_permissions: int = 68608,
     expected_bot_id: str | int | None = None,
+    max_wait_seconds: int | None = None,
 ) -> bool:
     """Require a live Render deploy and a healthy application endpoint."""
     if health_path not in {"/", "/health"}:
@@ -5734,7 +5736,8 @@ async def wait_for_generated_service_ready(
         + "/deploys?limit=1"
     )
     render_headers = {"Authorization": f"Bearer {RENDER_API_KEY}", "Accept": "application/json"}
-    deadline = asyncio.get_running_loop().time() + BOT2_DEPLOY_WAIT_SECONDS
+    wait_seconds = BOT2_DEPLOY_WAIT_SECONDS if max_wait_seconds is None else max(30, min(int(max_wait_seconds), BOT2_DEPLOY_WAIT_SECONDS))
+    deadline = asyncio.get_running_loop().time() + wait_seconds
     last_problem = "Render ще запускає сервіс."
     invite_prompt_sent = False
     timeout = aiohttp.ClientTimeout(total=25)
@@ -6645,8 +6648,20 @@ async def build_and_deploy_software_bot(
             expected_bot_id=generated_bot_id,
         )
         if not ready:
+            # Keep the already-created service linked to this order. A
+            # readiness timeout (especially guild_count == 0) is retryable:
+            # the owner may invite the bot after the initial wait expires.
+            order.status = "DEPLOYMENT_RECOVERED"
             order.error_type = "RenderReadinessFailed"
             order.error_stage = "render_readiness"
+            await save_order(order)
+            schedule_recovered_order_verification()
+            await notify_order_progress(
+                thread,
+                "🕒 **Замовлення збережено для повторної перевірки.** "
+                "Render-сервіс не створюватиму повторно. Додай бота на сервер; "
+                "Grox ще раз перевірить його готовність."
+            )
             return False
         await notify_order_progress(
             thread,
@@ -6985,7 +7000,7 @@ async def process_order(
                 # Keep the order history accurate instead of inflating ERROR counts.
                 if detect_bot_platform(order.task) != "Discord":
                     order.status = "UNSUPPORTED"
-                else:
+                elif order.status != "DEPLOYMENT_RECOVERED":
                     order.status = "ERROR"
                     order.error_type = order.error_type or "BuildOrDeployReturnedFalse"
                     order.error_stage = order.error_stage or current_stage
