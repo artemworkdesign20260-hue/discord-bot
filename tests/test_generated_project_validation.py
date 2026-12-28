@@ -1468,6 +1468,9 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "import pkgutil\npkgutil.resolve_name('subprocess.Popen')\n",
             "from zipimport import zipimporter\n",
             "import pydoc\npydoc.locate('subprocess.Popen')\n",
+            "import marshal\nmarshal.loads(b'')\n",
+            "import code\ncode.InteractiveInterpreter().runsource('import subprocess')\n",
+            "from codeop import compile_command\n",
         )
         for source in blocked_sources:
             with self.subTest(source=source):
