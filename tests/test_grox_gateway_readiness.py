@@ -49,6 +49,8 @@ def load_gateway_handlers(sync_error=None):
         "recovered_order_verification_task": None,
         "recovered_order_verification_requested": False,
         "order_tasks": set(),
+        "recover_interrupted_sandbox_checkpoints": lambda: asyncio.sleep(0, result=False),
+        "recover_unlinked_render_services": lambda: asyncio.sleep(0, result=False),
         "verify_recovered_render_orders": lambda: asyncio.sleep(0),
         "RECOVERED_ORDER_VERIFY_MAX_ATTEMPTS": 6,
         "RECOVERED_ORDER_VERIFY_RETRY_DELAYS": (60, 300, 900, 1800, 3600),
