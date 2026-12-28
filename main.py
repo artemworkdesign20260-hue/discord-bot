@@ -3576,10 +3576,13 @@ def validate_generated_project(
         attrgetter_aliases = set()
         importlib_aliases = set()
         import_module_aliases = set()
+        sys_aliases = {"sys"}
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 for alias in node.names:
-                    if alias.name == "os":
+                    if alias.name == "sys":
+                        sys_aliases.add(alias.asname or "sys")
+                    elif alias.name == "os":
                         os_aliases.add(alias.asname or "os")
                     elif alias.name == "aiohttp" or alias.name.startswith("aiohttp."):
                         aiohttp_aliases.add(alias.asname or alias.name.split(".", 1)[0])
@@ -3831,7 +3834,7 @@ def validate_generated_project(
                 isinstance(node, ast.Attribute)
                 and node.attr == "modules"
                 and isinstance(node.value, ast.Name)
-                and node.value.id == "sys"
+                and node.value.id in sys_aliases
             ):
                 errors.append(
                     f"У {filename} заборонено доступ до sys.modules, який обходить перевірки API."
