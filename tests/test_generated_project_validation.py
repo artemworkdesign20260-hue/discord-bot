@@ -82,8 +82,21 @@ async def main():
     await start_health_server()
     await bot.start(os.getenv("DISCORD_TOKEN"))
 
+def bot_status_label():
+    return "ready"
+
+def test_bot_status_label():
+    assert bot_status_label() == "ready"
+
+def run_self_tests():
+    test_bot_status_label()
+
 if __name__ == "__main__":
-    asyncio.run(main())
+    if "--self-test" in sys.argv:
+        run_self_tests()
+        raise SystemExit(0)
+    else:
+        asyncio.run(main())
 '''
 
 
@@ -160,6 +173,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "def test_moderator_authorization():\n"
             "    assert is_authorized_moderator(1, [], {1}, set())\n"
             "def run_self_tests():\n"
+            "    test_bot_status_label()\n"
             "    test_lead_classification()\n"
             "    test_deduplication()\n"
             "    test_minimum_member_filter()\n"
@@ -170,6 +184,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             'if __name__ == "__main__":\n'
             '    if "--self-test" in sys.argv:\n'
             '        run_self_tests()\n'
+            '        raise SystemExit(0)\n'
             '    else:\n'
             '        asyncio.run(main())',
         )
@@ -189,6 +204,49 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             extra + "\nasync def main():",
         )
         return files
+
+    def test_rejects_regular_discord_bot_without_self_tests(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "def test_bot_status_label():\\n    assert bot_status_label() == \"ready\"\\n\\n",
+            "",
+        ).replace("def run_self_tests():\\n    test_bot_status_label()\\n\\n", "")
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("test_* самотест" in error for error in errors))
+
+    def test_rejects_trivial_constant_self_test(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            'assert bot_status_label() == "ready"',
+            "assert True",
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("змістовні" in error or "константу" in error for error in errors))
+
+    def test_rejects_self_test_branch_that_does_not_exit(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "        raise SystemExit(0)\\n",
+            "",
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("завершувати процес" in error for error in errors))
+
+    def test_rejects_self_test_branch_after_gateway_start(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            '    if "--self-test" in sys.argv:\\n'
+            '        run_self_tests()\\n'
+            '        raise SystemExit(0)\\n'
+            '    else:\\n'
+            '        asyncio.run(main())',
+            '    asyncio.run(main())\\n'
+            '    if "--self-test" in sys.argv:\\n'
+            '        run_self_tests()\\n'
+            '        raise SystemExit(0)',
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("ПЕРШОЮ дією" in error for error in errors))
 
     def test_accepts_minimal_wired_discord_project(self):
         self.assertEqual(validate_generated_project(self.valid_files(), require_discord=True), [])
