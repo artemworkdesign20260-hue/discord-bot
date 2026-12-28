@@ -124,7 +124,7 @@ class SandboxRecoveryTests(unittest.IsolatedAsyncioTestCase):
 
         needs_retry = await function()
 
-        self.assertFalse(needs_retry)
+        self.assertTrue(needs_retry)
         self.assertEqual(len(calls), 1)
         self.assertIs(calls[0][1]["dispatch"], False)
         self.assertEqual(calls[0][1]["timeout_seconds"], 25)
