@@ -1167,7 +1167,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         blocked_sources = (
             "import aiohttp as http\nclient = http.ClientSession()\n",
             "from aiohttp import ClientSession as Session\nclient = Session()\n",
-            "from aiohttp import request as send_request\nawait send_request('GET', 'https://example.com')\n",
+            "from aiohttp import request as send_request\nasync def run():\n    await send_request('GET', 'https://example.com')\n",
         )
         for source in blocked_sources:
             with self.subTest(source=source):
@@ -1178,8 +1178,8 @@ class GeneratedProjectValidationTests(unittest.TestCase):
 
     def test_rejects_asyncio_outbound_connection_api(self):
         blocked_sources = (
-            "import asyncio as aio\nawait aio.open_connection('example.com', 443)\n",
-            "from asyncio import open_connection as connect\nawait connect('example.com', 443)\n",
+            "import asyncio as aio\nasync def run():\n    await aio.open_connection('example.com', 443)\n",
+            "from asyncio import open_connection as connect\nasync def run():\n    await connect('example.com', 443)\n",
         )
         for source in blocked_sources:
             with self.subTest(source=source):
