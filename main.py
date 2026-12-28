@@ -601,7 +601,7 @@ async def recover_unlinked_render_services():
                     SET payload = orders.payload || jsonb_build_object(
                             'render_recovery_claim_until_epoch',
                             EXTRACT(EPOCH FROM NOW() + ($3 * INTERVAL '1 minute'))
-                        ),
+                        )
                     FROM candidates
                     WHERE orders.order_id = candidates.order_id
                     RETURNING orders.order_id, orders.payload
@@ -749,7 +749,7 @@ async def verify_recovered_render_orders():
                         SET payload = o.payload || jsonb_build_object(
                                 'recovered_verify_claim_until_epoch',
                                 EXTRACT(EPOCH FROM NOW() + ($3 * INTERVAL '1 minute'))
-                            ),
+                            )
                         FROM candidates
                         LEFT JOIN LATERAL (
                             SELECT COUNT(*) AS reservation_count, MIN(bot_id) AS bot_id
