@@ -547,6 +547,7 @@ async def initialize_database():
 
 RENDER_RECOVERY_PAGE_SIZE = 1
 RENDER_RECOVERY_MAX_ORDERS_PER_PASS = 1
+RENDER_RECOVERY_QUARANTINE_BATCH_SIZE = 100
 RENDER_RECOVERY_ORDER_TIMEOUT_SECONDS = 120
 RECOVERY_CLAIM_LEASE_MINUTES = 20
 
@@ -591,6 +592,8 @@ async def mark_invalid_interrupted_render_orders_for_manual_review():
                           )
                       )
                   )
+                ORDER BY candidate.order_id ASC
+                LIMIT $1
                 FOR UPDATE OF candidate SKIP LOCKED
             )
             UPDATE grox_orders AS orders
@@ -609,7 +612,8 @@ async def mark_invalid_interrupted_render_orders_for_manual_review():
             WHERE orders.order_id = candidates.order_id
               AND orders.status = 'INTERRUPTED'
             RETURNING orders.order_id, candidates.review_reason
-            """
+            """,
+            RENDER_RECOVERY_QUARANTINE_BATCH_SIZE,
         )
     for row in rows:
         print(
@@ -624,7 +628,7 @@ async def recover_unlinked_render_services():
     if db_pool is None or not RENDER_API_KEY or not GITHUB_REPO:
         return False
 
-    await mark_invalid_interrupted_render_orders_for_manual_review()
+    quarantined_count = await mark_invalid_interrupted_render_orders_for_manual_review()
 
     headers = {"Authorization": f"Bearer {RENDER_API_KEY}", "Accept": "application/json"}
     api_url = "https://api.render.com/v1"
@@ -632,7 +636,7 @@ async def recover_unlinked_render_services():
     timeout = aiohttp.ClientTimeout(total=30)
     recovered_count = 0
     checked_count = 0
-    retry_needed = False
+    retry_needed = quarantined_count >= RENDER_RECOVERY_QUARANTINE_BATCH_SIZE
 
     async with aiohttp.ClientSession(timeout=timeout) as session:
         async with session.get(f"{api_url}/owners", headers=headers) as response:
