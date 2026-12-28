@@ -177,6 +177,18 @@ class UnlinkedRenderReconciliationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("LIMIT $1", query)
         self.assertEqual(pool.connection.fetch_calls[0][1], (100,))
 
+    async def test_orders_without_render_identity_are_manual_review_candidates(self):
+        pool = FakePool([])
+        namespace = {"db_pool": pool, "RENDER_RECOVERY_QUARANTINE_BATCH_SIZE": 100}
+        function = load_function(
+            "mark_invalid_interrupted_render_orders_for_manual_review", namespace
+        )
+
+        self.assertEqual(await function(), 0)
+        query = pool.connection.query
+        self.assertIn("interrupted_before_render_identity", query)
+        self.assertIn("NOT (candidate.payload ?| ARRAY[", query)
+
     async def test_full_quarantine_batch_requests_another_bounded_pass(self):
         function, namespace, _, _ = self.make_recovery_namespace([])
 
