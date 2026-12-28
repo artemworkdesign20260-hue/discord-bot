@@ -205,6 +205,27 @@ class SandboxWorkflowHardeningTests(unittest.TestCase):
         self.assertIn('      - "fix/**"', workflow)
         self.assertEqual(workflow.count('      - "fix/**"'), 2)
 
+    def test_container_cleanup_does_not_mask_original_failure(self):
+        with patch.object(
+            SANDBOX_SCRIPT.subprocess,
+            "run",
+            side_effect=SANDBOX_SCRIPT.subprocess.TimeoutExpired("docker rm", 10),
+        ):
+            self.assertFalse(SANDBOX_SCRIPT._remove_container("grox-test-timeout"))
+        with patch.object(
+            SANDBOX_SCRIPT.subprocess,
+            "run",
+            side_effect=OSError("docker unavailable"),
+        ):
+            self.assertFalse(SANDBOX_SCRIPT._remove_container("grox-test-error"))
+
+    def test_container_cleanup_reports_success(self):
+        completed = SANDBOX_SCRIPT.subprocess.CompletedProcess(
+            args=["docker", "rm", "-f", "grox-test"], returncode=0
+        )
+        with patch.object(SANDBOX_SCRIPT.subprocess, "run", return_value=completed):
+            self.assertTrue(SANDBOX_SCRIPT._remove_container("grox-test"))
+
     def test_runner_pulls_the_pinned_runtime_image_once(self):
         source = SCRIPT_PATH.read_text(encoding="utf-8")
         self.assertEqual(source.count('["docker", "pull", DOCKER_IMAGE]'), 1)
