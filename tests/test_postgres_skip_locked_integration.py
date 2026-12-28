@@ -319,11 +319,11 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([row["order_id"] for row in untouched], [1, 3, 4, 5, 6, 7])
             self.assertTrue(all(not row["claimed"] for row in untouched))
             self.assertTrue(all(row["manual_review"] == "true" for row in untouched))
-            original_payload = await connection.fetchval(
-                "SELECT payload->'recovered_verify_original_payload' "
+            original_payload_preserved = await connection.fetchval(
+                "SELECT payload->'recovered_verify_original_payload' = '[]'::jsonb "
                 "FROM grox_orders WHERE order_id = 7"
             )
-            self.assertEqual(original_payload, [])
+            self.assertTrue(original_payload_preserved)
         finally:
             await connection.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
             await connection.close()
