@@ -205,6 +205,10 @@ class SandboxWorkflowHardeningTests(unittest.TestCase):
         self.assertIn('      - "fix/**"', workflow)
         self.assertEqual(workflow.count('      - "fix/**"'), 2)
 
+    def test_runner_pulls_the_pinned_runtime_image_once(self):
+        source = SCRIPT_PATH.read_text(encoding="utf-8")
+        self.assertEqual(source.count('["docker", "pull", DOCKER_IMAGE]'), 1)
+
     def test_dependency_resolution_uses_pinned_image_without_project_mount(self):
         source = SCRIPT_PATH.read_text(encoding="utf-8")
         self.assertIn('"--network", "bridge"', source)
