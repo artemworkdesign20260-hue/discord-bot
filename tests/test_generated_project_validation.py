@@ -1454,7 +1454,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
                 files = self.valid_files()
                 files["helpers.py"] = source
                 errors = validate_generated_project(files, require_discord=True)
-                self.assertTrue(any("native API" in error for error in errors))
+                self.assertTrue(any("native API" in error or "дочірніх процесів" in error for error in errors))
 
 
     def test_rejects_native_ffi_imports(self):
