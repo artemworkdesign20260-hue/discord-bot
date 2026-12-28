@@ -35,6 +35,30 @@ def production_query(function_name, method_name):
     )
 
 
+def production_query_containing(function_name, method_name, marker):
+    """Read a specific production SQL literal selected by a unique fragment."""
+    source_path = Path(__file__).resolve().parents[1] / "main.py"
+    tree = ast.parse(source_path.read_text(encoding="utf-8"))
+    function = next(
+        node for node in tree.body
+        if isinstance(node, ast.AsyncFunctionDef) and node.name == function_name
+    )
+    for node in ast.walk(function):
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == method_name
+            and node.args
+            and isinstance(node.args[0], ast.Constant)
+            and isinstance(node.args[0].value, str)
+            and marker in node.args[0].value
+        ):
+            return node.args[0].value
+    raise AssertionError(
+        f"Could not locate production {method_name} SQL containing {marker!r}."
+    )
+
+
 @unittest.skipUnless(
     asyncpg is not None and os.getenv("GROX_TEST_DATABASE_URL"),
     "requires asyncpg and GROX_TEST_DATABASE_URL",
@@ -89,6 +113,56 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
             await first.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
             await first.close()
             await second.close()
+
+
+    async def test_recovery_claim_rotation_does_not_revisit_the_oldest_order(self):
+        connection = await asyncpg.connect(os.environ["GROX_TEST_DATABASE_URL"])
+        schema = f"grox_recovery_fairness_{uuid.uuid4().hex}"
+
+        try:
+            await connection.execute(f'CREATE SCHEMA "{schema}"')
+            await connection.execute(f'SET search_path TO "{schema}", public')
+            await connection.execute(
+                "CREATE TABLE grox_orders ("
+                "order_id BIGINT PRIMARY KEY, status TEXT NOT NULL, "
+                "payload JSONB NOT NULL, updated_at TIMESTAMPTZ)"
+            )
+            await connection.execute(
+                "INSERT INTO grox_orders (order_id, status, payload) VALUES "
+                "(1, 'INTERRUPTED', jsonb_build_object("
+                "'render_service_name', 'grox-order-1', "
+                "'project_repo_path', 'generated_projects/order_1', "
+                "'project_branch', 'generated-projects/order_1', "
+                "'render_recovery_last_checked_at_epoch', 100)), "
+                "(2, 'INTERRUPTED', jsonb_build_object("
+                "'render_service_name', 'grox-order-2', "
+                "'project_repo_path', 'generated_projects/order_2', "
+                "'project_branch', 'generated-projects/order_2', "
+                "'render_recovery_last_checked_at_epoch', 200))"
+            )
+
+            claim_sql = production_query("recover_unlinked_render_services", "fetch")
+            release_sql = production_query_containing(
+                "recover_unlinked_render_services",
+                "execute",
+                "payload = payload - 'render_recovery_claim_until_epoch'",
+            )
+
+            first_claim = await connection.fetch(claim_sql, 1, 20)
+            self.assertEqual([row["order_id"] for row in first_claim], [1])
+            self.assertIn("render_recovery_last_checked_at_epoch", first_claim[0]["payload"])
+
+            await connection.execute(
+                release_sql,
+                first_claim[0]["order_id"],
+                first_claim[0]["claim_until_epoch"],
+            )
+
+            second_claim = await connection.fetch(claim_sql, 1, 20)
+            self.assertEqual([row["order_id"] for row in second_claim], [2])
+        finally:
+            await connection.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
+            await connection.close()
 
     async def test_recovery_claim_and_pending_probe_exclude_manual_review_and_bad_identity(self):
         connection = await asyncpg.connect(os.environ["GROX_TEST_DATABASE_URL"])
