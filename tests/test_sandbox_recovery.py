@@ -55,10 +55,13 @@ def production_save_order_sql():
     raise AssertionError("Could not locate production save_order upsert SQL.")
 
 class FakeConnection:
-    def __init__(self, payload, execute_result="UPDATE 1"):
+    def __init__(self, payload, execute_result="UPDATE 1", *, return_row=True, pending_exists=False):
         self.payload = payload
         self.execute_result = execute_result
+        self.return_row = return_row
+        self.pending_exists = pending_exists
         self.fetchrow_calls = []
+        self.fetchval_calls = []
         self.execute_calls = []
 
     async def __aenter__(self):
@@ -100,7 +103,7 @@ class FakeClientSession:
 
 class SandboxRecoveryTests(unittest.IsolatedAsyncioTestCase):
     def make_namespace(self, *, result=None, error=None, execute_result="UPDATE 1",
-                       token="github-test-token"):
+                       token="github-test-token", return_row=True, pending_exists=False):
         payload = {
             "sandbox_status": "UNKNOWN",
             "sandbox_request_id": "a" * 32,
@@ -110,7 +113,9 @@ class SandboxRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "render_service_name": None,
             "render_service_id": None,
         }
-        connection = FakeConnection(payload, execute_result)
+        connection = FakeConnection(
+            payload, execute_result, return_row=return_row, pending_exists=pending_exists
+        )
         pool = FakePool(connection)
         calls = []
 
@@ -207,6 +212,32 @@ class SandboxRecoveryTests(unittest.IsolatedAsyncioTestCase):
         ):
             with self.subTest(key=key):
                 self.assertIn(key, sql)
+
+    async def test_pending_probe_keeps_retry_alive_when_claim_is_not_available(self):
+        function, connection, calls = self.make_namespace(
+            return_row=False, pending_exists=True
+        )
+
+        needs_retry = await function()
+
+        self.assertTrue(needs_retry)
+        self.assertEqual(calls, [])
+        self.assertEqual(len(connection.fetchval_calls), 1)
+        pending_sql = connection.fetchval_calls[0][0]
+        self.assertIn("sandbox_request_id", pending_sql)
+        self.assertNotIn("sandbox_recovery_claim_until_epoch", pending_sql)
+        self.assertEqual(connection.execute_calls, [])
+
+    async def test_empty_sandbox_recovery_queue_stops_retrying(self):
+        function, connection, calls = self.make_namespace(
+            return_row=False, pending_exists=False
+        )
+
+        needs_retry = await function()
+
+        self.assertFalse(needs_retry)
+        self.assertEqual(calls, [])
+        self.assertEqual(len(connection.fetchval_calls), 1)
 
     async def test_missing_github_credentials_does_not_claim_or_mutate_orders(self):
         function, connection, _calls = self.make_namespace(token="")
