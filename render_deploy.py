@@ -268,7 +268,13 @@ def render_recovery_identity_from_order(payload: dict) -> dict | None:
     service_name = payload.get("render_service_name")
     root_dir = payload.get("project_repo_path")
     branch = payload.get("project_branch")
-    if not all(isinstance(value, str) and value.strip() for value in (service_name, root_dir, branch)):
+    identity_values = (service_name, root_dir, branch)
+    if not all(
+        isinstance(value, str)
+        and value
+        and value == value.strip()
+        for value in identity_values
+    ):
         return None
     return {
         "service_name": service_name,
