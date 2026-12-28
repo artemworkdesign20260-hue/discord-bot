@@ -546,6 +546,7 @@ async def initialize_database():
 
 
 RENDER_RECOVERY_PAGE_SIZE = 1
+RENDER_RECOVERY_MAX_ORDERS_PER_PASS = 25
 RECOVERY_CLAIM_LEASE_MINUTES = 20
 
 
@@ -577,6 +578,29 @@ async def recover_unlinked_render_services():
             raise RuntimeError("Render owner lookup returned no usable workspace ID.")
 
         while True:
+            if checked_count >= RENDER_RECOVERY_MAX_ORDERS_PER_PASS:
+                async with db_pool.acquire() as connection:
+                    pending_claims = await connection.fetchval(
+                        """
+                        SELECT EXISTS (
+                            SELECT 1
+                            FROM grox_orders
+                            WHERE status = 'INTERRUPTED'
+                              AND COALESCE(payload->>'render_service_name', '') <> ''
+                              AND COALESCE(payload->>'project_repo_path', '') <> ''
+                              AND COALESCE(payload->>'project_branch', '') <> ''
+                              -- A capped pass must leave remaining eligible work queued.
+                              -- This also sees rows whose concurrent claim is uncommitted.
+                        )
+                        """,
+                    )
+                retry_needed = retry_needed or bool(pending_claims)
+                break
+
+            page_limit = min(
+                RENDER_RECOVERY_PAGE_SIZE,
+                RENDER_RECOVERY_MAX_ORDERS_PER_PASS - checked_count,
+            )
             async with db_pool.acquire() as connection:
                 rows = await connection.fetch(
                     """
@@ -606,7 +630,7 @@ async def recover_unlinked_render_services():
                     WHERE orders.order_id = candidates.order_id
                     RETURNING orders.order_id, orders.payload, orders.payload->>'render_recovery_claim_until_epoch' AS claim_until_epoch
                     """,
-                    last_order_id, RENDER_RECOVERY_PAGE_SIZE, RECOVERY_CLAIM_LEASE_MINUTES,
+                    last_order_id, page_limit, RECOVERY_CLAIM_LEASE_MINUTES,
                 )
             if not rows:
                 async with db_pool.acquire() as connection:
