@@ -1474,11 +1474,11 @@ class GeneratedProjectValidationTests(unittest.TestCase):
 
     def test_rejects_wildcard_and_alternate_process_pool_imports(self):
         blocked_sources = (
-            "from concurrent.futures import *\\nexecutor = ProcessPoolExecutor()\\n",
-            "from concurrent.futures.process import *\\nexecutor = ProcessPoolExecutor()\\n",
-            "from concurrent import futures\\nexecutor = futures.ProcessPoolExecutor()\\n",
-            "import concurrent as c\\nexecutor = c.futures.ProcessPoolExecutor()\\n",
-            "from concurrent import futures as cf\\nexecutor = cf.ProcessPoolExecutor()\\n",
+            "from concurrent.futures import *\nexecutor = ProcessPoolExecutor()\n",
+            "from concurrent.futures.process import *\nexecutor = ProcessPoolExecutor()\n",
+            "from concurrent import futures\nexecutor = futures.ProcessPoolExecutor()\n",
+            "import concurrent as c\nexecutor = c.futures.ProcessPoolExecutor()\n",
+            "from concurrent import futures as cf\nexecutor = cf.ProcessPoolExecutor()\n",
         )
         for source in blocked_sources:
             with self.subTest(source=source):
