@@ -546,7 +546,8 @@ async def initialize_database():
 
 
 RENDER_RECOVERY_PAGE_SIZE = 1
-RENDER_RECOVERY_MAX_ORDERS_PER_PASS = 25
+RENDER_RECOVERY_MAX_ORDERS_PER_PASS = 1
+RENDER_RECOVERY_ORDER_TIMEOUT_SECONDS = 120
 RECOVERY_CLAIM_LEASE_MINUTES = 20
 
 
@@ -702,10 +703,13 @@ async def recover_unlinked_render_services():
                         )
                         continue
                     try:
-                        recovered = await reconcile_render_service(
-                            session, api_url, headers,
-                            service_name=identity["service_name"], owner_id=owner_id,
-                            repo=repo, branch=identity["branch"], root_dir=identity["root_dir"],
+                        recovered = await asyncio.wait_for(
+                            reconcile_render_service(
+                                session, api_url, headers,
+                                service_name=identity["service_name"], owner_id=owner_id,
+                                repo=repo, branch=identity["branch"], root_dir=identity["root_dir"],
+                            ),
+                            timeout=RENDER_RECOVERY_ORDER_TIMEOUT_SECONDS,
                         )
                         if recovered is None:
                             retry_needed = True
