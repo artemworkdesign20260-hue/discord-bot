@@ -111,7 +111,8 @@ class UnlinkedRenderReconciliationTests(unittest.IsolatedAsyncioTestCase):
 
         namespace = {
             "db_pool": pool,
-            "RENDER_RECOVERY_PAGE_SIZE": 100,
+            "RENDER_RECOVERY_PAGE_SIZE": 5,
+            "RECOVERY_CLAIM_LEASE_MINUTES": 20,
             "RENDER_API_KEY": "test-render-key",
             "GITHUB_REPO": "owner/projects",
             "aiohttp": FakeAiohttp(),
@@ -159,7 +160,7 @@ class UnlinkedRenderReconciliationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls, [])
         self.assertIn("ORDER BY order_id ASC", pool.connection.query)
         self.assertIn("LIMIT $2", pool.connection.query)
-        self.assertEqual(pool.connection.fetch_calls[0][1], (0, 100))
+        self.assertEqual(pool.connection.fetch_calls[0][1], (0, 5, 20))
 
     async def test_recovered_service_is_persisted_and_does_not_request_retry(self):
         row = {
@@ -210,6 +211,7 @@ class UnlinkedRenderReconciliationTests(unittest.IsolatedAsyncioTestCase):
             "grox-order-3010-abcdef", "grox-order-3020-abcdef"
         ])
         self.assertEqual([args[0] for _, args in pool.connection.fetch_calls], [0, 3010, 3020])
+        self.assertTrue(all(args[2] == 20 for _, args in pool.connection.fetch_calls))
         self.assertTrue(all("LIMIT $2" in query for query, _ in pool.connection.fetch_calls))
 
     async def test_invalid_persisted_identity_is_logged_and_left_for_manual_review(self):
