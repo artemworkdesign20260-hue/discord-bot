@@ -116,7 +116,7 @@ class UnlinkedRenderReconciliationTests(unittest.IsolatedAsyncioTestCase):
 
         namespace = {
             "db_pool": pool,
-            "RENDER_RECOVERY_PAGE_SIZE": 5,
+            "RENDER_RECOVERY_PAGE_SIZE": 1,
             "RECOVERY_CLAIM_LEASE_MINUTES": 20,
             "RENDER_API_KEY": "test-render-key",
             "GITHUB_REPO": "owner/projects",
@@ -177,7 +177,7 @@ class UnlinkedRenderReconciliationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls, [])
         self.assertIn("ORDER BY order_id ASC", pool.connection.query)
         self.assertIn("LIMIT $2", pool.connection.query)
-        self.assertEqual(pool.connection.fetch_calls[0][1], (0, 5, 20))
+        self.assertEqual(pool.connection.fetch_calls[0][1], (0, 1, 20))
 
     async def test_recovered_service_is_persisted_and_does_not_request_retry(self):
         row = {
