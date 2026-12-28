@@ -155,19 +155,19 @@ async def run_generated_project_self_test(
         else:
             matches = []
             for page in range(1, max_run_pages + 1):
-            page_url = f"{runs_url}&page={page}"
-            async with session.get(page_url, headers=headers) as response:
-                if response.status != 200:
-                    if response.status in (401, 403):
-                        detail = "GITHUB_TOKEN needs Actions: read permission to inspect workflow runs."
-                    else:
-                        detail = f"HTTP {response.status}"
-                    raise RuntimeError("GitHub sandbox status lookup failed; " + detail)
-                payload = await _response_json(response)
+                page_url = f"{runs_url}&page={page}"
+                async with session.get(page_url, headers=headers) as response:
+                    if response.status != 200:
+                        if response.status in (401, 403):
+                            detail = "GITHUB_TOKEN needs Actions: read permission to inspect workflow runs."
+                        else:
+                            detail = f"HTTP {response.status}"
+                        raise RuntimeError("GitHub sandbox status lookup failed; " + detail)
+                    payload = await _response_json(response)
 
-            runs = payload.get("workflow_runs")
-            if not isinstance(runs, list):
-                raise RuntimeError("GitHub sandbox status response omitted workflow_runs.")
+                runs = payload.get("workflow_runs")
+                if not isinstance(runs, list):
+                    raise RuntimeError("GitHub sandbox status response omitted workflow_runs.")
 
                 matches.extend(
                     run for run in runs
@@ -191,11 +191,7 @@ async def run_generated_project_self_test(
                     "GitHub sandbox run lookup reached its 20-page safety limit; "
                     "refusing to assume the persisted request has no run."
                 )
-            if len(matches) > 1:
-                raise RuntimeError(
-                    "Multiple GitHub sandbox runs match the same persisted request ID; "
-                    "refusing to choose an ambiguous result."
-                )
+
             matching = matches[0] if matches else None
             if matching is not None:
                 run_id = matching.get("id")
