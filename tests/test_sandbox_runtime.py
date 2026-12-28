@@ -110,6 +110,7 @@ class SandboxWorkflowHardeningTests(unittest.TestCase):
         self.assertIn("persist-credentials: false", workflow)
         self.assertIn("repository_dispatch:", workflow)
         self.assertIn("project_commit", workflow)
+        self.assertIn("wheelhouse.mkdir(mode=0o755)", SCRIPT_PATH.read_text(encoding="utf-8"))
         self.assertIn("Verify the exact published commit", workflow)
 
     def test_container_runner_has_required_isolation_controls(self):
