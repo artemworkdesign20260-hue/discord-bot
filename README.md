@@ -36,7 +36,7 @@ Do not post tokens or API keys in Discord, GitHub, or this README. Set them only
 | Variable | Purpose |
 |---|---|
 | `VERCEL_TOKEN` | Legacy variable; website deployment is disabled and this key is not used by the active workflow |
-| `GITHUB_TOKEN` | Publish generated project files and dispatch/read the isolated Bot 2 self-test workflow. Fine-grained tokens need repository Contents: read/write and Actions: read. |
+| `GITHUB_TOKEN` | Publish generated project files and dispatch/read the isolated generated Discord bot self-test workflow. Fine-grained tokens need repository Contents: read/write and Actions: read. |
 | `GITHUB_REPO` | Target repository in `owner/repository` format |
 | `GITHUB_BRANCH` | Base branch used when creating an isolated project branch; defaults to `main` |
 | `GROX_PROJECTS_BRANCH` | Prefix for per-project branches; defaults to `generated-projects` |
@@ -49,7 +49,7 @@ For each generated Discord bot, Grox now requests the bot token through the priv
 
 If a required integration is not configured, the corresponding publishing step cannot run.
 
-The Bot 2 self-test workflow is defined in `.github/workflows/grox-sandbox-self-test.yml` and runs only from the repository's default branch after a `repository_dispatch`. It checks out the exact published project commit. The host runner downloads wheels only; it does not install or execute generated code. Wheels are installed offline inside a pinned Python container with no network or Grox secrets. The container is a defense-in-depth boundary, not a guarantee against every possible container-runtime or kernel vulnerability.
+The generated Discord bot self-test workflow is defined in `.github/workflows/grox-sandbox-self-test.yml` and runs only from the repository's default branch after a `repository_dispatch`. It checks out the exact published project commit. The host runner downloads wheels only; it does not install or execute generated code. Wheels are installed offline inside a pinned Python container with no network or Grox secrets. The container is a defense-in-depth boundary, not a guarantee against every possible container-runtime or kernel vulnerability.
 
 ## Optional behavior settings
 
