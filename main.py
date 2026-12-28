@@ -562,7 +562,6 @@ async def recover_unlinked_render_services():
     recovered_count = 0
     checked_count = 0
     retry_needed = False
-    last_order_id = 0
 
     async with aiohttp.ClientSession(timeout=timeout) as session:
         async with session.get(f"{api_url}/owners", headers=headers) as response:
@@ -608,7 +607,6 @@ async def recover_unlinked_render_services():
                         SELECT order_id
                         FROM grox_orders
                         WHERE status = 'INTERRUPTED'
-                          AND order_id > $1
                           AND COALESCE(payload->>'render_service_name', '') <> ''
                           AND COALESCE(payload->>'project_repo_path', '') <> ''
                           AND COALESCE(payload->>'project_branch', '') <> ''
@@ -617,20 +615,22 @@ async def recover_unlinked_render_services():
                                 THEN (payload->>'render_recovery_claim_until_epoch')::numeric
                                 ELSE 0
                               END <= EXTRACT(EPOCH FROM NOW())
-                        ORDER BY order_id ASC
-                        LIMIT $2
+                        -- Move every examined row to the back of the queue when its
+                        -- claim is released. This makes bounded passes fair across runs.
+                        ORDER BY updated_at ASC NULLS FIRST, order_id ASC
+                        LIMIT $1
                         FOR UPDATE SKIP LOCKED
                     )
                     UPDATE grox_orders AS orders
                     SET payload = orders.payload || jsonb_build_object(
                             'render_recovery_claim_until_epoch',
-                            EXTRACT(EPOCH FROM NOW() + ($3 * INTERVAL '1 minute'))
+                            EXTRACT(EPOCH FROM NOW() + ($2 * INTERVAL '1 minute'))
                         )
                     FROM candidates
                     WHERE orders.order_id = candidates.order_id
                     RETURNING orders.order_id, orders.payload, orders.payload->>'render_recovery_claim_until_epoch' AS claim_until_epoch
                     """,
-                    last_order_id, page_limit, RECOVERY_CLAIM_LEASE_MINUTES,
+                    page_limit, RECOVERY_CLAIM_LEASE_MINUTES,
                 )
             if not rows:
                 async with db_pool.acquire() as connection:
@@ -651,10 +651,14 @@ async def recover_unlinked_render_services():
                     )
                 retry_needed = retry_needed or bool(pending_claims)
                 break
-            rows = sorted(rows, key=lambda row: row["order_id"])
-            page_last_order_id = rows[-1]["order_id"]
-            if page_last_order_id <= last_order_id:
-                raise RuntimeError("Render recovery pagination did not advance.")
+            rows = sorted(
+                rows,
+                key=lambda row: (
+                    row.get("updated_at") is not None,
+                    row.get("updated_at"),
+                    row["order_id"],
+                ),
+            )
             checked_count += len(rows)
 
             for row in rows:
@@ -734,7 +738,8 @@ async def recover_unlinked_render_services():
                                 await connection.execute(
                                     """
                                     UPDATE grox_orders
-                                    SET payload = payload - 'render_recovery_claim_until_epoch'
+                                    SET payload = payload - 'render_recovery_claim_until_epoch',
+                                        updated_at = NOW()
                                     WHERE order_id = $1
                                       AND payload->>'render_recovery_claim_until_epoch' = $2
                                     """,
@@ -748,8 +753,6 @@ async def recover_unlinked_render_services():
                                 f"[RENDER RECOVERY] Could not release claim for order "
                                 f"#{row['order_id']} ({type(error).__name__}); lease will expire."
                             )
-            last_order_id = page_last_order_id
-
     print(
         f"[RENDER RECOVERY] Checked {checked_count} unlinked order(s); "
         f"recovered {recovered_count}; retry_needed={retry_needed}."
