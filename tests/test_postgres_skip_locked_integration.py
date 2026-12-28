@@ -356,6 +356,15 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 "FROM grox_orders WHERE order_id = 7"
             )
             self.assertTrue(original_payload_preserved)
+
+            # The claim query must independently reject whitespace-only names,
+            # even if a concurrent writer clears the quarantine marker.
+            await connection.execute(
+                "UPDATE grox_orders SET payload = payload - 'recovered_verify_manual_review' "
+                "WHERE order_id = 9"
+            )
+            whitespace_name_claim = await connection.fetch(claim_sql, 8, 1, 20)
+            self.assertEqual(whitespace_name_claim, [])
         finally:
             await connection.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
             await connection.close()
