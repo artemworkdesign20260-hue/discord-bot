@@ -3608,6 +3608,8 @@ def validate_generated_project(
                     if alias.name == "import_module":
                         import_module_aliases.add(alias.asname or alias.name)
             elif isinstance(node, ast.ImportFrom) and node.module == "concurrent":
+                if any(alias.name == "*" for alias in node.names):
+                    errors.append(f"У {filename} заборонено wildcard-імпорт пакета concurrent.")
                 for alias in node.names:
                     if alias.name == "futures":
                         concurrent_futures_aliases.add(alias.asname or alias.name)
