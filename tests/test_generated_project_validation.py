@@ -408,6 +408,47 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         errors = validate_generated_project(files, bot2=True, require_discord=True)
         self.assertTrue(any("guild_permissions.administrator" in error for error in errors))
 
+    def test_bot2_rejects_member_filter_result_that_is_not_a_guard(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "    if not meets_minimum_member_filter(message.guild.member_count):\\n"
+            "        return\\n",
+            "    meets_minimum_member_filter(message.guild.member_count)\\n",
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("зареєстрованому on_message()" in error for error in errors))
+
+    def test_bot2_rejects_moderator_authorization_result_that_is_not_a_guard(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "    if not is_authorized_moderator(\\n"
+            "        interaction.user.id,\\n"
+            "        [role.id for role in interaction.user.roles],\\n"
+            "        MODERATOR_USER_IDS,\\n"
+            "        MODERATOR_ROLE_IDS,\\n"
+            "        interaction.user.guild_permissions.administrator,\\n"
+            "    ):\\n"
+            "        return\\n",
+            "    authorized = is_authorized_moderator(\\n"
+            "        interaction.user.id,\\n"
+            "        [role.id for role in interaction.user.roles],\\n"
+            "        MODERATOR_USER_IDS,\\n"
+            "        MODERATOR_ROLE_IDS,\\n"
+            "        interaction.user.guild_permissions.administrator,\\n"
+            "    )\\n",
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("зареєстрованій slash-команді" in error for error in errors))
+
+    def test_bot2_rejects_raw_moderator_roles_without_role_ids(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "[role.id for role in interaction.user.roles]",
+            "[role for role in interaction.user.roles]",
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("interaction.user.roles" in error for error in errors))
+
     def test_bot2_accepts_aliased_message_parameter_for_member_filter(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
