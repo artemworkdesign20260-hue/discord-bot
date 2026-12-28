@@ -780,7 +780,9 @@ async def recover_unlinked_render_services():
                             -- be erased by an older in-memory snapshot containing NULL/0.
                             'thread_id', COALESCE(
                                 NULLIF(EXCLUDED.payload->'thread_id', 'null'::jsonb),
-                                NULLIF(grox_orders.payload->'thread_id', 'null'::jsonb)
+                                NULLIF(EXCLUDED.payload->'thread_id', '0'::jsonb),
+                                NULLIF(grox_orders.payload->'thread_id', 'null'::jsonb),
+                                NULLIF(grox_orders.payload->'thread_id', '0'::jsonb)
                             ),
                             'render_service_name', COALESCE(
                                 NULLIF(EXCLUDED.payload->'render_service_name', 'null'::jsonb),
