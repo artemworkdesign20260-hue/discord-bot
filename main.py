@@ -3893,7 +3893,7 @@ def validate_generated_project(
                 and node.args[0].id in sys_aliases
             ):
                 errors.append(
-                    f"У {filename} заборонено отримувати словник sys через vars(), щоб обійти перевірки імпорту."
+                    f"У {filename} заборонено отримувати sys.modules через словник sys, отриманий vars()."
                 )
             if isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Constant) and node.slice.value == "modules":
                 receiver = node.value
