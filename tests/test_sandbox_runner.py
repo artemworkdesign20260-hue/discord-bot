@@ -202,6 +202,45 @@ class SandboxDispatchTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("page=1", session.calls[0][1])
         self.assertIn("page=2", session.calls[1][1])
 
+    async def test_observe_only_rejects_duplicate_request_id_on_later_page(self):
+        clock = FakeClock()
+        first_page = [
+            {
+                "event": "repository_dispatch",
+                "name": "Grox sandbox self-test",
+                "display_title": f"Grox sandbox self-test {REQUEST}",
+                "head_branch": "main",
+                "status": "completed",
+                "conclusion": "success",
+                "id": 793,
+            }
+        ] + [
+            {"id": index}
+            for index in range(99)
+        ]
+        duplicate = {
+            "event": "repository_dispatch",
+            "name": "Grox sandbox self-test",
+            "display_title": f"Grox sandbox self-test {REQUEST}",
+            "head_branch": "main",
+            "status": "completed",
+            "conclusion": "success",
+            "id": 794,
+        }
+        session = FakeSession(get_responses=[
+            FakeResponse(200, {"workflow_runs": first_page}),
+            FakeResponse(200, {"workflow_runs": [duplicate]}),
+        ])
+
+        with self.assertRaisesRegex(RuntimeError, "Multiple GitHub sandbox runs"):
+            await run_generated_project_self_test(
+                session, API, HEADERS, REPO, BRANCH, PATH, COMMIT, REQUEST,
+                dispatch=False, sleep=clock.sleep, monotonic=clock.monotonic,
+            )
+
+        self.assertEqual([call[0] for call in session.calls], ["GET", "GET"])
+        self.assertIn("page=2", session.calls[1][1])
+
     async def test_observe_only_fails_closed_at_run_lookup_page_limit(self):
         clock = FakeClock()
         full_page = [{"id": index} for index in range(100)]
