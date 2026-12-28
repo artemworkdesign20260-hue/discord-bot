@@ -909,6 +909,31 @@ async def mark_invalid_recovered_render_orders_for_manual_review():
     return len(rows)
 
 
+async def mark_recovered_order_for_manual_review(order_id: int, reason: str) -> None:
+    """Persist a permanent Discord identity failure without releasing its token reservation."""
+    if db_pool is None:
+        return
+    async with db_pool.acquire() as connection:
+        await connection.execute(
+            """
+            UPDATE grox_orders
+            SET payload = payload || jsonb_build_object(
+                'recovered_verify_manual_review', TRUE,
+                'recovered_verify_manual_review_reason', $2,
+                'recovered_verify_manual_review_at', NOW()
+            )
+            WHERE order_id = $1
+              AND status = 'DEPLOYMENT_RECOVERED'
+              AND jsonb_typeof(payload) = 'object'
+              AND COALESCE(
+                  payload->'recovered_verify_manual_review',
+                  'false'::jsonb
+              ) <> 'true'::jsonb
+            """,
+            order_id, reason,
+        )
+
+
 async def verify_recovered_render_orders():
     """Verify recovered deployments in bounded keyset-paginated batches."""
     if db_pool is None or not discord_ready:
@@ -1085,15 +1110,24 @@ async def verify_recovered_render_orders():
                         try:
                             thread = await bot.fetch_channel(int(thread_id))
                         except (discord.NotFound, discord.Forbidden) as error:
+                            reason = (
+                                "discord_thread_not_found"
+                                if isinstance(error, discord.NotFound)
+                                else "discord_thread_forbidden"
+                            )
+                            await mark_recovered_order_for_manual_review(order_id, reason)
                             print(
                                 f"[RENDER RECOVERY VERIFY] Order #{order_id} Discord "
-                                f"thread unavailable ({type(error).__name__}); left incomplete."
+                                f"thread unavailable ({type(error).__name__}); moved to manual review."
                             )
                             continue
                         if not isinstance(thread, discord.Thread):
+                            await mark_recovered_order_for_manual_review(
+                                order_id, "discord_channel_not_thread"
+                            )
                             print(
                                 f"[RENDER RECOVERY VERIFY] Order #{order_id} channel "
-                                "is not a Discord thread; left incomplete."
+                                "is not a Discord thread; moved to manual review."
                             )
                             continue
                         ready = await wait_for_generated_service_ready(
