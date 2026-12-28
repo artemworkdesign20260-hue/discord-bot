@@ -1570,10 +1570,10 @@ async def save_order(order: Order):
                                 NULLIF(EXCLUDED.payload->'sandbox_run_url', '""'::jsonb)
                             ),
                             'sandbox_status', CASE
-                                WHEN grox_orders.payload->>'sandbox_status' IN ('PASSED', 'FAILED')
+                                WHEN grox_orders.payload->>'sandbox_status' = 'PASSED'
                                     THEN grox_orders.payload->'sandbox_status'
                                 ELSE COALESCE(
-                                    EXCLUDED.payload->'sandbox_status',
+                                    NULLIF(EXCLUDED.payload->'sandbox_status', 'null'::jsonb),
                                     grox_orders.payload->'sandbox_status'
                                 )
                             END,
