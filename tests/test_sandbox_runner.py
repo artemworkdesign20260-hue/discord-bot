@@ -129,6 +129,61 @@ class SandboxDispatchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(dispatch["client_payload"]["request_id"], REQUEST)
         self.assertIn("event=repository_dispatch", session.calls[1][1])
 
+    async def test_observe_only_recovers_existing_run_without_dispatch(self):
+        session = FakeSession(get_responses=[
+            FakeResponse(200, {"workflow_runs": [{
+                "event": "repository_dispatch",
+                "name": "Grox sandbox self-test",
+                "display_title": f"Grox sandbox self-test {REQUEST}",
+                "head_branch": "main",
+                "status": "completed",
+                "conclusion": "success",
+                "id": 789,
+                "html_url": "https://github.com/owner/repo/actions/runs/789",
+            }]}),
+        ])
+        result = await run_generated_project_self_test(
+            session, API, HEADERS, REPO, BRANCH, PATH, COMMIT, REQUEST,
+            dispatch=False,
+        )
+
+        self.assertTrue(result["success"])
+        self.assertEqual(result["run_id"], 789)
+        self.assertEqual([call[0] for call in session.calls], ["GET"])
+
+    async def test_observe_only_does_not_dispatch_when_run_is_not_found(self):
+        clock = FakeClock()
+        session = FakeSession(get_responses=[
+            FakeResponse(200, {"workflow_runs": []}),
+        ])
+        with self.assertRaises(TimeoutError):
+            await run_generated_project_self_test(
+                session, API, HEADERS, REPO, BRANCH, PATH, COMMIT, REQUEST,
+                dispatch=False, timeout_seconds=1, poll_interval=1,
+                sleep=clock.sleep, monotonic=clock.monotonic,
+            )
+        self.assertEqual([call[0] for call in session.calls], ["GET"])
+
+    async def test_rejects_multiple_runs_for_same_request_id(self):
+        duplicate = {
+            "event": "repository_dispatch",
+            "name": "Grox sandbox self-test",
+            "display_title": f"Grox sandbox self-test {REQUEST}",
+            "head_branch": "main",
+            "status": "completed",
+            "conclusion": "success",
+            "id": 790,
+        }
+        session = FakeSession(get_responses=[
+            FakeResponse(200, {"workflow_runs": [duplicate, dict(duplicate, id=791)]}),
+        ])
+        with self.assertRaisesRegex(RuntimeError, "Multiple GitHub sandbox runs"):
+            await run_generated_project_self_test(
+                session, API, HEADERS, REPO, BRANCH, PATH, COMMIT, REQUEST,
+                dispatch=False,
+            )
+        self.assertEqual([call[0] for call in session.calls], ["GET"])
+
     async def test_ignores_other_runs_with_similar_names(self):
         clock = FakeClock()
         session = FakeSession(get_responses=[
