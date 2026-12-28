@@ -577,7 +577,7 @@ async def mark_invalid_interrupted_render_orders_for_manual_review():
                       OR (
                           jsonb_typeof(candidate.payload) = 'object'
                           AND candidate.payload ?| ARRAY[
-                              'render_service_name', 'project_repo_path', 'project_branch'
+                              'render_service_name', 'render_service_id', 'project_repo_path', 'project_branch'
                           ]
                           AND NOT (
                               jsonb_typeof(candidate.payload->'render_service_name') = 'string'
