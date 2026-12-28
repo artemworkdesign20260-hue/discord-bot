@@ -1,0 +1,64 @@
+name: Grox sandbox runner smoke test
+
+on:
+  push:
+    branches:
+      - fix/grox-audit-claude-2026-12-27
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  isolated-container-smoke-test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Check out repository without persisting credentials
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Set up trusted Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Create a deterministic synthetic self-test project
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          from project_generation import _requirements
+
+          project = Path("generated-source/generated_projects/order_999999_ab12cd")
+          project.mkdir(parents=True)
+          source = """import sys
+
+          def pure_helper(value):
+              return value * 2
+
+          def test_pure_helper():
+              assert pure_helper(21) == 42
+
+          def run_self_tests():
+              test_pure_helper()
+
+          if __name__ == "__main__":
+              if "--self-test" in sys.argv:
+                  run_self_tests()
+              else:
+                  raise SystemExit("self-test flag required")
+          """
+          (project / "main.py").write_text(source, encoding="utf-8")
+          (project / "requirements.txt").write_text(
+              _requirements(source), encoding="utf-8"
+          )
+          PY
+
+      - name: Run the real offline Docker sandbox
+        env:
+          PROJECT_PATH: generated_projects/order_999999_ab12cd
+        run: python .github/scripts/run_grox_sandbox.py
