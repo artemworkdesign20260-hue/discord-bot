@@ -5641,6 +5641,24 @@ def validate_generated_project(
                         target.id for target in targets if isinstance(target, ast.Name)
                     )
 
+                uses_prefix_commands = any(
+                    isinstance(node, ast.Attribute)
+                    and node.attr in {"command", "group", "add_command", "process_commands"}
+                    and isinstance(node.value, ast.Name)
+                    and node.value.id in bot_variable_names
+                    for node in ast.walk(discord_tree)
+                )
+                if (
+                    message_content_enabled
+                    and not uses_message_content
+                    and not uses_prefix_commands
+                ):
+                    errors.append(
+                        "Не вмикай intents.message_content=True, якщо бот не читає "
+                        "message.content і не використовує prefix-команди; це зайвий "
+                        "привілейований Discord intent."
+                    )
+
                 def passes_discord_token(argument):
                     return any(
                         (isinstance(node, ast.Name) and node.id in token_variable_names)
