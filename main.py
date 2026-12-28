@@ -1849,6 +1849,8 @@ async def save_order(order: Order):
                                 grox_orders.payload->'recovered_verify_claim_until_epoch',
                             'sandbox_recovery_claim_until_epoch',
                                 grox_orders.payload->'sandbox_recovery_claim_until_epoch',
+                            'sandbox_recovery_last_checked_at_epoch',
+                                grox_orders.payload->'sandbox_recovery_last_checked_at_epoch',
                             'sandbox_recovery_manual_review',
                                 grox_orders.payload->'sandbox_recovery_manual_review',
                             'sandbox_recovery_manual_review_reason',
