@@ -280,6 +280,23 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 "(5, '123456792')"
             )
 
+            quarantine_sql = production_query(
+                "mark_invalid_recovered_render_orders_for_manual_review", "fetch"
+            )
+            quarantined = await connection.fetch(quarantine_sql)
+            self.assertEqual(
+                {row["order_id"] for row in quarantined},
+                {1, 3, 4, 5},
+            )
+            self.assertEqual(
+                {row["review_reason"] for row in quarantined},
+                {
+                    "reservation_count_not_one",
+                    "invalid_reserved_bot_id",
+                    "payload_identity_mismatch",
+                },
+            )
+
             claim_sql = production_query("verify_recovered_render_orders", "fetch")
             claimed = await connection.fetch(claim_sql, 0, 1, 20)
 
@@ -287,11 +304,13 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(claimed[0]["reservation_count"], 1)
             self.assertEqual(claimed[0]["bot_id"], "123456789")
             untouched = await connection.fetch(
-                "SELECT order_id, payload ? 'recovered_verify_claim_until_epoch' AS claimed "
+                "SELECT order_id, payload ? 'recovered_verify_claim_until_epoch' AS claimed, "
+                "payload->>'recovered_verify_manual_review' AS manual_review "
                 "FROM grox_orders WHERE order_id <> 2 ORDER BY order_id"
             )
             self.assertEqual([row["order_id"] for row in untouched], [1, 3, 4, 5])
             self.assertTrue(all(not row["claimed"] for row in untouched))
+            self.assertTrue(all(row["manual_review"] == "true" for row in untouched))
         finally:
             await connection.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
             await connection.close()
@@ -343,6 +362,10 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 "(4, '123456791'), (5, 'not-numeric')"
             )
 
+            quarantine_sql = production_query(
+                "mark_invalid_recovered_render_orders_for_manual_review", "fetch"
+            )
+            await connection.fetch(quarantine_sql)
             pending_sql = production_query("verify_recovered_render_orders", "fetchval")
             self.assertTrue(await connection.fetchval(pending_sql))
 
@@ -353,8 +376,7 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(await connection.fetchval(pending_sql))
 
             await connection.execute("DELETE FROM grox_orders WHERE order_id = 2")
-            # Ineligible rows with zero, multiple, or nonnumeric reservations must
-            # not keep the bounded verification retry worker alive.
+            # Malformed records are durably quarantined and must not keep retries alive.
             self.assertFalse(await connection.fetchval(pending_sql))
         finally:
             await connection.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
