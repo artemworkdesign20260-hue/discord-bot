@@ -155,7 +155,7 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
         function = load_verification_function(namespace)
         return function, pool, bot, readiness_calls, notifications
 
-    async def test_verification_query_does_not_starve_orders_after_first_hundred(self):
+    async def test_verification_query_uses_keyset_pagination_and_page_limit(self):
         function, pool, _bot, _calls, _notifications = self.make_namespace([])
 
         needs_retry = await function()
