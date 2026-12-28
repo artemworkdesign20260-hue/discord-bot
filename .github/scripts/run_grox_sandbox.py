@@ -20,7 +20,10 @@ from project_generation import _requirements  # noqa: E402
 
 MAX_PROJECT_BYTES = 5 * 1024 * 1024
 MAX_WHEELHOUSE_BYTES = 512 * 1024 * 1024
-DOCKER_IMAGE = "python:3.12-slim"
+DOCKER_IMAGE = (
+    "python:3.12-slim@sha256:"
+    "df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76"
+)
 PIP_DOWNLOAD_TIMEOUT = 120
 CONTAINER_TIMEOUT = 180
 MAX_CAPTURE_BYTES = 2 * 1024 * 1024
