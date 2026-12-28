@@ -76,7 +76,7 @@ class OrderSnapshotPersistenceTests(unittest.IsolatedAsyncioTestCase):
                 "'sandbox_status', 'PASSED', "
                 "'render_service_id', 'srv-order-3', "
                 "'deployment_url', 'https://order-3.onrender.com')), "
-                "(4, 104, 204, 'EXPIRED', '{}'::jsonb), "
+                "(4, 104, 204, 'EXPIRED', jsonb_build_object('sandbox_status', 'FAILED')), "
                 "(5, 105, 205, 'UNSUPPORTED', '{}'::jsonb), "
                 "(6, 106, 206, 'ERROR', '{}'::jsonb), "
                 "(7, 107, 207, 'IN_PROGRESS', jsonb_build_object("
@@ -176,6 +176,8 @@ class OrderSnapshotPersistenceTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(row_payload["discord_message_id"], 100 + order_id)
                 self.assertEqual(row_payload["client_id"], 200 + order_id)
                 self.assertEqual(row_payload["status"], expected_status)
+                if order_id == 4:
+                    self.assertEqual(row_payload["sandbox_status"], "FAILED")
 
             deployment = await connection.fetchrow(
                 "SELECT payload FROM grox_orders WHERE order_id = 3"
