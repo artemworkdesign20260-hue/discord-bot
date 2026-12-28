@@ -192,9 +192,6 @@ def run_project_self_test(project_dir: Path, generated_root: Path) -> None:
             "--env", "DISCORD_TOKEN=grox-sandbox-dummy-discord-token",
             "--env", "GROQ_API_KEY=grox-sandbox-dummy-groq-key",
             "--env", "DATABASE_URL=postgresql://sandbox:sandbox@127.0.0.1:5432/sandbox",
-            "--env", "BOT2_DATABASE_URL=postgresql://sandbox:sandbox@127.0.0.1:5432/sandbox",
-            "--env", "BOT2_MODE=1",
-            "--env", "BOT2_MIN_GUILD_MEMBERS=500",
             DOCKER_IMAGE,
             "sh", "-lc",
             (
