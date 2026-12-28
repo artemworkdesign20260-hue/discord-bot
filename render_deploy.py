@@ -565,7 +565,7 @@ def requires_database_url(files: dict[str, str]) -> bool:
                         string_constants[target.id] = resolved
                         changed = True
 
-        def is_groq_key_expression(expression):
+        def is_database_url_expression(expression):
             return static_string_value(expression) == "DATABASE_URL"
 
         for node in ast.walk(tree):
@@ -699,7 +699,7 @@ def requires_database_url(files: dict[str, str]) -> bool:
                 )
                 if (is_getenv or is_environ_value_read) and node.args:
                     first = node.args[0]
-                    if is_groq_key_expression(first):
+                    if is_database_url_expression(first):
                         return True
             if isinstance(node, ast.Subscript):
                 value = node.value
@@ -713,6 +713,6 @@ def requires_database_url(files: dict[str, str]) -> bool:
                     and value.id in environ_aliases
                 )
                 key = node.slice
-                if is_os_environ and is_groq_key_expression(key):
+                if is_os_environ and is_database_url_expression(key):
                     return True
     return False
