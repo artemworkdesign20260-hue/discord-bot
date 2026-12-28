@@ -546,7 +546,7 @@ async def initialize_database():
 
 
 RENDER_RECOVERY_PAGE_SIZE = 1
-RENDER_RECOVERY_MAX_ORDERS_PER_PASS = 25
+RENDER_RECOVERY_MAX_ORDERS_PER_PASS = 1
 RECOVERY_CLAIM_LEASE_MINUTES = 20
 
 
@@ -651,14 +651,7 @@ async def recover_unlinked_render_services():
                     )
                 retry_needed = retry_needed or bool(pending_claims)
                 break
-            rows = sorted(
-                rows,
-                key=lambda row: (
-                    row.get("updated_at") is not None,
-                    row.get("updated_at"),
-                    row["order_id"],
-                ),
-            )
+            # The SQL already returns rows in fair updated_at/order_id order.
             checked_count += len(rows)
 
             for row in rows:
