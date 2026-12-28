@@ -346,11 +346,16 @@ def run_project_self_test(project_dir: Path, generated_root: Path) -> None:
                     try:
                         process.wait(timeout=15)
                     except subprocess.TimeoutExpired:
-                        process.kill()
+                        try:
+                            process.kill()
+                        except OSError:
+                            pass
                         try:
                             process.wait(timeout=5)
-                        except subprocess.TimeoutExpired:
+                        except (OSError, subprocess.TimeoutExpired):
                             pass
+                    except OSError:
+                        pass
                     raise TimeoutError(
                         "Generated self-test exceeded the 180-second sandbox limit."
                     ) from error
