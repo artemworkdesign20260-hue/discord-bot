@@ -150,6 +150,21 @@ def _run(command: list[str], *, timeout: int, output=None, cwd=None) -> subproce
     )
 
 
+def _remove_container(container_name: str) -> bool:
+    """Best-effort cleanup that never masks the original sandbox failure."""
+    try:
+        result = subprocess.run(
+            ["docker", "rm", "-f", container_name],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+            timeout=10,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return result.returncode == 0
+
+
 def _tail(path, limit: int = 12000) -> str:
     path.seek(0, os.SEEK_END)
     size = path.tell()
@@ -272,13 +287,7 @@ def run_project_self_test(project_dir: Path, generated_root: Path) -> None:
                     "no generated code was executed.\\n" + output
                 )
         finally:
-            subprocess.run(
-                ["docker", "rm", "-f", dependency_container],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                check=False,
-                timeout=10,
-            )
+            _remove_container(dependency_container)
 
         validate_wheelhouse(wheelhouse)
 
@@ -333,14 +342,15 @@ def run_project_self_test(project_dir: Path, generated_root: Path) -> None:
                 try:
                     return_code = process.wait(timeout=CONTAINER_TIMEOUT)
                 except subprocess.TimeoutExpired as error:
-                    subprocess.run(
-                        ["docker", "kill", container_name],
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                        check=False,
-                        timeout=10,
-                    )
-                    process.wait(timeout=15)
+                    _remove_container(container_name)
+                    try:
+                        process.wait(timeout=15)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        try:
+                            process.wait(timeout=5)
+                        except subprocess.TimeoutExpired:
+                            pass
                     raise TimeoutError(
                         "Generated self-test exceeded the 180-second sandbox limit."
                     ) from error
@@ -351,13 +361,7 @@ def run_project_self_test(project_dir: Path, generated_root: Path) -> None:
                         + _tail(output)
                     )
         finally:
-            subprocess.run(
-                ["docker", "rm", "-f", container_name],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                check=False,
-                timeout=10,
-            )
+            _remove_container(container_name)
 
 
 def main() -> int:
