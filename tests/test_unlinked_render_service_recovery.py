@@ -117,6 +117,7 @@ class UnlinkedRenderReconciliationTests(unittest.IsolatedAsyncioTestCase):
         namespace = {
             "db_pool": pool,
             "RENDER_RECOVERY_PAGE_SIZE": 1,
+            "RENDER_RECOVERY_MAX_ORDERS_PER_PASS": 25,
             "RECOVERY_CLAIM_LEASE_MINUTES": 20,
             "RENDER_API_KEY": "test-render-key",
             "GITHUB_REPO": "owner/projects",
@@ -239,6 +240,36 @@ class UnlinkedRenderReconciliationTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all("LIMIT $2" in query for query, _ in pool.connection.fetch_calls))
         self.assertTrue(all("FOR UPDATE SKIP LOCKED" in query for query, _ in pool.connection.fetch_calls))
         self.assertTrue(all("render_recovery_claim_until_epoch" in query for query, _ in pool.connection.fetch_calls))
+
+    async def test_recovery_caps_each_pass_and_leaves_remaining_orders_pending(self):
+        def row(order_id):
+            return {
+                "order_id": order_id,
+                "payload": {
+                    "render_service_name": f"grox-order-{order_id}-abcdef",
+                    "project_branch": f"generated-projects/order_{order_id}_abcdef",
+                    "project_repo_path": f"generated_projects/order_{order_id}_abcdef",
+                },
+            }
+
+        function, _, pool, calls = self.make_recovery_namespace(
+            [row(3010)],
+            recovered={"id": "srv", "url": "https://service.onrender.com"},
+        )
+        function.__globals__["RENDER_RECOVERY_MAX_ORDERS_PER_PASS"] = 2
+        pool.connection.pages = [[row(3010)], [row(3020)], [row(3030)]]
+        pool.connection.pending_exists = True
+
+        needs_retry = await function()
+
+        self.assertTrue(needs_retry)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(
+            [args[0] for _, args in pool.connection.fetch_calls],
+            [0, 3010],
+        )
+        self.assertEqual(pool.connection.pending_args, ())
+        self.assertIn("status = 'INTERRUPTED'", pool.connection.pending_query)
 
     async def test_invalid_persisted_identity_is_logged_and_left_for_manual_review(self):
         rows = [
