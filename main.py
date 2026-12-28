@@ -910,7 +910,7 @@ async def verify_recovered_render_orders():
 
     async with recovered_order_verification_lock:
         try:
-            await mark_invalid_recovered_orders_for_manual_review()
+            await mark_invalid_recovered_render_orders_for_manual_review()
         except asyncio.CancelledError:
             raise
         except Exception as error:
@@ -1001,7 +1001,8 @@ async def verify_recovered_render_orders():
                                   ) <> 'true'::jsonb
                             )
                             """
-                        )                except asyncio.CancelledError:
+                        )
+                except asyncio.CancelledError:
                     raise
                 except Exception as error:
                     print(
