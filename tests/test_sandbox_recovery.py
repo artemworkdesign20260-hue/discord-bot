@@ -191,6 +191,7 @@ class SandboxRecoveryTests(unittest.IsolatedAsyncioTestCase):
         release_sql, release_args = connection.execute_calls[0]
         self.assertIn("payload - 'sandbox_recovery_claim_until_epoch'", release_sql)
         self.assertIn("sandbox_recovery_claim_until_epoch' = $3", release_sql)
+        self.assertNotIn("updated_at = NOW()", release_sql)
         self.assertEqual(release_args[2], str(connection.claimed_payload["sandbox_recovery_claim_until_epoch"]))
 
     async def test_invalid_run_identity_is_not_marked_passed(self):
