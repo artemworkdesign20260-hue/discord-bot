@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from project_generation import _requirements
 
@@ -86,6 +87,43 @@ class SandboxRuntimeValidationTests(unittest.TestCase):
                 SANDBOX_SCRIPT.validate_project_directory(
                     parent / "order_1049_f9ffcb", root
                 )
+
+    def test_wheelhouse_accepts_only_regular_wheels(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            wheelhouse = Path(temp_dir)
+            (wheelhouse / "discord.py.whl").write_bytes(b"wheel")
+            (wheelhouse / "aiohttp.whl").write_bytes(b"wheel-data")
+            self.assertEqual(SANDBOX_SCRIPT.validate_wheelhouse(wheelhouse), 15)
+
+    def test_wheelhouse_rejects_non_wheel_entries(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            wheelhouse = Path(temp_dir)
+            (wheelhouse / "unexpected.txt").write_text("not a wheel", encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "unexpected entry"):
+                SANDBOX_SCRIPT.validate_wheelhouse(wheelhouse)
+
+    def test_wheelhouse_rejects_symlinked_wheels(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            wheelhouse = Path(temp_dir)
+            target = wheelhouse / "real.whl"
+            target.write_bytes(b"wheel")
+            (wheelhouse / "linked.whl").symlink_to(target)
+            with self.assertRaisesRegex(RuntimeError, "unexpected entry"):
+                SANDBOX_SCRIPT.validate_wheelhouse(wheelhouse)
+
+    def test_wheelhouse_enforces_aggregate_size_limit(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            wheelhouse = Path(temp_dir)
+            (wheelhouse / "first.whl").write_bytes(b"1234")
+            (wheelhouse / "second.whl").write_bytes(b"5678")
+            with patch.object(SANDBOX_SCRIPT, "MAX_WHEELHOUSE_BYTES", 7):
+                with self.assertRaisesRegex(RuntimeError, "size limit"):
+                    SANDBOX_SCRIPT.validate_wheelhouse(wheelhouse)
+
+    def test_wheelhouse_rejects_empty_directory(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with self.assertRaisesRegex(RuntimeError, "empty"):
+                SANDBOX_SCRIPT.validate_wheelhouse(Path(temp_dir))
 
     def test_rejects_non_regular_project_entries(self):
         if not hasattr(os, "mkfifo"):
