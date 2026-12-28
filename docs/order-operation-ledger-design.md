@@ -1066,3 +1066,59 @@ The GitHub adapter now exposes two explicit phases:
 
 - Fingerprint metadata now also rejects partial branch snapshots and inconsistent target/base relationships: an existing target must be its own captured base; a not-yet-created target must use a distinct base branch. This prevents a caller from constructing a digest that claims branch-existence state without the complete captured base identity.
 - Regression tests cover a branch-existence flag without a base snapshot, an existing target paired with a different base branch, and a new target paired with itself as the base.
+
+## 23. Prepared GitHub publication read-back evidence
+
+The prepared GitHub publisher now treats a successful ref read-back as only
+the first confirmation step. Before returning a confirmed publish result, it
+also reads the created commit and its recursive tree:
+
+- the commit must have exactly one parent, equal to the base commit captured
+  during read-only preparation;
+- the commit tree SHA must equal the tree SHA returned when the commit was
+  created;
+- the recursive tree response must be complete (not truncated);
+- every generated manifest path must exist with the expected mode and blob
+  type, and its Git blob SHA-1 must match the exact UTF-8 content in the
+  immutable prepared plan.
+
+A failed or incomplete read-back raises an error that requires Ledger
+reconciliation. It does not retry the provider write or claim success.
+
+A subsequent defensive pass also requires GitHub's `truncated` field to be
+explicitly `false`; a missing flag is not accepted as proof of completeness.
+Every recursive tree item must have a non-empty path, an allowed Git mode
+(`100644`, `100755`, `040000`, `160000`, or `120000`), an allowed object type
+(`blob`, `tree`, or `commit`), and a lowercase 40-character object SHA.
+Duplicate paths and malformed entries fail closed rather than being silently
+discarded or overwritten in the lookup map. Within the generated project root,
+only manifest files and their required directory ancestors are accepted; an
+extra unplanned descendant fails closed. Regression tests cover missing
+completeness metadata, malformed response shapes, invalid mode/type/SHA values,
+duplicate paths, and unexpected project files.
+
+This verifies the generated files' exact content without downloading or
+logging their contents. The check is scoped to the prepared publisher
+primitive; `main.py` has not adopted that primitive or the Operation Ledger
+dispatch protocol, and no production runtime behavior is changed by this PR.
+
+## 24. Runtime call-site recheck after prepared-publisher hardening — 2026-12-26
+
+A final source scan of the PR #312 head rechecked the live main.py call
+site after the commit/tree read-back additions. The observed counts are:
+
+- OrderLeaseContext.plan_operation(...): 0 calls in main.py;
+- OrderLeaseContext.authorize_operation_submission(...): 0 calls;
+- OrderLeaseContext.record_operation_observation(...): 0 calls;
+- legacy publish_files_atomically(...): 1 call;
+- publish_prepared_github_plan(...): 0 calls.
+
+The prepared publisher and its verification helper exist in the adapter module,
+but they are not the runtime path. Therefore no claim is made that GitHub
+publication is protected by the durable Operation Ledger, that the sender
+quiescence barrier exists, or that Render is gated by Ledger confirmation.
+The remaining work is a production dispatch/recovery implementation and the
+two-owner, barrier-controlled integration matrix in sections 16 and 19.
+
+This is a source-level observation only. The latest PR #312 CI runs were still
+queued at this checkpoint; no test pass is inferred from this scan.

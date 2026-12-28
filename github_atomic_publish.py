@@ -406,6 +406,100 @@ async def _github_request_json(session, headers, method: str, url: str, *, paylo
             ) from error
 
 
+async def _verify_prepared_github_commit(
+    session, headers, base_url: str, plan: PreparedGitHubPublish,
+    commit_sha: str, tree_sha: str,
+) -> None:
+    """Verify commit ancestry and every generated blob before confirming success."""
+    commit = await _github_request_json(
+        session, headers, "GET", f"{base_url}/commits/{commit_sha}"
+    )
+    parents = commit.get("parents") if isinstance(commit, dict) else None
+    commit_tree = commit.get("tree") if isinstance(commit, dict) else None
+    observed_tree = (
+        commit_tree.get("sha") if isinstance(commit_tree, dict) else None
+    )
+    if (
+        not isinstance(parents, list)
+        or len(parents) != 1
+        or not isinstance(parents[0], dict)
+        or parents[0].get("sha") != plan.base_commit_sha
+        or observed_tree != tree_sha
+    ):
+        raise RuntimeError(
+            "GitHub commit read-back did not confirm the captured parent and tree; "
+            "operation outcome requires Ledger reconciliation."
+        )
+
+    tree = await _github_request_json(
+        session, headers, "GET", f"{base_url}/trees/{tree_sha}?recursive=1"
+    )
+    tree_items = tree.get("tree") if isinstance(tree, dict) else None
+    if (
+        not isinstance(tree, dict)
+        or tree.get("truncated") is not False
+        or not isinstance(tree_items, list)
+    ):
+        raise RuntimeError(
+            "GitHub tree read-back was incomplete; operation outcome requires "
+            "Ledger reconciliation."
+        )
+    observed = {}
+    for item in tree_items:
+        if (
+            not isinstance(item, dict)
+            or not isinstance(item.get("path"), str)
+            or not item["path"]
+            or not isinstance(item.get("mode"), str)
+            or item["mode"] not in {"100644", "100755", "040000", "160000", "120000"}
+            or not isinstance(item.get("type"), str)
+            or item["type"] not in {"blob", "tree", "commit"}
+            or not isinstance(item.get("sha"), str)
+            or not re.fullmatch(r"[0-9a-f]{40}", item["sha"])
+        ):
+            raise RuntimeError(
+                "GitHub tree read-back contained a malformed entry; operation "
+                "outcome requires Ledger reconciliation."
+            )
+        path = item["path"]
+        if path in observed:
+            raise RuntimeError(
+                "GitHub tree read-back contained a duplicate path; operation "
+                "outcome requires Ledger reconciliation."
+            )
+        observed[path] = item
+
+    expected_paths = {entry[0] for entry in plan.tree_entries}
+    project_prefix = plan.root_dir.rstrip("/") + "/"
+    for observed_path in observed:
+        if (
+            observed_path.startswith(project_prefix)
+            and observed_path not in expected_paths
+            and not any(expected.startswith(observed_path + "/") for expected in expected_paths)
+        ):
+            raise RuntimeError(
+                "GitHub tree read-back contained an unexpected path inside the generated "
+                "project; operation outcome requires Ledger reconciliation."
+            )
+
+    for path, mode, kind, content in plan.tree_entries:
+        item = observed.get(path)
+        raw = content.encode("utf-8")
+        expected_blob_sha = hashlib.sha1(
+            b"blob " + str(len(raw)).encode("ascii") + b"\0" + raw
+        ).hexdigest()
+        if (
+            not isinstance(item, dict)
+            or item.get("mode") != mode
+            or item.get("type") != kind
+            or item.get("sha") != expected_blob_sha
+        ):
+            raise RuntimeError(
+                "GitHub tree read-back did not confirm the exact generated file "
+                "manifest; operation outcome requires Ledger reconciliation."
+            )
+
+
 async def prepare_github_publish(
     session,
     api_url: str,
@@ -562,6 +656,9 @@ async def publish_prepared_github_plan(
             "GitHub ref read-back did not confirm the prepared commit; "
             "operation outcome requires Ledger reconciliation."
         )
+    await _verify_prepared_github_commit(
+        session, headers, base_url, plan, commit_sha, tree_sha
+    )
     return {
         "commit": commit_sha,
         "tree": tree_sha,

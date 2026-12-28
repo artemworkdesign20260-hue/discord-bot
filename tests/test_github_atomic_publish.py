@@ -666,12 +666,29 @@ class PreparedGitHubPublishTests(unittest.IsolatedAsyncioTestCase):
             FakeResponse(201, {"sha": commit_sha}),
             FakeResponse(200, {"ref": "refs/heads/main"}),
             FakeResponse(200, {"object": {"sha": commit_sha}}),
+            FakeResponse(200, {
+                "parents": [{"sha": base_sha}],
+                "tree": {"sha": tree_sha},
+            }),
+            FakeResponse(200, {
+                "truncated": False,
+                "tree": [{
+                    "path": "generated/order_51/main.py",
+                    "mode": "100644",
+                    "type": "blob",
+                    "sha": "38f7097ce7a47faf0c3d6cdc726c68817e1064b7",
+                }],
+            }),
         ])
         result = await publish_prepared_github_plan(
             submit_session, "https://api.github.com",
             {"Authorization": "Bearer test"}, plan,
         )
-        self.assertEqual([call[0] for call in submit_session.calls], ["POST", "POST", "PATCH", "GET"])
+        self.assertEqual(
+            [call[0] for call in submit_session.calls],
+            ["POST", "POST", "PATCH", "GET", "GET", "GET"],
+        )
+        self.assertEqual(submit_session.calls[-1][1], "https://api.github.com/repos/owner/repo/git/trees/" + tree_sha + "?recursive=1")
         self.assertEqual(submit_session.calls[0][2]["json"]["base_tree"], base_tree)
         self.assertEqual(submit_session.calls[1][2]["json"]["parents"], [base_sha])
         self.assertEqual(result["commit"], commit_sha)
@@ -803,6 +820,382 @@ class PreparedGitHubPublishTests(unittest.IsolatedAsyncioTestCase):
                 replace(plan, fingerprint_version="github-publish-v999"),
             )
         self.assertEqual(submit_session.calls, [])
+
+
+    async def test_prepared_publisher_rejects_commit_with_wrong_parent(self):
+        from github_atomic_publish import prepare_github_publish, publish_prepared_github_plan
+
+        base_sha = "a" * 40
+        tree_sha = "c" * 40
+        prepare = FakeSession([
+            FakeResponse(200, {"object": {"sha": base_sha}}),
+            FakeResponse(200, {"tree": {"sha": "b" * 40}}),
+        ])
+        plan = await prepare_github_publish(
+            prepare, "https://api.github.com", {"Authorization": "Bearer test"},
+            "owner/repo", "main", "generated/order_57",
+            {"main.py": "print('wrong parent')"}, "publish",
+        )
+        submit = FakeSession([
+            FakeResponse(201, {"sha": tree_sha}),
+            FakeResponse(201, {"sha": "d" * 40}),
+            FakeResponse(200, {"ref": "refs/heads/main"}),
+            FakeResponse(200, {"object": {"sha": "d" * 40}}),
+            FakeResponse(200, {
+                "parents": [{"sha": "e" * 40}],
+                "tree": {"sha": tree_sha},
+            }),
+        ])
+        with self.assertRaisesRegex(RuntimeError, "captured parent and tree"):
+            await publish_prepared_github_plan(
+                submit, "https://api.github.com", {"Authorization": "Bearer test"}, plan,
+            )
+        self.assertEqual([call[0] for call in submit.calls], ["POST", "POST", "PATCH", "GET", "GET"])
+
+    async def test_prepared_publisher_rejects_tree_with_wrong_blob_content(self):
+        from github_atomic_publish import prepare_github_publish, publish_prepared_github_plan
+
+        base_sha = "a" * 40
+        tree_sha = "c" * 40
+        commit_sha = "d" * 40
+        prepare = FakeSession([
+            FakeResponse(200, {"object": {"sha": base_sha}}),
+            FakeResponse(200, {"tree": {"sha": "b" * 40}}),
+        ])
+        plan = await prepare_github_publish(
+            prepare, "https://api.github.com", {"Authorization": "Bearer test"},
+            "owner/repo", "main", "generated/order_58",
+            {"main.py": "print('expected')"}, "publish",
+        )
+        submit = FakeSession([
+            FakeResponse(201, {"sha": tree_sha}),
+            FakeResponse(201, {"sha": commit_sha}),
+            FakeResponse(200, {"ref": "refs/heads/main"}),
+            FakeResponse(200, {"object": {"sha": commit_sha}}),
+            FakeResponse(200, {
+                "parents": [{"sha": base_sha}],
+                "tree": {"sha": tree_sha},
+            }),
+            FakeResponse(200, {
+                "truncated": False,
+                "tree": [{
+                    "path": "generated/order_58/main.py",
+                    "mode": "100644",
+                    "type": "blob",
+                    "sha": "0" * 40,
+                }],
+            }),
+        ])
+        with self.assertRaisesRegex(RuntimeError, "exact generated file manifest"):
+            await publish_prepared_github_plan(
+                submit, "https://api.github.com", {"Authorization": "Bearer test"}, plan,
+            )
+        self.assertEqual(
+            [call[0] for call in submit.calls],
+            ["POST", "POST", "PATCH", "GET", "GET", "GET"],
+        )
+
+
+    async def test_prepared_publisher_rejects_truncated_recursive_tree(self):
+        from github_atomic_publish import prepare_github_publish, publish_prepared_github_plan
+
+        base_sha = "a" * 40
+        tree_sha = "c" * 40
+        commit_sha = "d" * 40
+        prepare = FakeSession([
+            FakeResponse(200, {"object": {"sha": base_sha}}),
+            FakeResponse(200, {"tree": {"sha": "b" * 40}}),
+        ])
+        plan = await prepare_github_publish(
+            prepare, "https://api.github.com", {"Authorization": "Bearer test"},
+            "owner/repo", "main", "generated/order_59",
+            {"main.py": "print('truncated')"}, "publish",
+        )
+        submit = FakeSession([
+            FakeResponse(201, {"sha": tree_sha}),
+            FakeResponse(201, {"sha": commit_sha}),
+            FakeResponse(200, {"ref": "refs/heads/main"}),
+            FakeResponse(200, {"object": {"sha": commit_sha}}),
+            FakeResponse(200, {
+                "parents": [{"sha": base_sha}],
+                "tree": {"sha": tree_sha},
+            }),
+            FakeResponse(200, {"truncated": True, "tree": []}),
+        ])
+        with self.assertRaisesRegex(RuntimeError, "read-back was incomplete"):
+            await publish_prepared_github_plan(
+                submit, "https://api.github.com",
+                {"Authorization": "Bearer test"}, plan,
+            )
+        self.assertEqual(
+            [call[0] for call in submit.calls],
+            ["POST", "POST", "PATCH", "GET", "GET", "GET"],
+        )
+
+
+    async def test_prepared_publisher_rejects_missing_truncated_flag(self):
+        from github_atomic_publish import prepare_github_publish, publish_prepared_github_plan
+
+        base_sha = "a" * 40
+        tree_sha = "c" * 40
+        commit_sha = "d" * 40
+        prepare = FakeSession([
+            FakeResponse(200, {"object": {"sha": base_sha}}),
+            FakeResponse(200, {"tree": {"sha": "b" * 40}}),
+        ])
+        plan = await prepare_github_publish(
+            prepare, "https://api.github.com", {"Authorization": "Bearer test"},
+            "owner/repo", "main", "generated/order_60",
+            {"main.py": "print('missing flag')"}, "publish",
+        )
+        submit = FakeSession([
+            FakeResponse(201, {"sha": tree_sha}),
+            FakeResponse(201, {"sha": commit_sha}),
+            FakeResponse(200, {"ref": "refs/heads/main"}),
+            FakeResponse(200, {"object": {"sha": commit_sha}}),
+            FakeResponse(200, {
+                "parents": [{"sha": base_sha}],
+                "tree": {"sha": tree_sha},
+            }),
+            FakeResponse(200, {"tree": []}),
+        ])
+        with self.assertRaisesRegex(RuntimeError, "read-back was incomplete"):
+            await publish_prepared_github_plan(
+                submit, "https://api.github.com",
+                {"Authorization": "Bearer test"}, plan,
+            )
+
+
+    async def test_prepared_publisher_rejects_malformed_recursive_tree_entry(self):
+        from github_atomic_publish import prepare_github_publish, publish_prepared_github_plan
+
+        base_sha = "a" * 40
+        tree_sha = "c" * 40
+        commit_sha = "d" * 40
+        prepare = FakeSession([
+            FakeResponse(200, {"object": {"sha": base_sha}}),
+            FakeResponse(200, {"tree": {"sha": "b" * 40}}),
+        ])
+        plan = await prepare_github_publish(
+            prepare, "https://api.github.com", {"Authorization": "Bearer test"},
+            "owner/repo", "main", "generated/order_61",
+            {"main.py": "print('malformed entry')"}, "publish",
+        )
+        submit = FakeSession([
+            FakeResponse(201, {"sha": tree_sha}),
+            FakeResponse(201, {"sha": commit_sha}),
+            FakeResponse(200, {"ref": "refs/heads/main"}),
+            FakeResponse(200, {"object": {"sha": commit_sha}}),
+            FakeResponse(200, {
+                "parents": [{"sha": base_sha}],
+                "tree": {"sha": tree_sha},
+            }),
+            FakeResponse(200, {"truncated": False, "tree": [{"path": "main.py"}]}),
+        ])
+        with self.assertRaisesRegex(RuntimeError, "malformed entry"):
+            await publish_prepared_github_plan(
+                submit, "https://api.github.com",
+                {"Authorization": "Bearer test"}, plan,
+            )
+
+
+    async def test_prepared_publisher_rejects_duplicate_recursive_tree_paths(self):
+        from github_atomic_publish import prepare_github_publish, publish_prepared_github_plan
+
+        base_sha = "a" * 40
+        tree_sha = "c" * 40
+        commit_sha = "d" * 40
+        prepare = FakeSession([
+            FakeResponse(200, {"object": {"sha": base_sha}}),
+            FakeResponse(200, {"tree": {"sha": "b" * 40}}),
+        ])
+        plan = await prepare_github_publish(
+            prepare, "https://api.github.com", {"Authorization": "Bearer test"},
+            "owner/repo", "main", "generated/order_62",
+            {"main.py": "print('duplicate path')"}, "publish",
+        )
+        entry = {
+            "path": "generated/order_62/main.py",
+            "mode": "100644",
+            "type": "blob",
+            "sha": "0" * 40,
+        }
+        submit = FakeSession([
+            FakeResponse(201, {"sha": tree_sha}),
+            FakeResponse(201, {"sha": commit_sha}),
+            FakeResponse(200, {"ref": "refs/heads/main"}),
+            FakeResponse(200, {"object": {"sha": commit_sha}}),
+            FakeResponse(200, {
+                "parents": [{"sha": base_sha}],
+                "tree": {"sha": tree_sha},
+            }),
+            FakeResponse(200, {
+                "truncated": False,
+                "tree": [entry, dict(entry)],
+            }),
+        ])
+        with self.assertRaisesRegex(RuntimeError, "duplicate path"):
+            await publish_prepared_github_plan(
+                submit, "https://api.github.com",
+                {"Authorization": "Bearer test"}, plan,
+            )
+
+
+    async def test_prepared_publisher_rejects_malformed_commit_tree_metadata(self):
+        from github_atomic_publish import prepare_github_publish, publish_prepared_github_plan
+
+        base_sha = "a" * 40
+        tree_sha = "c" * 40
+        commit_sha = "d" * 40
+        prepare = FakeSession([
+            FakeResponse(200, {"object": {"sha": base_sha}}),
+            FakeResponse(200, {"tree": {"sha": "b" * 40}}),
+        ])
+        plan = await prepare_github_publish(
+            prepare, "https://api.github.com", {"Authorization": "Bearer test"},
+            "owner/repo", "main", "generated/order_63",
+            {"main.py": "print('malformed commit tree')"}, "publish",
+        )
+        submit = FakeSession([
+            FakeResponse(201, {"sha": tree_sha}),
+            FakeResponse(201, {"sha": commit_sha}),
+            FakeResponse(200, {"ref": "refs/heads/main"}),
+            FakeResponse(200, {"object": {"sha": commit_sha}}),
+            FakeResponse(200, {
+                "parents": [{"sha": base_sha}],
+                "tree": [],
+            }),
+        ])
+        with self.assertRaisesRegex(RuntimeError, "captured parent and tree"):
+            await publish_prepared_github_plan(
+                submit, "https://api.github.com",
+                {"Authorization": "Bearer test"}, plan,
+            )
+        self.assertEqual(
+            [call[0] for call in submit.calls],
+            ["POST", "POST", "PATCH", "GET", "GET"],
+        )
+
+
+    async def test_prepared_publisher_rejects_non_object_recursive_tree_response(self):
+        from github_atomic_publish import prepare_github_publish, publish_prepared_github_plan
+
+        base_sha = "a" * 40
+        tree_sha = "c" * 40
+        commit_sha = "d" * 40
+        prepare = FakeSession([
+            FakeResponse(200, {"object": {"sha": base_sha}}),
+            FakeResponse(200, {"tree": {"sha": "b" * 40}}),
+        ])
+        plan = await prepare_github_publish(
+            prepare, "https://api.github.com", {"Authorization": "Bearer test"},
+            "owner/repo", "main", "generated/order_64",
+            {"main.py": "print('non-object tree response')"}, "publish",
+        )
+        submit = FakeSession([
+            FakeResponse(201, {"sha": tree_sha}),
+            FakeResponse(201, {"sha": commit_sha}),
+            FakeResponse(200, {"ref": "refs/heads/main"}),
+            FakeResponse(200, {"object": {"sha": commit_sha}}),
+            FakeResponse(200, {
+                "parents": [{"sha": base_sha}],
+                "tree": {"sha": tree_sha},
+            }),
+            FakeResponse(200, ["not", "an", "object"]),
+        ])
+        with self.assertRaisesRegex(RuntimeError, "read-back was incomplete"):
+            await publish_prepared_github_plan(
+                submit, "https://api.github.com",
+                {"Authorization": "Bearer test"}, plan,
+            )
+
+
+    async def test_prepared_publisher_rejects_invalid_tree_entry_metadata_values(self):
+        from github_atomic_publish import prepare_github_publish, publish_prepared_github_plan
+
+        base_sha = "a" * 40
+        tree_sha = "c" * 40
+        commit_sha = "d" * 40
+        prepare = FakeSession([
+            FakeResponse(200, {"object": {"sha": base_sha}}),
+            FakeResponse(200, {"tree": {"sha": "b" * 40}}),
+        ])
+        plan = await prepare_github_publish(
+            prepare, "https://api.github.com", {"Authorization": "Bearer test"},
+            "owner/repo", "main", "generated/order_65",
+            {"main.py": "print('invalid tree metadata')"}, "publish",
+        )
+        invalid_entries = [
+            {"path": "unrelated.txt", "mode": "100666", "type": "blob", "sha": "e" * 40},
+            {"path": "unrelated.txt", "mode": "100644", "type": "tag", "sha": "e" * 40},
+            {"path": "unrelated.txt", "mode": "100644", "type": "blob", "sha": "z" * 40},
+            {"path": "unrelated.txt", "mode": [], "type": "blob", "sha": "e" * 40},
+            {"path": "unrelated.txt", "mode": "100644", "type": [], "sha": "e" * 40},
+        ]
+        for invalid_entry in invalid_entries:
+            with self.subTest(entry=invalid_entry):
+                submit = FakeSession([
+                    FakeResponse(201, {"sha": tree_sha}),
+                    FakeResponse(201, {"sha": commit_sha}),
+                    FakeResponse(200, {"ref": "refs/heads/main"}),
+                    FakeResponse(200, {"object": {"sha": commit_sha}}),
+                    FakeResponse(200, {
+                        "parents": [{"sha": base_sha}],
+                        "tree": {"sha": tree_sha},
+                    }),
+                    FakeResponse(200, {"truncated": False, "tree": [invalid_entry]}),
+                ])
+                with self.assertRaisesRegex(RuntimeError, "malformed entry"):
+                    await publish_prepared_github_plan(
+                        submit, "https://api.github.com",
+                        {"Authorization": "Bearer test"}, plan,
+                    )
+
+
+    async def test_prepared_publisher_rejects_unplanned_file_inside_project_root(self):
+        import hashlib
+        from github_atomic_publish import prepare_github_publish, publish_prepared_github_plan
+
+        base_sha = "a" * 40
+        tree_sha = "c" * 40
+        commit_sha = "d" * 40
+        content = "print('exact')"
+        prepare = FakeSession([
+            FakeResponse(200, {"object": {"sha": base_sha}}),
+            FakeResponse(200, {"tree": {"sha": "b" * 40}}),
+        ])
+        plan = await prepare_github_publish(
+            prepare, "https://api.github.com", {"Authorization": "Bearer test"},
+            "owner/repo", "main", "generated/order_66",
+            {"main.py": content}, "publish",
+        )
+        raw = content.encode("utf-8")
+        expected_blob = hashlib.sha1(
+            b"blob " + str(len(raw)).encode("ascii") + b"\0" + raw
+        ).hexdigest()
+        submit = FakeSession([
+            FakeResponse(201, {"sha": tree_sha}),
+            FakeResponse(201, {"sha": commit_sha}),
+            FakeResponse(200, {"ref": "refs/heads/main"}),
+            FakeResponse(200, {"object": {"sha": commit_sha}}),
+            FakeResponse(200, {
+                "parents": [{"sha": base_sha}],
+                "tree": {"sha": tree_sha},
+            }),
+            FakeResponse(200, {
+                "truncated": False,
+                "tree": [
+                    {"path": "generated/order_66", "mode": "040000", "type": "tree", "sha": "f" * 40},
+                    {"path": "generated/order_66/main.py", "mode": "100644", "type": "blob", "sha": expected_blob},
+                    {"path": "generated/order_66/unplanned.txt", "mode": "100644", "type": "blob", "sha": "e" * 40},
+                ],
+            }),
+        ])
+        with self.assertRaisesRegex(RuntimeError, "unexpected path inside the generated project"):
+            await publish_prepared_github_plan(
+                submit, "https://api.github.com",
+                {"Authorization": "Bearer test"}, plan,
+            )
 
 
 if __name__ == "__main__":
