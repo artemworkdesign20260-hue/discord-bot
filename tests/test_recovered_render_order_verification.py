@@ -175,6 +175,11 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("LIMIT $2", query)
         self.assertIn("LEFT JOIN LATERAL", query)
         self.assertIn("COUNT(*) AS reservation_count", query)
+        self.assertIn("payload->>'order_id' = grox_orders.order_id::text", query)
+        self.assertIn("payload->>'discord_message_id' = grox_orders.discord_message_id::text", query)
+        self.assertIn("payload->>'client_id' = grox_orders.client_id::text", query)
+        self.assertIn("r.reservation_count = 1", query)
+        self.assertIn("r.bot_id !~ '[^0-9]'", query)
         self.assertEqual(pool.connection.fetch_calls[0][1], (0, 5, 20))
 
     async def test_verification_releases_only_its_own_claim(self):
@@ -276,6 +281,9 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("COALESCE(payload->>'thread_id', '') !~ '[^0-9]'", pool.connection.pending_query)
         self.assertIn("payload->>'render_service_id'", pool.connection.pending_query)
         self.assertIn("payload->>'deployment_url'", pool.connection.pending_query)
+        self.assertIn("payload->>'order_id' = grox_orders.order_id::text", pool.connection.pending_query)
+        self.assertIn("payload->>'discord_message_id' = grox_orders.discord_message_id::text", pool.connection.pending_query)
+        self.assertIn("payload->>'client_id' = grox_orders.client_id::text", pool.connection.pending_query)
         self.assertNotIn("> EXTRACT(EPOCH FROM NOW())", pool.connection.pending_query)
         self.assertEqual(pool.connection.pending_args, ())
         self.assertEqual(bot.fetched, [])
