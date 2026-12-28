@@ -227,8 +227,8 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_rejects_runner_that_hides_a_test_in_a_conditional(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
-            "def run_self_tests():\\n    test_bot_status_label()",
-            "def run_self_tests():\\n    if False:\\n        test_bot_status_label()",
+            "def run_self_tests():\n    test_bot_status_label()",
+            "def run_self_tests():\n    if False:\n        test_bot_status_label()",
         )
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any("run_self_tests()" in error for error in errors))
