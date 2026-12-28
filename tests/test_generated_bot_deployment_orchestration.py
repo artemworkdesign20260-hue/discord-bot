@@ -267,7 +267,7 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
         self.assertIn("deploy", names)
         self.assertNotIn("readiness", names)
         self.assertNotIn("release_token", names)
-        self.assertEqual(names.count("save"), 2)
+        self.assertEqual(names.count("save"), 3)
 
     async def test_ambiguous_render_create_failure_retains_token_reservation(self):
         state = {"events": [], "notifications": []}
