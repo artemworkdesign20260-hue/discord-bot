@@ -604,7 +604,7 @@ async def recover_unlinked_render_services():
                         )
                     FROM candidates
                     WHERE orders.order_id = candidates.order_id
-                    RETURNING orders.order_id, orders.payload
+                    RETURNING orders.order_id, orders.payload, orders.payload->>'render_recovery_claim_until_epoch' AS claim_until_epoch
                     """,
                     last_order_id, RENDER_RECOVERY_PAGE_SIZE, RECOVERY_CLAIM_LEASE_MINUTES,
                 )
@@ -631,73 +631,87 @@ async def recover_unlinked_render_services():
             checked_count += len(rows)
 
             for row in rows:
-                payload = row["payload"]
-                if isinstance(payload, str):
-                    try:
-                        payload = json.loads(payload)
-                    except json.JSONDecodeError:
-                        print(
-                            f"[RENDER RECOVERY] Order #{row['order_id']} has invalid persisted "
-                            "payload; identity was left reserved for manual review."
-                        )
-                        continue
-                identity = render_recovery_identity_from_order(payload)
-                if identity is None:
-                    print(
-                        f"[RENDER RECOVERY] Order #{row['order_id']} has incomplete or invalid "
-                        "Render identity; left reserved for manual review."
-                    )
-                    continue
                 try:
-                    recovered = await reconcile_render_service(
-                        session, api_url, headers,
-                        service_name=identity["service_name"], owner_id=owner_id,
-                        repo=repo, branch=identity["branch"], root_dir=identity["root_dir"],
-                    )
-                    if recovered is None:
-                        retry_needed = True
-                        continue
-                    persisted_service_id = str(payload.get("render_service_id") or "").strip()
-                    recovered_service_id = str(recovered.get("id") or "").strip()
-                    if not recovered_service_id:
-                        raise RuntimeError("Render reconciliation returned no service ID.")
-                    if persisted_service_id and persisted_service_id != recovered_service_id:
+                    payload = row["payload"]
+                    if isinstance(payload, str):
+                        try:
+                            payload = json.loads(payload)
+                        except json.JSONDecodeError:
+                            print(
+                                f"[RENDER RECOVERY] Order #{row['order_id']} has invalid persisted "
+                                "payload; identity was left reserved for manual review."
+                            )
+                            continue
+                    identity = render_recovery_identity_from_order(payload)
+                    if identity is None:
                         print(
-                            f"[RENDER RECOVERY] Order #{row['order_id']} identity mismatch; "
-                            "persisted service ID was not overwritten."
+                            f"[RENDER RECOVERY] Order #{row['order_id']} has incomplete or invalid "
+                            "Render identity; left reserved for manual review."
                         )
                         continue
-                    async with db_pool.acquire() as connection:
-                        result = await connection.execute(
-                            """
-                            UPDATE grox_orders
-                            SET status = 'DEPLOYMENT_RECOVERED',
-                                payload = payload || $2::jsonb,
-                                updated_at = NOW()
-                            WHERE order_id = $1
-                              AND status = 'INTERRUPTED'
-                              AND (
-                                    COALESCE(payload->>'render_service_id', '') = ''
-                                    OR payload->>'render_service_id' = $3
-                              )
-                            """,
-                            row["order_id"],
-                            json.dumps(render_recovery_payload_updates(
-                                recovered_service_id, recovered.get("url")
-                            )),
-                            persisted_service_id,
+                    try:
+                        recovered = await reconcile_render_service(
+                            session, api_url, headers,
+                            service_name=identity["service_name"], owner_id=owner_id,
+                            repo=repo, branch=identity["branch"], root_dir=identity["root_dir"],
                         )
-                    if result.endswith(" 1"):
-                        recovered_count += 1
-                        print(f"[RENDER RECOVERY] Linked existing service to order #{row['order_id']}.")
-                except asyncio.CancelledError:
-                    raise
-                except Exception as error:
-                    retry_needed = True
-                    print(
-                        f"[RENDER RECOVERY] Order #{row['order_id']} unresolved "
-                        f"({type(error).__name__}); no service was created."
-                    )
+                        if recovered is None:
+                            retry_needed = True
+                            continue
+                        persisted_service_id = str(payload.get("render_service_id") or "").strip()
+                        recovered_service_id = str(recovered.get("id") or "").strip()
+                        if not recovered_service_id:
+                            raise RuntimeError("Render reconciliation returned no service ID.")
+                        if persisted_service_id and persisted_service_id != recovered_service_id:
+                            print(
+                                f"[RENDER RECOVERY] Order #{row['order_id']} identity mismatch; "
+                                "persisted service ID was not overwritten."
+                            )
+                            continue
+                        async with db_pool.acquire() as connection:
+                            result = await connection.execute(
+                                """
+                                UPDATE grox_orders
+                                SET status = 'DEPLOYMENT_RECOVERED',
+                                    payload = payload || $2::jsonb,
+                                    updated_at = NOW()
+                                WHERE order_id = $1
+                                  AND status = 'INTERRUPTED'
+                                  AND (
+                                        COALESCE(payload->>'render_service_id', '') = ''
+                                        OR payload->>'render_service_id' = $3
+                                  )
+                                """,
+                                row["order_id"],
+                                json.dumps(render_recovery_payload_updates(
+                                    recovered_service_id, recovered.get("url")
+                                )),
+                                persisted_service_id,
+                            )
+                        if result.endswith(" 1"):
+                            recovered_count += 1
+                            print(f"[RENDER RECOVERY] Linked existing service to order #{row['order_id']}.")
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as error:
+                        retry_needed = True
+                        print(
+                            f"[RENDER RECOVERY] Order #{row['order_id']} unresolved "
+                            f"({type(error).__name__}); no service was created."
+                        )
+                finally:
+                    claim_until_epoch = row.get("claim_until_epoch")
+                    if claim_until_epoch is not None:
+                        async with db_pool.acquire() as connection:
+                            await connection.execute(
+                                """
+                                UPDATE grox_orders
+                                SET payload = payload - 'render_recovery_claim_until_epoch'
+                                WHERE order_id = $1
+                                  AND payload->>'render_recovery_claim_until_epoch' = $2
+                                """,
+                                row["order_id"], str(claim_until_epoch),
+                            )
             last_order_id = page_last_order_id
 
     print(
@@ -753,7 +767,7 @@ async def verify_recovered_render_orders():
                             WHERE order_id = candidates.order_id
                         ) AS r ON TRUE
                         WHERE o.order_id = candidates.order_id
-                        RETURNING o.order_id, o.payload, r.reservation_count, r.bot_id
+                        RETURNING o.order_id, o.payload, r.reservation_count, r.bot_id, o.payload->>'recovered_verify_claim_until_epoch' AS claim_until_epoch
                         """,
                         last_order_id, RECOVERED_ORDER_VERIFY_PAGE_SIZE, RECOVERY_CLAIM_LEASE_MINUTES,
                     )
@@ -794,116 +808,130 @@ async def verify_recovered_render_orders():
                 return True
 
             for row in rows:
-                order_id = row["order_id"]
                 try:
-                    payload = row["payload"]
-                    if isinstance(payload, str):
-                        payload = json.loads(payload)
-                    if not isinstance(payload, dict):
-                        raise ValueError("Recovered order payload is not an object.")
-                    reservation_count = row["reservation_count"]
-                    bot_id = row["bot_id"]
-                    if reservation_count != 1:
-                        print(
-                            f"[RENDER RECOVERY VERIFY] Order #{order_id} has "
-                            f"{reservation_count} token reservations; expected exactly one. "
-                            "Discord identity is ambiguous, so the order was left incomplete "
-                            "for manual review."
-                        )
-                        continue
-                    if not isinstance(bot_id, str) or not bot_id.isdigit():
-                        print(
-                            f"[RENDER RECOVERY VERIFY] Order #{order_id} has no "
-                            "valid reserved Discord application ID; left incomplete."
-                        )
-                        continue
-                    allowed_fields = set(Order.__dataclass_fields__)
-                    order_data = {key: value for key, value in payload.items() if key in allowed_fields}
-                    required_fields = {"order_id", "discord_message_id", "client_id", "client_name"}
-                    if not required_fields.issubset(order_data):
-                        print(
-                            f"[RENDER RECOVERY VERIFY] Order #{order_id} has an "
-                            "incomplete saved order record; left incomplete."
-                        )
-                        continue
-                    thread_id = order_data.get("thread_id")
-                    service_id = order_data.get("render_service_id")
-                    service_url = order_data.get("deployment_url")
-                    if (
-                        isinstance(thread_id, bool)
-                        or not str(thread_id or "").isdigit()
-                        or not isinstance(service_id, str)
-                        or not service_id.strip()
-                        or not isinstance(service_url, str)
-                        or not service_url.startswith("https://")
-                    ):
-                        print(
-                            f"[RENDER RECOVERY VERIFY] Order #{order_id} is missing "
-                            "thread or Render identity data; left incomplete."
-                        )
-                        continue
-                    order = Order(**order_data)
+                    order_id = row["order_id"]
                     try:
-                        thread = await bot.fetch_channel(int(thread_id))
-                    except (discord.NotFound, discord.Forbidden) as error:
-                        print(
-                            f"[RENDER RECOVERY VERIFY] Order #{order_id} Discord "
-                            f"thread unavailable ({type(error).__name__}); left incomplete."
+                        payload = row["payload"]
+                        if isinstance(payload, str):
+                            payload = json.loads(payload)
+                        if not isinstance(payload, dict):
+                            raise ValueError("Recovered order payload is not an object.")
+                        reservation_count = row["reservation_count"]
+                        bot_id = row["bot_id"]
+                        if reservation_count != 1:
+                            print(
+                                f"[RENDER RECOVERY VERIFY] Order #{order_id} has "
+                                f"{reservation_count} token reservations; expected exactly one. "
+                                "Discord identity is ambiguous, so the order was left incomplete "
+                                "for manual review."
+                            )
+                            continue
+                        if not isinstance(bot_id, str) or not bot_id.isdigit():
+                            print(
+                                f"[RENDER RECOVERY VERIFY] Order #{order_id} has no "
+                                "valid reserved Discord application ID; left incomplete."
+                            )
+                            continue
+                        allowed_fields = set(Order.__dataclass_fields__)
+                        order_data = {key: value for key, value in payload.items() if key in allowed_fields}
+                        required_fields = {"order_id", "discord_message_id", "client_id", "client_name"}
+                        if not required_fields.issubset(order_data):
+                            print(
+                                f"[RENDER RECOVERY VERIFY] Order #{order_id} has an "
+                                "incomplete saved order record; left incomplete."
+                            )
+                            continue
+                        thread_id = order_data.get("thread_id")
+                        service_id = order_data.get("render_service_id")
+                        service_url = order_data.get("deployment_url")
+                        if (
+                            isinstance(thread_id, bool)
+                            or not str(thread_id or "").isdigit()
+                            or not isinstance(service_id, str)
+                            or not service_id.strip()
+                            or not isinstance(service_url, str)
+                            or not service_url.startswith("https://")
+                        ):
+                            print(
+                                f"[RENDER RECOVERY VERIFY] Order #{order_id} is missing "
+                                "thread or Render identity data; left incomplete."
+                            )
+                            continue
+                        order = Order(**order_data)
+                        try:
+                            thread = await bot.fetch_channel(int(thread_id))
+                        except (discord.NotFound, discord.Forbidden) as error:
+                            print(
+                                f"[RENDER RECOVERY VERIFY] Order #{order_id} Discord "
+                                f"thread unavailable ({type(error).__name__}); left incomplete."
+                            )
+                            continue
+                        if not isinstance(thread, discord.Thread):
+                            print(
+                                f"[RENDER RECOVERY VERIFY] Order #{order_id} channel "
+                                "is not a Discord thread; left incomplete."
+                            )
+                            continue
+                        ready = await wait_for_generated_service_ready(
+                            service_url, thread, service_id=service_id,
+                            require_discord_ready=True,
+                            health_path="/health" if is_bot2_project(order.task) else "/",
+                            expected_bot_id=bot_id, max_wait_seconds=120,
                         )
-                        continue
-                    if not isinstance(thread, discord.Thread):
-                        print(
-                            f"[RENDER RECOVERY VERIFY] Order #{order_id} channel "
-                            "is not a Discord thread; left incomplete."
-                        )
-                        continue
-                    ready = await wait_for_generated_service_ready(
-                        service_url, thread, service_id=service_id,
-                        require_discord_ready=True,
-                        health_path="/health" if is_bot2_project(order.task) else "/",
-                        expected_bot_id=bot_id, max_wait_seconds=120,
-                    )
-                    if not ready:
+                        if not ready:
+                            needs_retry = True
+                            print(
+                                f"[RENDER RECOVERY VERIFY] Order #{order_id} readiness "
+                                "not confirmed; left incomplete and queued for another bounded check."
+                            )
+                            continue
+                        async with db_pool.acquire() as connection:
+                            result = await connection.execute(
+                                """
+                                UPDATE grox_orders
+                                SET status = 'COMPLETED',
+                                    payload = jsonb_set(
+                                        payload, '{status}', to_jsonb('COMPLETED'::text), true
+                                    ),
+                                    updated_at = NOW()
+                                WHERE order_id = $1
+                                  AND status = 'DEPLOYMENT_RECOVERED'
+                                """,
+                                order_id,
+                            )
+                        if result.endswith(" 1"):
+                            order.status = "COMPLETED"
+                            await notify_order_progress(thread, completed_message(order))
+                            print(
+                                f"[RENDER RECOVERY VERIFY] Order #{order_id} completed "
+                                "after Render and Discord identity verification."
+                            )
+                        else:
+                            print(
+                                f"[RENDER RECOVERY VERIFY] Order #{order_id} changed "
+                                "during verification; completion update skipped."
+                            )
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as error:
                         needs_retry = True
                         print(
-                            f"[RENDER RECOVERY VERIFY] Order #{order_id} readiness "
-                            "not confirmed; left incomplete and queued for another bounded check."
+                            f"[RENDER RECOVERY VERIFY] Order #{order_id} failed safely "
+                            f"({type(error).__name__}); left incomplete and queued for another bounded check."
                         )
-                        continue
-                    async with db_pool.acquire() as connection:
-                        result = await connection.execute(
-                            """
-                            UPDATE grox_orders
-                            SET status = 'COMPLETED',
-                                payload = jsonb_set(
-                                    payload, '{status}', to_jsonb('COMPLETED'::text), true
-                                ),
-                                updated_at = NOW()
-                            WHERE order_id = $1
-                              AND status = 'DEPLOYMENT_RECOVERED'
-                            """,
-                            order_id,
-                        )
-                    if result.endswith(" 1"):
-                        order.status = "COMPLETED"
-                        await notify_order_progress(thread, completed_message(order))
-                        print(
-                            f"[RENDER RECOVERY VERIFY] Order #{order_id} completed "
-                            "after Render and Discord identity verification."
-                        )
-                    else:
-                        print(
-                            f"[RENDER RECOVERY VERIFY] Order #{order_id} changed "
-                            "during verification; completion update skipped."
-                        )
-                except asyncio.CancelledError:
-                    raise
-                except Exception as error:
-                    needs_retry = True
-                    print(
-                        f"[RENDER RECOVERY VERIFY] Order #{order_id} failed safely "
-                        f"({type(error).__name__}); left incomplete and queued for another bounded check."
-                    )
+                finally:
+                    claim_until_epoch = row.get("claim_until_epoch")
+                    if claim_until_epoch is not None:
+                        async with db_pool.acquire() as connection:
+                            await connection.execute(
+                                """
+                                UPDATE grox_orders
+                                SET payload = payload - 'recovered_verify_claim_until_epoch'
+                                WHERE order_id = $1
+                                  AND payload->>'recovered_verify_claim_until_epoch' = $2
+                                """,
+                                order_id, str(claim_until_epoch),
+                            )
             last_order_id = page_last_order_id
         return needs_retry
 
