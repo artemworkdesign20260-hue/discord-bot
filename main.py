@@ -1450,6 +1450,37 @@ async def recover_interrupted_sandbox_checkpoints():
         except Exception:
             pass
         raise
+    except ValueError as error:
+        try:
+            async with db_pool.acquire() as connection:
+                await connection.execute(
+                    """
+                    UPDATE grox_orders
+                    SET payload = (payload - 'sandbox_recovery_claim_until_epoch')
+                        || jsonb_build_object(
+                            'sandbox_recovery_manual_review', TRUE,
+                            'sandbox_recovery_manual_review_reason', 'invalid_persisted_sandbox_checkpoint',
+                            'sandbox_recovery_manual_review_at', NOW()
+                        )
+                    WHERE order_id = $1
+                      AND payload->>'sandbox_request_id' = $2
+                      AND payload->>'sandbox_recovery_claim_until_epoch' = $3
+                      AND payload->>'sandbox_recovery_manual_review' IS DISTINCT FROM 'true'
+                    """,
+                    order_id,
+                    request_id,
+                    claim_until_epoch,
+                )
+        except Exception as review_error:
+            print(
+                f"[SANDBOX RECOVERY] Could not quarantine invalid checkpoint for order "
+                f"#{order_id} ({type(review_error).__name__}); lease will expire."
+            )
+        print(
+            f"[SANDBOX RECOVERY] Order #{order_id} has invalid persisted Sandbox "
+            f"identity ({type(error).__name__}); manual review is required."
+        )
+        return True
     except Exception as error:
         try:
             await release_claim()
