@@ -261,7 +261,10 @@ class SandboxWorkflowHardeningTests(unittest.TestCase):
 
             self.assertEqual(process.wait_calls, 3)
             self.assertEqual(process.kill_calls, 1)
-            self.assertEqual(cleanup.call_count, 2)
+            self.assertEqual(cleanup.call_count, 3)
+            self.assertTrue(cleanup.call_args_list[0].args[0].startswith("grox-deps-"))
+            self.assertTrue(cleanup.call_args_list[1].args[0].startswith("grox-sandbox-"))
+            self.assertEqual(cleanup.call_args_list[1], cleanup.call_args_list[2])
 
     def test_timeout_handler_keeps_timeout_error_when_process_exits_during_cleanup(self):
         source = SCRIPT_PATH.read_text(encoding="utf-8")
