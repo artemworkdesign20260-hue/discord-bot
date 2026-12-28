@@ -1448,6 +1448,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "import sys\ngetattr(sys, 'modules')['os']\n",
             "import sys\nsys.__dict__['modules']['os']\n",
             "import sys\nvars(sys)['modules']['os']\n",
+            "import sys\nvars(sys).get('modules')['os']\n",
             "import sys\nkey = input()\ngetattr(sys, key)\n",
             "import sys\nimport operator\noperator.attrgetter('modules')(sys)\n",
         ):
