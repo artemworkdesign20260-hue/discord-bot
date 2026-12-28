@@ -295,12 +295,18 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 "'order_id', 8, 'discord_message_id', 18, 'client_id', 28, "
                 "'client_name', 'padded service ID', 'thread_id', '38', "
                 "'render_service_id', ' srv_padded ', "
-                "'deployment_url', 'https://padded.onrender.com'))"
+                "'deployment_url', 'https://padded.onrender.com')), "
+                "(9, 19, 29, 'DEPLOYMENT_RECOVERED', jsonb_build_object("
+                "'order_id', 9, 'discord_message_id', 19, 'client_id', 29, "
+                "'client_name', '   ', 'thread_id', '39', "
+                "'render_service_id', 'srv_blank_name', "
+                "'deployment_url', 'https://blank-name.onrender.com'))"
             )
             await connection.execute(
                 "INSERT INTO grox_discord_token_reservations (order_id, bot_id) VALUES "
                 "(2, '123456789'), (3, '123456790'), (3, '123456791'), (4, 'not-numeric'), "
-                "(5, '123456792'), (6, '123456793'), (8, '123456794')"
+                "(5, '123456792'), (6, '123456793'), "
+                "(8, '123456794'), (9, '123456795')"
             )
 
             quarantine_sql = production_query(
@@ -309,7 +315,7 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
             quarantined = await connection.fetch(quarantine_sql)
             self.assertEqual(
                 {row["order_id"] for row in quarantined},
-                {1, 3, 4, 5, 6, 7, 8},
+                {1, 3, 4, 5, 6, 7, 8, 9},
             )
             self.assertEqual(
                 {row["review_reason"] for row in quarantined},
@@ -320,6 +326,7 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     "invalid_render_service_id",
                     "payload_not_object",
                     "invalid_render_service_id",
+                    "invalid_client_name",
                 },
             )
 
@@ -334,7 +341,7 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 "payload->>'recovered_verify_manual_review' AS manual_review "
                 "FROM grox_orders WHERE order_id <> 2 ORDER BY order_id"
             )
-            self.assertEqual([row["order_id"] for row in untouched], [1, 3, 4, 5, 6, 7, 8])
+            self.assertEqual([row["order_id"] for row in untouched], [1, 3, 4, 5, 6, 7, 8, 9])
             self.assertTrue(all(not row["claimed"] for row in untouched))
             self.assertTrue(all(row["manual_review"] == "true" for row in untouched))
             original_payload_preserved = await connection.fetchval(
