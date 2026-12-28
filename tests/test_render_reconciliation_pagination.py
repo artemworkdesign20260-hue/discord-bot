@@ -185,7 +185,7 @@ class RenderReconciliationPaginationTests(unittest.IsolatedAsyncioTestCase):
         session = FakeSession([page], {})
         function = self.make_function(session)
 
-        with self.assertRaisesRegex(RuntimeError, "advancing cursor"):
+        with self.assertRaisesRegex(RuntimeError, "missing or repeated cursor"):
             await function(
                 session, "https://api.render.com/v1", {},
                 service_name="grox-order-1", owner_id="owner-1",
