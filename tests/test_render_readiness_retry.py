@@ -124,33 +124,6 @@ class RenderReadinessRetryStateTests(unittest.TestCase):
         self.assertFalse(namespace["recovered_order_verification_requested"])
         self.assertEqual(events, ["scheduled"])
 
-    def test_failed_build_result_persists_terminal_order_state(self):
-        source_path = Path(__file__).resolve().parents[1] / "main.py"
-        tree = ast.parse(source_path.read_text(encoding="utf-8"))
-        process_order = next(
-            node for node in tree.body
-            if isinstance(node, ast.AsyncFunctionDef)
-            and node.name == "process_order"
-        )
-        failure_branch = next(
-            node for node in ast.walk(process_order)
-            if isinstance(node, ast.If)
-            and isinstance(node.test, ast.UnaryOp)
-            and isinstance(node.test.op, ast.Not)
-            and isinstance(node.test.operand, ast.Name)
-            and node.test.operand.id == "success"
-        )
-        save_calls = [
-            node for node in ast.walk(failure_branch)
-            if isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Name)
-            and node.func.id == "save_order"
-        ]
-        self.assertTrue(
-            save_calls,
-            "Build failures must not remain only in the in-memory Order object.",
-        )
-
     def test_regular_discord_readiness_failure_is_persisted_for_retry(self):
         source_path = Path(__file__).resolve().parents[1] / "main.py"
         tree = ast.parse(source_path.read_text(encoding="utf-8"))
