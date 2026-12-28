@@ -5647,26 +5647,98 @@ def validate_generated_project(
                 errors.append(
                     f"Bot 2 має реалізувати функцію {helper_name}() для перевірюваної логіки."
                 )
-        # Require the production handlers to call the real policy helpers;
-        # comments, README text, or a test-only implementation are not enough.
-        for helper_name, label in (
-            ("meets_minimum_member_filter", "фільтр мінімальної кількості учасників"),
-            ("is_authorized_moderator", "перевірка повноважень модератора"),
-        ):
-            used_by_runtime = any(
-                isinstance(node, ast.Call)
+        # Policy helpers must guard the actual Discord event/command paths.
+        # Merely calling them from an unrelated helper or from on_message for
+        # moderator authorization is not sufficient.
+        def call_nodes(function_node, helper_name):
+            return [
+                node for node in ast.walk(function_node)
+                if isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Name)
                 and node.func.id == helper_name
-                for function_name, function_node in function_nodes.items()
-                if not function_name.startswith("test_")
-                and function_name != "run_self_tests"
-                for node in ast.walk(function_node)
+            ]
+
+        def contains_attribute_path(node, expected):
+            return any(
+                attribute_path(candidate) == expected
+                for candidate in ast.walk(node)
+                if isinstance(candidate, (ast.Name, ast.Attribute))
             )
-            if helper_name in function_nodes and not used_by_runtime:
-                errors.append(
-                    f"Bot 2 має реально застосовувати {label} у робочій логіці, "
-                    "а не лише згадувати її в тексті або тестах."
+
+        message_handlers = [
+            node for node in ast.walk(main_tree_for_storage)
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "on_message"
+            and any(
+                (
+                    isinstance(decorator.func if isinstance(decorator, ast.Call) else decorator, ast.Attribute)
+                    and (decorator.func if isinstance(decorator, ast.Call) else decorator).attr == "event"
                 )
+                for decorator in node.decorator_list
+            )
+        ]
+        member_filter_is_wired = False
+        for handler in message_handlers:
+            for call in call_nodes(handler, "meets_minimum_member_filter"):
+                if call.args and contains_attribute_path(call.args[0], "message.guild.member_count"):
+                    member_filter_is_wired = True
+                    break
+            if member_filter_is_wired:
+                break
+        if "meets_minimum_member_filter" in function_nodes and not member_filter_is_wired:
+            errors.append(
+                "Bot 2 має застосовувати meets_minimum_member_filter(message.guild.member_count) "
+                "у зареєстрованому on_message() до обробки повідомлень."
+            )
+
+        def is_registered_application_command(handler):
+            for decorator in handler.decorator_list:
+                candidate = decorator.func if isinstance(decorator, ast.Call) else decorator
+                path = attribute_path(candidate)
+                if path and (
+                    path.endswith(".command")
+                    or path in {"command", "app_commands.command"}
+                ):
+                    return True
+            return False
+
+        moderator_commands = [
+            node for node in ast.walk(main_tree_for_storage)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and is_registered_application_command(node)
+        ]
+        moderator_authorization_is_wired = False
+        for handler in moderator_commands:
+            for call in call_nodes(handler, "is_authorized_moderator"):
+                if len(call.args) < 5:
+                    continue
+                actor_id_is_interaction_user = contains_attribute_path(
+                    call.args[0], "interaction.user.id"
+                )
+                role_ids_are_interaction_roles = contains_attribute_path(
+                    call.args[1], "interaction.user.roles"
+                )
+                admin_flag_is_real_permission = contains_attribute_path(
+                    call.args[4], "interaction.user.guild_permissions.administrator"
+                )
+                if (
+                    actor_id_is_interaction_user
+                    and role_ids_are_interaction_roles
+                    and admin_flag_is_real_permission
+                ):
+                    moderator_authorization_is_wired = True
+                    break
+            if moderator_authorization_is_wired:
+                break
+        if (
+            "is_authorized_moderator" in function_nodes
+            and not moderator_authorization_is_wired
+        ):
+            errors.append(
+                "Bot 2 має застосовувати is_authorized_moderator() у зареєстрованій "
+                "slash-команді модератора, передаючи interaction.user.id, "
+                "interaction.user.roles та реальний прапорець guild_permissions.administrator."
+            )
         for test_name, helper_name in self_test_helpers.items():
             test_node = function_nodes.get(test_name)
             if test_node is None:
