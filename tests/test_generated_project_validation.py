@@ -337,19 +337,19 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             bot2=True,
             require_discord=True,
         )
-        self.assertTrue(any("фільтр мінімальної кількості учасників" in error for error in errors))
-        self.assertTrue(any("повноважень модератора" in error for error in errors))
+        self.assertTrue(any("зареєстрованому on_message()" in error for error in errors))
+        self.assertTrue(any("зареєстрованій slash-команді" in error for error in errors))
 
     def test_bot2_rejects_member_filter_called_only_outside_message_handler(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
-            "    if not meets_minimum_member_filter(message.guild.member_count):\\n"
-            "        return\\n",
+            "    if not meets_minimum_member_filter(message.guild.member_count):\n"
+            "        return\n",
             "",
         )
         files["main.py"] += (
-            "\\ndef unrelated_helper():\\n"
-            "    return meets_minimum_member_filter(500)\\n"
+            "\ndef unrelated_helper():\n"
+            "    return meets_minimum_member_filter(500)\n"
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
         self.assertTrue(any("зареєстрованому on_message()" in error for error in errors))
@@ -366,26 +366,26 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_bot2_rejects_moderator_authorization_only_in_message_handler(self):
         files = self.bot2_files("asyncpg")
         command_block = (
-            "@bot.tree.command(name='approve_lead')\\n"
-            "async def approve_lead(interaction):\\n"
-            "    if not is_authorized_moderator(\\n"
-            "        interaction.user.id,\\n"
-            "        [role.id for role in interaction.user.roles],\\n"
-            "        MODERATOR_USER_IDS,\\n"
-            "        MODERATOR_ROLE_IDS,\\n"
-            "        interaction.user.guild_permissions.administrator,\\n"
-            "    ):\\n"
-            "        return\\n"
-            "    return True\\n"
+            "@bot.tree.command(name='approve_lead')\n"
+            "async def approve_lead(interaction):\n"
+            "    if not is_authorized_moderator(\n"
+            "        interaction.user.id,\n"
+            "        [role.id for role in interaction.user.roles],\n"
+            "        MODERATOR_USER_IDS,\n"
+            "        MODERATOR_ROLE_IDS,\n"
+            "        interaction.user.guild_permissions.administrator,\n"
+            "    ):\n"
+            "        return\n"
+            "    return True\n"
         )
         files["main.py"] = files["main.py"].replace(
             command_block,
             "",
         ).replace(
-            "    print(message.content)\\n",
-            "    if not is_authorized_moderator(message.author.id, [], set(), set(), False):\\n"
-            "        return\\n"
-            "    print(message.content)\\n",
+            "    print(message.content)\n",
+            "    if not is_authorized_moderator(message.author.id, [], set(), set(), False):\n"
+            "        return\n"
+            "    print(message.content)\n",
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
         self.assertTrue(any("зареєстрованій slash-команді" in error for error in errors))
@@ -411,9 +411,9 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_bot2_rejects_member_filter_result_that_is_not_a_guard(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
-            "    if not meets_minimum_member_filter(message.guild.member_count):\\n"
-            "        return\\n",
-            "    meets_minimum_member_filter(message.guild.member_count)\\n",
+            "    if not meets_minimum_member_filter(message.guild.member_count):\n"
+            "        return\n",
+            "    meets_minimum_member_filter(message.guild.member_count)\n",
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
         self.assertTrue(any("зареєстрованому on_message()" in error for error in errors))
@@ -421,21 +421,21 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_bot2_rejects_moderator_authorization_result_that_is_not_a_guard(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
-            "    if not is_authorized_moderator(\\n"
-            "        interaction.user.id,\\n"
-            "        [role.id for role in interaction.user.roles],\\n"
-            "        MODERATOR_USER_IDS,\\n"
-            "        MODERATOR_ROLE_IDS,\\n"
-            "        interaction.user.guild_permissions.administrator,\\n"
-            "    ):\\n"
-            "        return\\n",
-            "    authorized = is_authorized_moderator(\\n"
-            "        interaction.user.id,\\n"
-            "        [role.id for role in interaction.user.roles],\\n"
-            "        MODERATOR_USER_IDS,\\n"
-            "        MODERATOR_ROLE_IDS,\\n"
-            "        interaction.user.guild_permissions.administrator,\\n"
-            "    )\\n",
+            "    if not is_authorized_moderator(\n"
+            "        interaction.user.id,\n"
+            "        [role.id for role in interaction.user.roles],\n"
+            "        MODERATOR_USER_IDS,\n"
+            "        MODERATOR_ROLE_IDS,\n"
+            "        interaction.user.guild_permissions.administrator,\n"
+            "    ):\n"
+            "        return\n",
+            "    authorized = is_authorized_moderator(\n"
+            "        interaction.user.id,\n"
+            "        [role.id for role in interaction.user.roles],\n"
+            "        MODERATOR_USER_IDS,\n"
+            "        MODERATOR_ROLE_IDS,\n"
+            "        interaction.user.guild_permissions.administrator,\n"
+            "    )\n",
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
         self.assertTrue(any("зареєстрованій slash-команді" in error for error in errors))
@@ -1305,9 +1305,9 @@ class GeneratedProjectValidationTests(unittest.TestCase):
 
     def test_rejects_native_ffi_imports(self):
         for source in (
-            "import ctypes\\n",
-            "from ctypes import CDLL\\n",
-            "import cffi\\n",
+            "import ctypes\n",
+            "from ctypes import CDLL\n",
+            "import cffi\n",
         ):
             with self.subTest(source=source):
                 files = self.valid_files()
