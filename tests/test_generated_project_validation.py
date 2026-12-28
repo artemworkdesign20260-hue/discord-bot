@@ -125,6 +125,10 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             'DATABASE_URL = os.getenv("DATABASE_URL")\n'
             "@bot.event\n"
             "async def on_message(message):\n"
+            "    if not meets_minimum_member_filter(message.guild.member_count):\n"
+            "        return\n"
+            "    if not is_authorized_moderator(message.author.id, [], set(), set()):\n"
+            "        return\n"
             "    print(message.content)\n"
         )
         extra += (
