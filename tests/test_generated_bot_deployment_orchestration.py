@@ -299,6 +299,33 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
         self.assertLess(names.index("save"), names.index("publish"))
         self.assertNotIn("deploy", names)
 
+    async def test_uncertain_github_publish_preserves_checkpoint_and_blocks_sandbox_and_render(self):
+        state = {"events": [], "notifications": []}
+        function = load_build_function(
+            state,
+            publish_error=RuntimeError(
+                "GitHub ref update outcome is uncertain; branch needs inspection"
+            ),
+        )
+        order = self.make_order()
+
+        result = await function(order, FakeThread())
+
+        self.assertFalse(result)
+        self.assertTrue(order.project_repo_path)
+        self.assertTrue(order.project_branch)
+        self.assertIsNone(order.project_commit_sha)
+        self.assertEqual(order.error_stage, "github_publish")
+        names = [event[0] for event in state["events"]]
+        self.assertIn("save", names)
+        self.assertIn("publish", names)
+        self.assertNotIn("sandbox", names)
+        self.assertNotIn("deploy", names)
+        checkpoint = state["snapshots"][0]
+        self.assertEqual(checkpoint["project_repo_path"], order.project_repo_path)
+        self.assertEqual(checkpoint["project_branch"], order.project_branch)
+        self.assertIsNone(checkpoint["project_commit_sha"])
+
     async def test_readiness_failure_is_not_reported_as_success(self):
         result, state = await self.run_build(readiness=False)
 
