@@ -182,6 +182,25 @@ class SandboxRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("sandbox_recovery_manual_review' IS DISTINCT FROM 'true'", update_sql)
         self.assertIn("deployment_not_resumed_token_unavailable", update_args[5])
 
+    async def test_invalid_reference_from_observer_is_quarantined_with_race_guards(self):
+        function, connection, calls = self.make_namespace(
+            error=ValueError("Invalid generated project path")
+        )
+
+        needs_retry = await function()
+
+        self.assertTrue(needs_retry)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(connection.execute_calls), 1)
+        query, args = connection.execute_calls[0]
+        self.assertIn("invalid_persisted_sandbox_checkpoint", query)
+        self.assertIn("AND status IN ('INTERRUPTED', 'ERROR')", query)
+        self.assertIn("sandbox_recovery_manual_review' IS DISTINCT FROM 'true'", query)
+        self.assertEqual(
+            args,
+            (41, "a" * 32, str(connection.claimed_payload["sandbox_recovery_claim_until_epoch"])),
+        )
+
     async def test_unfinished_or_unavailable_run_releases_claim_and_retries_observation(self):
         function, connection, calls = self.make_namespace(error=TimeoutError())
 
