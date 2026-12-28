@@ -7355,8 +7355,6 @@ async def process_order(
                     order.status = "ERROR"
                     order.error_type = order.error_type or "BuildOrDeployReturnedFalse"
                     order.error_stage = order.error_stage or current_stage
-                if order.status != "DEPLOYMENT_RECOVERED":
-                    await save_order(order)
                 return
 
         # ====================================================
