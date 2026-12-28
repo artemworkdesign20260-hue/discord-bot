@@ -1,0 +1,90 @@
+name: Grox sandbox self-test
+run-name: Grox sandbox self-test ${{ github.event.client_payload.request_id }}
+
+on:
+  repository_dispatch:
+    types: [grox_sandbox_self_test]
+
+permissions:
+  contents: read
+
+jobs:
+  self-test:
+    name: Isolated generated Bot 2 self-test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Check out trusted runner code
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Validate sandbox request
+        id: validate
+        env:
+          PROJECT_BRANCH: ${{ github.event.client_payload.project_branch }}
+          PROJECT_PATH: ${{ github.event.client_payload.project_path }}
+          PROJECT_COMMIT: ${{ github.event.client_payload.project_commit }}
+          REQUEST_ID: ${{ github.event.client_payload.request_id }}
+        run: |
+          python - <<'PY'
+          import os
+          import re
+
+          branch = os.environ.get("PROJECT_BRANCH", "")
+          path = os.environ.get("PROJECT_PATH", "")
+          commit = os.environ.get("PROJECT_COMMIT", "")
+          request_id = os.environ.get("REQUEST_ID", "")
+
+          segments = branch.split("/")
+          if len(segments) < 2:
+              raise SystemExit("Invalid generated branch.")
+          safe_segment = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}")
+          if any(not safe_segment.fullmatch(part) or ".." in part or part.endswith(".lock")
+                 for part in segments[:-1]):
+              raise SystemExit("Invalid generated branch prefix.")
+          if not re.fullmatch(r"order_[1-9][0-9]{0,17}_[a-f0-9]{6}", segments[-1]):
+              raise SystemExit("Invalid generated branch suffix.")
+          if not re.fullmatch(r"generated_projects/order_[1-9][0-9]{0,17}_[a-f0-9]{6}", path):
+              raise SystemExit("Invalid generated project path.")
+          if segments[-1] != path.rsplit("/", 1)[-1]:
+              raise SystemExit("Branch and project path do not match.")
+          if not re.fullmatch(r"[a-f0-9]{40}", commit):
+              raise SystemExit("Invalid generated commit SHA.")
+          if not re.fullmatch(r"[a-f0-9]{32}", request_id):
+              raise SystemExit("Invalid sandbox request ID.")
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              print(f"project_branch={branch}", file=output)
+              print(f"project_path={path}", file=output)
+              print(f"project_commit={commit}", file=output)
+          PY
+
+      - name: Check out the exact generated project branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.validate.outputs.project_branch }}
+          path: generated-source
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Verify the exact published commit
+        env:
+          EXPECTED_COMMIT: ${{ steps.validate.outputs.project_commit }}
+        run: |
+          actual_commit="$(git -C generated-source rev-parse HEAD)"
+          if [ "$actual_commit" != "$EXPECTED_COMMIT" ]; then
+            echo "Generated project branch changed after publication; refusing to test a different commit."
+            exit 1
+          fi
+
+      - name: Set up trusted Python dependency resolver
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run generated self-tests in a network-isolated container
+        env:
+          PROJECT_PATH: ${{ steps.validate.outputs.project_path }}
+        run: python .github/scripts/run_grox_sandbox.py
