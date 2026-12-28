@@ -629,6 +629,10 @@ async def recover_unlinked_render_services():
         return False
 
     quarantined_count = await mark_invalid_interrupted_render_orders_for_manual_review()
+    if quarantined_count >= RENDER_RECOVERY_QUARANTINE_BATCH_SIZE:
+        # Keep draining malformed rows in separate bounded task windows rather than
+        # silently leaving a backlog after the finite retry loop is exhausted.
+        schedule_recovered_order_verification(force_followup=True)
 
     headers = {"Authorization": f"Bearer {RENDER_API_KEY}", "Accept": "application/json"}
     api_url = "https://api.render.com/v1"
