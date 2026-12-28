@@ -610,6 +610,22 @@ async def recover_unlinked_render_services():
                     last_order_id, RENDER_RECOVERY_PAGE_SIZE, RECOVERY_CLAIM_LEASE_MINUTES,
                 )
             if not rows:
+                async with db_pool.acquire() as connection:
+                    pending_claims = await connection.fetchval(
+                        """
+                        SELECT EXISTS (
+                            SELECT 1
+                            FROM grox_orders
+                            WHERE status = 'INTERRUPTED'
+                              AND order_id > $1
+                              AND COALESCE(payload->>'render_service_name', '') <> ''
+                              AND COALESCE(payload->>'project_repo_path', '') <> ''
+                              AND COALESCE(payload->>'project_branch', '') <> ''
+                        )
+                        """,
+                        last_order_id,
+                    )
+                retry_needed = retry_needed or bool(pending_claims)
                 break
             rows = sorted(rows, key=lambda row: row["order_id"])
             page_last_order_id = rows[-1]["order_id"]
@@ -756,6 +772,19 @@ async def verify_recovered_render_orders():
                 )
                 return True
             if not rows:
+                async with db_pool.acquire() as connection:
+                    pending_claims = await connection.fetchval(
+                        """
+                        SELECT EXISTS (
+                            SELECT 1
+                            FROM grox_orders
+                            WHERE status = 'DEPLOYMENT_RECOVERED'
+                              AND order_id > $1
+                        )
+                        """,
+                        last_order_id,
+                    )
+                needs_retry = needs_retry or bool(pending_claims)
                 break
             rows = sorted(rows, key=lambda row: row["order_id"])
             page_last_order_id = rows[-1]["order_id"]
