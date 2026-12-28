@@ -5679,8 +5679,25 @@ def validate_generated_project(
         ]
         member_filter_is_wired = False
         for handler in message_handlers:
+            handler_parameters = (
+                list(handler.args.posonlyargs)
+                + list(handler.args.args)
+                + list(handler.args.kwonlyargs)
+            )
+            message_parameter = next(
+                (argument.arg for argument in handler_parameters if argument.arg not in {"self", "cls"}),
+                None,
+            )
+            expected_member_count_path = (
+                f"{message_parameter}.guild.member_count"
+                if message_parameter else None
+            )
             for call in call_nodes(handler, "meets_minimum_member_filter"):
-                if call.args and contains_attribute_path(call.args[0], "message.guild.member_count"):
+                if (
+                    call.args
+                    and expected_member_count_path
+                    and contains_attribute_path(call.args[0], expected_member_count_path)
+                ):
                     member_filter_is_wired = True
                     break
             if member_filter_is_wired:
