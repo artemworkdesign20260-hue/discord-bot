@@ -68,12 +68,24 @@ def load_build_function(state, *, readiness=True, publish_error=None,
 
     async def notify(_thread, message):
         state["notifications"].append(message)
+        state.setdefault("progress_at_save", []).append(
+            list(state.get("snapshots", []))
+        )
 
     async def retry_send(target, message):
         state["notifications"].append(message)
 
     async def save_order(order):
         state["save_calls"] = state.get("save_calls", 0) + 1
+        state.setdefault("progress_messages_at_save", []).append(
+            list(state["notifications"])
+        )
+        state.setdefault("snapshots", []).append({
+            "project_repo_path": order.project_repo_path,
+            "project_branch": order.project_branch,
+            "project_commit_sha": order.project_commit_sha,
+            "error_stage": order.error_stage,
+        })
         state["events"].append(("save", order.project_repo_path,
                                 order.render_service_name,
                                 order.render_service_id))
@@ -141,6 +153,7 @@ def load_build_function(state, *, readiness=True, publish_error=None,
         "DISCORD_TOKEN": "grox-token",
         "GROX_BUILDER_GROQ_API_KEY": generated_groq_key,
         "RenderServiceCreationError": FakeCreationError,
+        "GitHubPublicationOutcomeUncertain": __import__("github_atomic_publish").GitHubPublicationOutcomeUncertain,
         "notify_order_progress": notify,
         "retry_discord_request": retry_send,
         "save_order": save_order,
@@ -174,6 +187,7 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
             task="Create a Discord bot with /ping",
             project_repo_path=None,
             project_branch=None,
+            project_commit_sha=None,
             render_service_name=None,
             render_service_id=None,
             deployment_url=None,
@@ -195,7 +209,7 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
         self.assertEqual(
             names,
             [
-                "generate", "request_token", "reserve_token", "publish",
+                "generate", "request_token", "reserve_token", "save", "publish",
                 "save", "save", "sandbox", "save", "save", "deploy", "save",
                 "readiness",
             ],
@@ -263,6 +277,28 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
         self.assertNotIn("publish", names)
         self.assertNotIn("reserve_token", names)
 
+    async def test_existing_publication_identity_blocks_replay_before_generation(self):
+        state = {"events": [], "notifications": []}
+        function = load_build_function(state)
+        order = self.make_order()
+        order.project_repo_path = "generated_projects/order_12_ab12cd"
+        order.project_branch = "generated-projects/order_12_ab12cd"
+
+        result = await function(order, FakeThread())
+
+        self.assertFalse(result)
+        self.assertEqual(order.error_type, "ExistingPublicationIdentity")
+        self.assertEqual(
+            order.error_stage, "publication_recovery_manual_review"
+        )
+        names = [event[0] for event in state["events"]]
+        self.assertNotIn("generate", names)
+        self.assertNotIn("request_token", names)
+        self.assertNotIn("reserve_token", names)
+        self.assertNotIn("publish", names)
+        self.assertNotIn("sandbox", names)
+        self.assertNotIn("deploy", names)
+
     async def test_github_publish_failure_never_creates_render_service(self):
         result, state = await self.run_build(
             publish_error=RuntimeError("GitHub unavailable")
@@ -272,6 +308,73 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
         names = [event[0] for event in state["events"]]
         self.assertNotIn("deploy", names)
         self.assertIn("release_token", names)
+
+    async def test_neon_failure_after_github_commit_retains_token_reservation(self):
+        state = {"events": [], "notifications": []}
+        function = load_build_function(state, persist_error_on_call=2)
+        order = self.make_order()
+
+        with self.assertRaisesRegex(RuntimeError, "Neon persistence unavailable"):
+            await function(order, FakeThread())
+
+        names = [event[0] for event in state["events"]]
+        self.assertIn("publish", names)
+        self.assertEqual(names.count("save"), 2)
+        self.assertNotIn("release_token", names)
+        self.assertNotIn("sandbox", names)
+        self.assertNotIn("deploy", names)
+        self.assertEqual(order.project_commit_sha, "a" * 40)
+        self.assertEqual(order.error_stage, "persist_project_identity")
+
+    async def test_cancellation_during_github_publish_keeps_intent_checkpoint(self):
+        state = {"events": [], "notifications": []}
+        function = load_build_function(
+            state,
+            publish_error=__import__("asyncio").CancelledError(),
+        )
+
+        with self.assertRaises(__import__("asyncio").CancelledError):
+            await function(self.make_order(), FakeThread())
+
+        self.assertGreaterEqual(len(state["snapshots"]), 1)
+        publish_notice = "📦 **Публікую перевірені файли в GitHub...**"
+        self.assertIn(publish_notice, state["progress_messages_at_save"][0])
+        checkpoint = state["snapshots"][0]
+        self.assertTrue(checkpoint["project_repo_path"])
+        self.assertTrue(checkpoint["project_branch"])
+        self.assertIsNone(checkpoint["project_commit_sha"])
+        self.assertEqual(checkpoint["error_stage"], "github_publish")
+        names = [event[0] for event in state["events"]]
+        self.assertLess(names.index("save"), names.index("publish"))
+        self.assertNotIn("deploy", names)
+
+    async def test_uncertain_github_publish_preserves_checkpoint_and_blocks_sandbox_and_render(self):
+        state = {"events": [], "notifications": []}
+        function = load_build_function(
+            state,
+            publish_error=__import__("github_atomic_publish").GitHubPublicationOutcomeUncertain(
+                "GitHub ref update outcome is uncertain; branch needs inspection"
+            ),
+        )
+        order = self.make_order()
+
+        result = await function(order, FakeThread())
+
+        self.assertFalse(result)
+        self.assertTrue(order.project_repo_path)
+        self.assertTrue(order.project_branch)
+        self.assertIsNone(order.project_commit_sha)
+        self.assertEqual(order.error_stage, "github_publish")
+        names = [event[0] for event in state["events"]]
+        self.assertIn("save", names)
+        self.assertIn("publish", names)
+        self.assertNotIn("release_token", names)
+        self.assertNotIn("sandbox", names)
+        self.assertNotIn("deploy", names)
+        checkpoint = state["snapshots"][0]
+        self.assertEqual(checkpoint["project_repo_path"], order.project_repo_path)
+        self.assertEqual(checkpoint["project_branch"], order.project_branch)
+        self.assertIsNone(checkpoint["project_commit_sha"])
 
     async def test_readiness_failure_is_not_reported_as_success(self):
         result, state = await self.run_build(readiness=False)
@@ -290,14 +393,14 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
             await function(self.make_order(), FakeThread())
 
         names = [event[0] for event in state["events"]]
-        self.assertIn("publish", names)
+        self.assertNotIn("publish", names)
         self.assertNotIn("deploy", names)
         self.assertIn("release_token", names)
         self.assertNotIn("readiness", names)
 
     async def test_neon_failure_after_render_preserves_token_and_skips_readiness(self):
         state = {"events": [], "notifications": []}
-        function = load_build_function(state, persist_error_on_call=5)
+        function = load_build_function(state, persist_error_on_call=6)
 
         with self.assertRaisesRegex(RuntimeError, "Neon persistence unavailable"):
             await function(self.make_order(), FakeThread())
@@ -306,7 +409,7 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
         self.assertIn("deploy", names)
         self.assertNotIn("readiness", names)
         self.assertNotIn("release_token", names)
-        self.assertEqual(names.count("save"), 5)
+        self.assertEqual(names.count("save"), 6)
 
     async def test_ambiguous_render_create_failure_retains_token_reservation(self):
         state = {"events": [], "notifications": []}
