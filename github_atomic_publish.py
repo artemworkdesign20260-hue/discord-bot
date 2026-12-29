@@ -285,12 +285,14 @@ async def verify_branch_commit_read_only(
     branch: str,
     expected_commit_sha: str,
 ) -> bool:
-    """Return whether a branch points at the expected commit, using GET only.
+    """Verify repository and contents access before interpreting a missing ref (GET only).
 
-    A missing branch or a different SHA is a verified non-match. Transport,
-    authorization, server, or malformed-response failures raise so callers
-    must leave the order in manual review rather than infer a result.
+    GitHub can return 404 for both a missing ref and insufficient access to a
+    private repository's contents. Confirm repository visibility and read access
+    to its default branch first; only then is a target-ref 404 a non-match.
     """
+    import json
+
     branch = validate_git_branch_name(branch)
     if not isinstance(repo, str) or not re.fullmatch(
         r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo
@@ -301,11 +303,59 @@ async def verify_branch_commit_read_only(
     ):
         raise ValueError("Некоректний очікуваний SHA коміту GitHub.")
 
-    url = (
-        f"{api_url.rstrip('/')}/repos/{repo}/git/ref/heads/"
-        f"{quote(branch, safe='/')}"
-    )
-    async with session.get(url, headers=headers) as response:
+    repository_url = f"{api_url.rstrip('/')}/repos/{repo}"
+    async with session.get(repository_url, headers=headers) as response:
+        if response.status != 200:
+            raise RuntimeError(
+                "GitHub repository access could not be confirmed "
+                f"(HTTP {response.status}); ref state remains unknown."
+            )
+        try:
+            repository_payload = json.loads(await response.text())
+        except (ValueError, TypeError) as error:
+            raise RuntimeError(
+                "GitHub repository access check returned invalid JSON."
+            ) from error
+    if not isinstance(repository_payload, dict):
+        raise RuntimeError("GitHub repository access check returned an invalid object.")
+
+    default_branch = repository_payload.get("default_branch")
+    if not isinstance(default_branch, str) or not default_branch.strip():
+        raise RuntimeError(
+            "GitHub repository has no readable default branch; ref state remains unknown."
+        )
+    try:
+        default_branch = validate_git_branch_name(default_branch)
+    except ValueError as error:
+        raise RuntimeError("GitHub repository returned an invalid default branch.") from error
+
+    def ref_url_for(ref_branch: str) -> str:
+        return (
+            f"{api_url.rstrip('/')}/repos/{repo}/git/ref/heads/"
+            f"{quote(ref_branch, safe='/')}"
+        )
+
+    async with session.get(ref_url_for(default_branch), headers=headers) as response:
+        if response.status != 200:
+            raise RuntimeError(
+                "GitHub contents read access could not be confirmed "
+                f"(HTTP {response.status}); target ref state remains unknown."
+            )
+        try:
+            default_ref_payload = json.loads(await response.text())
+        except (ValueError, TypeError) as error:
+            raise RuntimeError(
+                "GitHub default-branch access check returned invalid JSON."
+            ) from error
+    if (
+        not isinstance(default_ref_payload, dict)
+        or not isinstance(default_ref_payload.get("object"), dict)
+        or not isinstance(default_ref_payload["object"].get("sha"), str)
+        or not re.fullmatch(r"[a-f0-9]{40}", default_ref_payload["object"]["sha"])
+    ):
+        raise RuntimeError("GitHub default-branch access check returned an invalid ref.")
+
+    async with session.get(ref_url_for(branch), headers=headers) as response:
         if response.status == 404:
             return False
         if response.status != 200:
@@ -313,7 +363,6 @@ async def verify_branch_commit_read_only(
                 f"GitHub read-only ref verification failed (HTTP {response.status})."
             )
         try:
-            import json
             payload = json.loads(await response.text())
         except (ValueError, TypeError) as error:
             raise RuntimeError(

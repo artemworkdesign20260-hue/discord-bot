@@ -15,7 +15,7 @@ from urllib.parse import quote
 
 import aiohttp
 from google import genai
-from github_atomic_publish import publish_files_atomically, generated_project_branch, GitHubPublicationOutcomeUncertain
+from github_atomic_publish import publish_files_atomically, generated_project_branch, GitHubPublicationOutcomeUncertain, verify_branch_commit_read_only
 from sandbox_runner import run_generated_project_self_test, validate_sandbox_reference
 from groq_retry import is_groq_tpm_limit_error, is_retryable_groq_error, parse_retry_delay_seconds
 from project_generation import generate_discord_project
@@ -540,6 +540,16 @@ async def initialize_database():
     )
 
     try:
+        await recover_uncertain_github_publications()
+    except asyncio.CancelledError:
+        raise
+    except Exception as error:
+        print(
+            f"[GITHUB PUBLICATION RECOVERY] Startup verification unavailable ({type(error).__name__}); "
+            "uncertain publications remain reserved for manual review."
+        )
+
+    try:
         await recover_unlinked_render_services()
     except asyncio.CancelledError:
         raise
@@ -555,6 +565,7 @@ RENDER_RECOVERY_MAX_ORDERS_PER_PASS = 1
 RENDER_RECOVERY_QUARANTINE_BATCH_SIZE = 100
 RENDER_RECOVERY_ORDER_TIMEOUT_SECONDS = 120
 RECOVERY_CLAIM_LEASE_MINUTES = 20
+GITHUB_PUBLICATION_RECOVERY_CLAIM_SECONDS = 180
 
 
 async def mark_invalid_interrupted_render_orders_for_manual_review():
@@ -1344,6 +1355,272 @@ SANDBOX_RECOVERY_CLAIM_SECONDS = 180
 SANDBOX_RECOVERY_OBSERVE_TIMEOUT_SECONDS = 25
 
 
+async def recover_uncertain_github_publications():
+    """Verify persisted uncertain GitHub publications with GET only; never resume deployment."""
+    if db_pool is None or not GITHUB_TOKEN or not GITHUB_REPO:
+        return False
+
+    repo = validate_github_repo(GITHUB_REPO)
+    headers = {
+        "Authorization": f"Bearer {GITHUB_TOKEN}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+    now_epoch = int(time.time())
+    async with db_pool.acquire() as connection:
+        row = await connection.fetchrow(
+            """
+            WITH candidate AS (
+                SELECT order_id
+                FROM grox_orders
+                WHERE status IN ('INTERRUPTED', 'ERROR')
+                  AND jsonb_typeof(payload) = 'object'
+                  AND payload->>'error_stage' = 'github_publish'
+                  AND jsonb_typeof(payload->'project_repo_path') = 'string'
+                  AND COALESCE(BTRIM(payload->>'project_repo_path'), '') <> ''
+                  AND payload->>'project_repo_path' = BTRIM(payload->>'project_repo_path')
+                  AND jsonb_typeof(payload->'project_branch') = 'string'
+                  AND COALESCE(BTRIM(payload->>'project_branch'), '') <> ''
+                  AND payload->>'project_branch' = BTRIM(payload->>'project_branch')
+                  AND COALESCE(payload->>'project_commit_sha', '') ~ '^[a-f0-9]{40}$'
+                  AND COALESCE(payload->>'github_publication_verified', 'false') <> 'true'
+                  AND COALESCE(payload->>'github_publication_verification_status', '')
+                      NOT IN ('verified', 'not_matched', 'invalid_checkpoint')
+                  AND CASE
+                        WHEN payload->>'github_publication_verification_claim_until_epoch' ~ '^[0-9]+$'
+                        THEN (payload->>'github_publication_verification_claim_until_epoch')::bigint
+                        ELSE 0
+                      END <= $1
+                ORDER BY order_id ASC
+                LIMIT 1
+                FOR UPDATE SKIP LOCKED
+            )
+            UPDATE grox_orders AS orders
+            SET payload = orders.payload || jsonb_build_object(
+                'github_publication_verification_claim_until_epoch',
+                $1 + $2
+            )
+            FROM candidate
+            WHERE orders.order_id = candidate.order_id
+            RETURNING orders.order_id, orders.payload,
+                      orders.payload->>'github_publication_verification_claim_until_epoch' AS claim_until_epoch
+            """,
+            now_epoch,
+            GITHUB_PUBLICATION_RECOVERY_CLAIM_SECONDS,
+        )
+
+    if row is None:
+        async with db_pool.acquire() as connection:
+            pending = await connection.fetchval(
+                """
+                SELECT EXISTS (
+                    SELECT 1
+                    FROM grox_orders
+                    WHERE status IN ('INTERRUPTED', 'ERROR')
+                      AND jsonb_typeof(payload) = 'object'
+                      AND payload->>'error_stage' = 'github_publish'
+                      AND jsonb_typeof(payload->'project_repo_path') = 'string'
+                      AND COALESCE(BTRIM(payload->>'project_repo_path'), '') <> ''
+                      AND payload->>'project_repo_path' = BTRIM(payload->>'project_repo_path')
+                      AND jsonb_typeof(payload->'project_branch') = 'string'
+                      AND COALESCE(BTRIM(payload->>'project_branch'), '') <> ''
+                      AND payload->>'project_branch' = BTRIM(payload->>'project_branch')
+                      AND COALESCE(payload->>'project_commit_sha', '') ~ '^[a-f0-9]{40}$'
+                      AND COALESCE(payload->>'github_publication_verified', 'false') <> 'true'
+                      AND COALESCE(payload->>'github_publication_verification_status', '')
+                          NOT IN ('verified', 'not_matched', 'invalid_checkpoint')
+                )
+                """
+            )
+        return bool(pending)
+
+    order_id = row["order_id"]
+    payload = row["payload"]
+    if isinstance(payload, str):
+        payload = json.loads(payload)
+    claim_until_epoch = str(row["claim_until_epoch"])
+    expected_sha = payload.get("project_commit_sha")
+    branch = payload.get("project_branch")
+    project_path = payload.get("project_repo_path")
+
+    async def release_claim():
+        if db_pool is None:
+            return
+        async with db_pool.acquire() as connection:
+            await connection.execute(
+                """
+                UPDATE grox_orders
+                SET payload = payload - 'github_publication_verification_claim_until_epoch'
+                WHERE order_id = $1
+                  AND status IN ('INTERRUPTED', 'ERROR')
+                  AND payload->>'github_publication_verification_claim_until_epoch' = $2
+                  AND payload->>'project_commit_sha' = $3
+                  AND payload->>'project_branch' = $4
+                  AND payload->>'project_repo_path' = $5
+                """,
+                order_id,
+                claim_until_epoch,
+                expected_sha,
+                branch,
+                project_path,
+            )
+
+    try:
+        if (
+            not isinstance(project_path, str)
+            or not project_path
+            or project_path.strip() != project_path
+            or project_path.startswith("/")
+            or "\\" in project_path
+            or any(part in {"", ".", ".."} for part in project_path.split("/"))
+        ):
+            raise ValueError("Invalid persisted GitHub project path.")
+        async with aiohttp.ClientSession(
+            timeout=aiohttp.ClientTimeout(total=25, connect=10, sock_read=10)
+        ) as session:
+            matched = await verify_branch_commit_read_only(
+                session,
+                GITHUB_API_URL,
+                headers,
+                repo,
+                branch,
+                expected_sha,
+            )
+    except asyncio.CancelledError:
+        try:
+            await release_claim()
+        except Exception:
+            pass
+        raise
+    except ValueError as error:
+        async with db_pool.acquire() as connection:
+            await connection.execute(
+                """
+                UPDATE grox_orders
+                SET payload = (payload - 'github_publication_verification_claim_until_epoch')
+                    || jsonb_build_object(
+                        'github_publication_verification_status', 'invalid_checkpoint',
+                        'github_publication_verification_reason', 'invalid_github_publication_checkpoint',
+                        'render_recovery_manual_review', TRUE,
+                        'render_recovery_manual_review_reason', 'invalid_github_publication_checkpoint',
+                        'render_recovery_manual_review_at', NOW()
+                    ),
+                    updated_at = NOW()
+                WHERE order_id = $1
+                  AND status IN ('INTERRUPTED', 'ERROR')
+                  AND payload->>'github_publication_verification_claim_until_epoch' = $2
+                  AND payload->>'project_commit_sha' = $3
+                  AND payload->>'project_branch' = $4
+                  AND payload->>'project_repo_path' = $5
+                """,
+                order_id,
+                claim_until_epoch,
+                expected_sha,
+                branch,
+                project_path,
+            )
+        print(
+            f"[GITHUB PUBLICATION RECOVERY] Order #{order_id} has an invalid checkpoint "
+            f"({type(error).__name__}); retained for manual review."
+        )
+        return True
+    except Exception as error:
+        try:
+            await release_claim()
+        except Exception as release_error:
+            print(
+                f"[GITHUB PUBLICATION RECOVERY] Could not release claim for order "
+                f"#{order_id} ({type(release_error).__name__}); lease will expire."
+            )
+        print(
+            f"[GITHUB PUBLICATION RECOVERY] Read-only verification unavailable for "
+            f"order #{order_id} ({type(error).__name__}); no publication or deployment "
+            "was retried."
+        )
+        return True
+
+    if matched:
+        status = "verified"
+        reason = "github_published_token_required"
+    else:
+        status = "not_matched"
+        reason = "github_branch_missing_or_sha_mismatch"
+
+    async with db_pool.acquire() as connection:
+        result = await connection.execute(
+            """
+            UPDATE grox_orders
+            SET payload = (payload - 'github_publication_verification_claim_until_epoch')
+                || jsonb_build_object(
+                    'github_publication_verified', $4::boolean,
+                    'github_publication_verification_status', $5,
+                    'github_publication_verified_at', NOW(),
+                    'render_recovery_manual_review', TRUE,
+                    'render_recovery_manual_review_reason', $6,
+                    'render_recovery_manual_review_at', NOW()
+                ),
+                updated_at = NOW()
+            WHERE order_id = $1
+              AND status IN ('INTERRUPTED', 'ERROR')
+              AND payload->>'github_publication_verification_claim_until_epoch' = $2
+              AND payload->>'project_commit_sha' = $3
+              AND payload->>'project_branch' = $7
+              AND payload->>'project_repo_path' = $8
+            """,
+            order_id,
+            claim_until_epoch,
+            expected_sha,
+            bool(matched),
+            status,
+            reason,
+            branch,
+            project_path,
+        )
+    if not result.endswith(" 1"):
+        print(
+            f"[GITHUB PUBLICATION RECOVERY] Order #{order_id} changed during "
+            "verification; persisted state was not overwritten."
+        )
+        return True
+
+    if matched:
+        print(
+            f"[GITHUB PUBLICATION RECOVERY] Order #{order_id} branch SHA verified. "
+            "A fresh Discord bot token is still required; no Render deployment was started."
+        )
+    else:
+        print(
+            f"[GITHUB PUBLICATION RECOVERY] Order #{order_id} branch is missing or "
+            "does not point to the expected SHA; manual review required."
+        )
+
+    # Process one order per pass, but keep the bounded retry loop awake when
+    # another eligible checkpoint remains in the queue.
+    async with db_pool.acquire() as connection:
+        pending = await connection.fetchval(
+            """
+            SELECT EXISTS (
+                SELECT 1
+                FROM grox_orders
+                WHERE status IN ('INTERRUPTED', 'ERROR')
+                  AND jsonb_typeof(payload) = 'object'
+                  AND payload->>'error_stage' = 'github_publish'
+                  AND jsonb_typeof(payload->'project_repo_path') = 'string'
+                  AND COALESCE(BTRIM(payload->>'project_repo_path'), '') <> ''
+                  AND payload->>'project_repo_path' = BTRIM(payload->>'project_repo_path')
+                  AND jsonb_typeof(payload->'project_branch') = 'string'
+                  AND COALESCE(BTRIM(payload->>'project_branch'), '') <> ''
+                  AND payload->>'project_branch' = BTRIM(payload->>'project_branch')
+                  AND COALESCE(payload->>'project_commit_sha', '') ~ '^[a-f0-9]{40}$'
+                  AND COALESCE(payload->>'github_publication_verified', 'false') <> 'true'
+                  AND COALESCE(payload->>'github_publication_verification_status', '')
+                      NOT IN ('verified', 'not_matched', 'invalid_checkpoint')
+            )
+            """
+        )
+    return bool(pending)
+
+
 async def recover_interrupted_sandbox_checkpoints():
     """Observe persisted Sandbox runs without dispatching or resuming deployment."""
     if db_pool is None or not GITHUB_TOKEN or not GITHUB_REPO:
@@ -1627,6 +1904,16 @@ async def run_recovered_order_verification_with_retries():
         if not discord_ready or db_pool is None:
             return
         try:
+            needs_github_retry = await recover_uncertain_github_publications()
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            needs_github_retry = True
+            print(
+                "[GITHUB PUBLICATION RECOVERY] Verification pass failed "
+                f"({type(error).__name__}); no publication or deployment will be retried."
+            )
+        try:
             needs_sandbox_retry = await recover_interrupted_sandbox_checkpoints()
         except asyncio.CancelledError:
             raise
@@ -1657,7 +1944,8 @@ async def run_recovered_order_verification_with_retries():
                 f"({type(error).__name__}); will retry within the bounded window."
             )
         if not (
-            needs_sandbox_retry
+            needs_github_retry
+            or needs_sandbox_retry
             or needs_reconciliation_retry
             or needs_verification_retry
         ):
@@ -1912,6 +2200,16 @@ async def save_order(order: Order):
                                 grox_orders.payload->'render_recovery_manual_review_reason',
                             'render_recovery_manual_review_at',
                                 grox_orders.payload->'render_recovery_manual_review_at',
+                            'github_publication_verification_claim_until_epoch',
+                                grox_orders.payload->'github_publication_verification_claim_until_epoch',
+                            'github_publication_verified',
+                                grox_orders.payload->'github_publication_verified',
+                            'github_publication_verification_status',
+                                grox_orders.payload->'github_publication_verification_status',
+                            'github_publication_verification_reason',
+                                grox_orders.payload->'github_publication_verification_reason',
+                            'github_publication_verified_at',
+                                grox_orders.payload->'github_publication_verified_at',
                             'render_recovery_original_payload',
                                 grox_orders.payload->'render_recovery_original_payload',
                             'render_recovery_claim_until_epoch',

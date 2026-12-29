@@ -710,5 +710,198 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
             await second.close()
 
 
+    async def test_github_publication_recovery_claims_only_valid_rows_and_skips_locked(self):
+        connection_url = os.environ["GROX_TEST_DATABASE_URL"]
+        first = await asyncpg.connect(connection_url)
+        second = await asyncpg.connect(connection_url)
+        schema = f"grox_github_publication_recovery_{uuid.uuid4().hex}"
+
+        try:
+            await first.execute(f'CREATE SCHEMA "{schema}"')
+            for connection in (first, second):
+                await connection.execute(f'SET search_path TO "{schema}", public')
+            await first.execute(
+                "CREATE TABLE grox_orders ("
+                "order_id BIGINT PRIMARY KEY, status TEXT NOT NULL, "
+                "payload JSONB NOT NULL, updated_at TIMESTAMPTZ)"
+            )
+            await first.execute(
+                "INSERT INTO grox_orders (order_id, status, payload) VALUES "
+                "(1, 'INTERRUPTED', jsonb_build_object("
+                "'error_stage', 'github_publish', "
+                "'project_repo_path', 'generated_projects/order_1', "
+                "'project_branch', 'generated-projects/order_1', "
+                "'project_commit_sha', repeat('a', 40))), "
+                "(2, 'ERROR', jsonb_build_object("
+                "'error_stage', 'github_publish', "
+                "'project_repo_path', 'generated_projects/order_2', "
+                "'project_branch', 'generated-projects/order_2', "
+                "'project_commit_sha', repeat('b', 40))), "
+                "(3, 'INTERRUPTED', jsonb_build_object("
+                "'error_stage', 'github_publish', "
+                "'project_repo_path', 'generated_projects/order_3', "
+                "'project_branch', 'generated-projects/order_3', "
+                "'project_commit_sha', repeat('c', 40), "
+                "'github_publication_verification_claim_until_epoch', "
+                "(extract(epoch from now())::bigint + 180)::text)), "
+                "(4, 'INTERRUPTED', jsonb_build_object("
+                "'error_stage', 'github_publish', "
+                "'project_repo_path', ' generated_projects/order_4 ', "
+                "'project_branch', 'generated-projects/order_4', "
+                "'project_commit_sha', repeat('d', 40))), "
+                "(5, 'INTERRUPTED', jsonb_build_object("
+                "'error_stage', 'github_publish', "
+                "'project_repo_path', 'generated_projects/order_5', "
+                "'project_branch', ' generated-projects/order_5 ', "
+                "'project_commit_sha', repeat('e', 40))), "
+                "(6, 'INTERRUPTED', jsonb_build_object("
+                "'error_stage', 'github_publish', "
+                "'project_repo_path', 'generated_projects/order_6', "
+                "'project_branch', 'generated-projects/order_6', "
+                "'project_commit_sha', repeat('z', 40))), "
+                "(7, 'INTERRUPTED', jsonb_build_object("
+                "'error_stage', 'render_deploy', "
+                "'project_repo_path', 'generated_projects/order_7', "
+                "'project_branch', 'generated-projects/order_7', "
+                "'project_commit_sha', repeat('f', 40))), "
+                "(8, 'COMPLETED', jsonb_build_object("
+                "'error_stage', 'github_publish', "
+                "'project_repo_path', 'generated_projects/order_8', "
+                "'project_branch', 'generated-projects/order_8', "
+                "'project_commit_sha', repeat('1', 40)))"
+            )
+
+            claim_sql = production_query(
+                "recover_uncertain_github_publications", "fetchrow"
+            )
+            pending_sql = production_query_containing(
+                "recover_uncertain_github_publications",
+                "fetchval",
+                "SELECT EXISTS",
+            )
+            now_epoch = await first.fetchval(
+                "SELECT extract(epoch from now())::bigint"
+            )
+
+            self.assertTrue(await second.fetchval(pending_sql))
+
+            # Keep the first claim uncommitted. A second worker must skip its
+            # row-lock and claim the next valid order, not duplicate the claim.
+            await first.execute("BEGIN")
+            first_claim = await first.fetchrow(claim_sql, now_epoch, 180)
+            self.assertEqual(first_claim["order_id"], 1)
+            second_claim = await second.fetchrow(claim_sql, now_epoch, 180)
+            self.assertEqual(second_claim["order_id"], 2)
+
+            # Order 3 has an active lease; malformed checkpoints, unrelated
+            # error stages, and completed orders must never be claimed.
+            self.assertTrue(await second.fetchval(pending_sql))
+            leased_or_invalid = await second.fetchrow(claim_sql, now_epoch, 180)
+            self.assertIsNone(leased_or_invalid)
+
+            await first.execute("ROLLBACK")
+            retried = await second.fetchrow(claim_sql, now_epoch, 180)
+            self.assertEqual(retried["order_id"], 1)
+
+            await second.execute(
+                "UPDATE grox_orders SET payload = payload || "
+                "jsonb_build_object("
+                "'github_publication_verified', TRUE, "
+                "'github_publication_verification_status', 'verified') "
+                "WHERE order_id IN (1, 2)"
+            )
+            # The only remaining structurally valid candidate is still leased.
+            self.assertTrue(await second.fetchval(pending_sql))
+            await second.execute(
+                "UPDATE grox_orders SET payload = payload || "
+                "jsonb_build_object('github_publication_verification_status', 'not_matched') "
+                "WHERE order_id = 3"
+            )
+            self.assertFalse(await second.fetchval(pending_sql))
+        finally:
+            if first.is_in_transaction():
+                await first.execute("ROLLBACK")
+            await first.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
+            await first.close()
+            await second.close()
+
+
+    async def test_github_recovery_compare_and_set_rejects_stale_project_identity(self):
+        connection = await asyncpg.connect(os.environ["GROX_TEST_DATABASE_URL"])
+        schema = f"grox_github_recovery_cas_{uuid.uuid4().hex}"
+
+        try:
+            await connection.execute(f'CREATE SCHEMA "{schema}"')
+            await connection.execute(f'SET search_path TO "{schema}", public')
+            await connection.execute(
+                "CREATE TABLE grox_orders ("
+                "order_id BIGINT PRIMARY KEY, status TEXT NOT NULL, "
+                "payload JSONB NOT NULL, updated_at TIMESTAMPTZ)"
+            )
+            await connection.execute(
+                "INSERT INTO grox_orders (order_id, status, payload) VALUES "
+                "(1, 'INTERRUPTED', jsonb_build_object("
+                "'project_repo_path', 'generated_projects/new_path', "
+                "'project_branch', 'generated-projects/order_1', "
+                "'project_commit_sha', repeat('a', 40), "
+                "'github_publication_verification_claim_until_epoch', '1234567890'))"
+            )
+
+            final_update_sql = production_query_containing(
+                "recover_uncertain_github_publications",
+                "execute",
+                "'github_publication_verified', $4::boolean",
+            )
+            result = await connection.execute(
+                final_update_sql,
+                1,
+                "1234567890",
+                "a" * 40,
+                True,
+                "verified",
+                "github_published_token_required",
+                "generated-projects/order_1",
+                "generated_projects/old_path",
+            )
+            self.assertTrue(result.endswith(" 0"))
+
+            persisted = await connection.fetchrow(
+                "SELECT payload->>'project_repo_path' AS project_repo_path, "
+                "payload->>'github_publication_verification_status' AS verification_status, "
+                "payload->>'github_publication_verification_claim_until_epoch' AS claim "
+                "FROM grox_orders WHERE order_id = 1"
+            )
+            self.assertEqual(persisted["project_repo_path"], "generated_projects/new_path")
+            self.assertIsNone(persisted["verification_status"])
+            self.assertEqual(persisted["claim"], "1234567890")
+
+            # The same compare-and-set succeeds when the persisted identity
+            # still matches the worker's checkpoint.
+            accepted = await connection.execute(
+                final_update_sql,
+                1,
+                "1234567890",
+                "a" * 40,
+                True,
+                "verified",
+                "github_published_token_required",
+                "generated-projects/order_1",
+                "generated_projects/new_path",
+            )
+            self.assertTrue(accepted.endswith(" 1"))
+            verified = await connection.fetchrow(
+                "SELECT payload->>'github_publication_verification_status' AS verification_status, "
+                "payload->>'github_publication_verification_claim_until_epoch' AS claim, "
+                "payload->>'render_recovery_manual_review' AS manual_review "
+                "FROM grox_orders WHERE order_id = 1"
+            )
+            self.assertEqual(verified["verification_status"], "verified")
+            self.assertIsNone(verified["claim"])
+            self.assertEqual(verified["manual_review"], "true")
+        finally:
+            await connection.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
+            await connection.close()
+
+
 if __name__ == "__main__":
     unittest.main()
