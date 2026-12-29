@@ -1587,7 +1587,32 @@ async def recover_uncertain_github_publications():
             f"[GITHUB PUBLICATION RECOVERY] Order #{order_id} branch is missing or "
             "does not point to the expected SHA; manual review required."
         )
-    return False
+
+    # Process one order per pass, but keep the bounded retry loop awake when
+    # another eligible checkpoint remains in the queue.
+    async with db_pool.acquire() as connection:
+        pending = await connection.fetchval(
+            """
+            SELECT EXISTS (
+                SELECT 1
+                FROM grox_orders
+                WHERE status IN ('INTERRUPTED', 'ERROR')
+                  AND jsonb_typeof(payload) = 'object'
+                  AND payload->>'error_stage' = 'github_publish'
+                  AND jsonb_typeof(payload->'project_repo_path') = 'string'
+                  AND COALESCE(BTRIM(payload->>'project_repo_path'), '') <> ''
+                  AND payload->>'project_repo_path' = BTRIM(payload->>'project_repo_path')
+                  AND jsonb_typeof(payload->'project_branch') = 'string'
+                  AND COALESCE(BTRIM(payload->>'project_branch'), '') <> ''
+                  AND payload->>'project_branch' = BTRIM(payload->>'project_branch')
+                  AND COALESCE(payload->>'project_commit_sha', '') ~ '^[a-f0-9]{40}$'
+                  AND COALESCE(payload->>'github_publication_verified', 'false') <> 'true'
+                  AND COALESCE(payload->>'github_publication_verification_status', '')
+                      NOT IN ('verified', 'not_matched', 'invalid_checkpoint')
+            )
+            """
+        )
+    return bool(pending)
 
 
 async def recover_interrupted_sandbox_checkpoints():
