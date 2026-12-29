@@ -137,8 +137,11 @@ async def run_generated_project_self_test(
                         detail = f"HTTP {response.status}"
                     raise RuntimeError("GitHub sandbox status lookup failed; " + detail)
                 matching = await _response_json(response)
+            polled_run_id = matching.get("id")
             if (
-                matching.get("id") != observed_run_id
+                not isinstance(polled_run_id, int)
+                or isinstance(polled_run_id, bool)
+                or polled_run_id != observed_run_id
                 or matching.get("event") != "repository_dispatch"
                 or matching.get("name") != _WORKFLOW_NAME
                 or matching.get("display_title") != expected_title
