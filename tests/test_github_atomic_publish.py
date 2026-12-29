@@ -369,7 +369,7 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
 
         from github_atomic_publish import GitHubPublicationOutcomeUncertain
 
-        with self.assertRaisesRegex(GitHubPublicationOutcomeUncertain, "outcome is uncertain"):
+        with self.assertRaisesRegex(GitHubPublicationOutcomeUncertain, "outcome is uncertain") as caught:
             await publish_files_atomically(
                 session,
                 "https://api.github.com",
@@ -382,6 +382,12 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
                 create_branch_if_missing=True,
                 base_branch="main",
             )
+
+        self.assertEqual(caught.exception.expected_commit_sha, "commit-new")
+        self.assertEqual(
+            caught.exception.branch,
+            "generated-projects/order_4_ab12cd",
+        )
 
         self.assertEqual(
             [call[0] for call in session.calls],

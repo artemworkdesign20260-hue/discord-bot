@@ -8218,6 +8218,20 @@ async def build_and_deploy_software_bot(
             "project was not sent to Render."
         )
         if isinstance(error, GitHubPublicationOutcomeUncertain):
+            # The commit object was created before the ref write. Persist its
+            # exact SHA so manual reconciliation can distinguish this publish
+            # from an unrelated commit even when GitHub read-back was unavailable.
+            expected_sha = getattr(error, "expected_commit_sha", None)
+            if isinstance(expected_sha, str) and re.fullmatch(r"[a-f0-9]{40}", expected_sha):
+                order.project_commit_sha = expected_sha
+                try:
+                    await save_order(order)
+                except Exception as persist_error:
+                    print(
+                        "[GITHUB UNCERTAIN CHECKPOINT ERROR] Could not persist expected "
+                        f"commit SHA ({type(persist_error).__name__}); "
+                        "branch and path checkpoint retained for manual review."
+                    )
             print(
                 "[TOKEN RESERVATION RETAINED] GitHub publication outcome is uncertain; "
                 "reservation retained for manual review."

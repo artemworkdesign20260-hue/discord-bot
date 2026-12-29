@@ -148,6 +148,7 @@ def load_build_function(state, *, readiness=True, publish_error=None,
         "GITHUB_BRANCH": "main",
         "GROX_PROJECTS_BRANCH": "generated-projects",
         "GITHUB_API_URL": "https://api.github.com",
+        "re": __import__("re"),
         "GITHUB_WRITE_LOCK": AsyncLock(),
         "RENDER_API_KEY": "test-render-key",
         "GROX_OWNER_ID": 999,
@@ -407,6 +408,30 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
         self.assertEqual(checkpoint["project_repo_path"], order.project_repo_path)
         self.assertEqual(checkpoint["project_branch"], order.project_branch)
         self.assertIsNone(checkpoint["project_commit_sha"])
+
+    async def test_uncertain_github_publish_persists_exact_expected_commit_sha(self):
+        state = {"events": [], "notifications": []}
+        function = load_build_function(
+            state,
+            publish_error=__import__("github_atomic_publish").GitHubPublicationOutcomeUncertain(
+                "GitHub ref update outcome is uncertain",
+                expected_commit_sha="b" * 40,
+                branch="generated-projects/order_4_ab12cd",
+            ),
+        )
+        order = self.make_order()
+
+        result = await function(order, FakeThread())
+
+        self.assertFalse(result)
+        self.assertEqual(order.project_commit_sha, "b" * 40)
+        self.assertEqual(order.error_stage, "github_publish")
+        self.assertEqual(state["save_calls"], 2)
+        self.assertEqual(state["snapshots"][-1]["project_commit_sha"], "b" * 40)
+        names = [event[0] for event in state["events"]]
+        self.assertNotIn("release_token", names)
+        self.assertNotIn("sandbox", names)
+        self.assertNotIn("deploy", names)
 
     async def test_readiness_failure_is_not_reported_as_success(self):
         result, state = await self.run_build(readiness=False)
