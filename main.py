@@ -916,6 +916,10 @@ async def verify_uncertain_github_publications():
             f"[GITHUB RECOVERY] Order #{order_id} GitHub ref verification returned "
             "a non-match; manual review required."
         )
+
+    # Continue with another durable checkpoint in a separate bounded pass.
+    # If Discord is not ready yet, the startup-ready hook will schedule it later.
+    schedule_recovered_order_verification(force_followup=True)
     return False
 
 
