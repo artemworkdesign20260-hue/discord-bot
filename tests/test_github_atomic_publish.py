@@ -367,7 +367,9 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
             TimeoutError("read-back temporarily unavailable"),
         ])
 
-        with self.assertRaisesRegex(RuntimeError, "outcome is uncertain"):
+        from github_atomic_publish import GitHubPublicationOutcomeUncertain
+
+        with self.assertRaisesRegex(GitHubPublicationOutcomeUncertain, "outcome is uncertain"):
             await publish_files_atomically(
                 session,
                 "https://api.github.com",
