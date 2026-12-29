@@ -468,3 +468,72 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class GitHubReadOnlyRefVerificationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_exact_commit_match_uses_only_get(self):
+        from github_atomic_publish import verify_branch_commit_read_only
+
+        expected = "a" * 40
+        session = FakeSession([
+            FakeResponse(200, {"object": {"sha": expected}}),
+        ])
+        result = await verify_branch_commit_read_only(
+            session, "https://api.github.com", {"Authorization": "Bearer test"},
+            "owner/repo", "generated-projects/order_1", expected,
+        )
+
+        self.assertTrue(result)
+        self.assertEqual([call[0] for call in session.calls], ["GET"])
+        self.assertTrue(session.calls[0][1].endswith(
+            "/git/ref/heads/generated-projects/order_1"
+        ))
+        self.assertNotIn("json", session.calls[0][2])
+
+    async def test_different_commit_is_a_non_match_without_writes(self):
+        from github_atomic_publish import verify_branch_commit_read_only
+
+        session = FakeSession([
+            FakeResponse(200, {"object": {"sha": "b" * 40}}),
+        ])
+        result = await verify_branch_commit_read_only(
+            session, "https://api.github.com", {},
+            "owner/repo", "main", "a" * 40,
+        )
+
+        self.assertFalse(result)
+        self.assertEqual([call[0] for call in session.calls], ["GET"])
+
+    async def test_missing_branch_is_a_non_match(self):
+        from github_atomic_publish import verify_branch_commit_read_only
+
+        session = FakeSession([FakeResponse(404, {"message": "Not Found"})])
+        result = await verify_branch_commit_read_only(
+            session, "https://api.github.com", {},
+            "owner/repo", "main", "a" * 40,
+        )
+
+        self.assertFalse(result)
+        self.assertEqual([call[0] for call in session.calls], ["GET"])
+
+    async def test_api_failure_fails_closed(self):
+        from github_atomic_publish import verify_branch_commit_read_only
+
+        session = FakeSession([FakeResponse(503, {"message": "Unavailable"})])
+        with self.assertRaisesRegex(RuntimeError, "HTTP 503"):
+            await verify_branch_commit_read_only(
+                session, "https://api.github.com", {},
+                "owner/repo", "main", "a" * 40,
+            )
+        self.assertEqual([call[0] for call in session.calls], ["GET"])
+
+    async def test_invalid_expected_sha_is_rejected_before_network(self):
+        from github_atomic_publish import verify_branch_commit_read_only
+
+        session = FakeSession([])
+        with self.assertRaises(ValueError):
+            await verify_branch_commit_read_only(
+                session, "https://api.github.com", {},
+                "owner/repo", "main", "not-a-sha",
+            )
+        self.assertEqual(session.calls, [])
