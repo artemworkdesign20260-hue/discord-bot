@@ -942,7 +942,7 @@ async def recover_unlinked_render_services():
     # credentials are unavailable, so they remain visible for manual review.
     quarantined_count = await mark_invalid_interrupted_render_orders_for_manual_review()
     if not RENDER_API_KEY or not GITHUB_REPO:
-        return False
+        return github_verification_retry
     if quarantined_count >= RENDER_RECOVERY_QUARANTINE_BATCH_SIZE:
         # Keep draining malformed rows in separate bounded task windows rather than
         # silently leaving a backlog after the finite retry loop is exhausted.
