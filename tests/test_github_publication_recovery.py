@@ -87,5 +87,183 @@ class GitHubPublicationRecoveryTests(unittest.TestCase):
         self.assertIn("AND NOT", query)
 
 
+
+
+class FakeAcquire:
+    def __init__(self, connection):
+        self.connection = connection
+
+    async def __aenter__(self):
+        return self.connection
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+
+class FakeConnection:
+    def __init__(self, row=None, pending=False):
+        self.row = row
+        self.pending = pending
+        self.executed = []
+
+    async def fetchrow(self, query, *args):
+        self.claim_query = query
+        self.claim_args = args
+        return self.row
+
+    async def fetchval(self, query, *args):
+        self.pending_query = query
+        return self.pending
+
+    async def execute(self, query, *args):
+        self.executed.append((query, args))
+        return "UPDATE 1"
+
+
+class FakePool:
+    def __init__(self, row=None, pending=False):
+        self.connection = FakeConnection(row, pending)
+
+    def acquire(self):
+        return FakeAcquire(self.connection)
+
+
+class FakeSessionContext:
+    async def __aenter__(self):
+        return object()
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+
+class FakeAiohttp:
+    class ClientTimeout:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+
+    def ClientSession(self, timeout=None):
+        return FakeSessionContext()
+
+
+def load_worker(namespace):
+    source = SOURCE_PATH.read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    function = next(
+        node for node in tree.body
+        if isinstance(node, ast.AsyncFunctionDef)
+        and node.name == "verify_uncertain_github_publications"
+    )
+    module = ast.fix_missing_locations(ast.Module(
+        body=[
+            ast.ImportFrom(
+                module="__future__",
+                names=[ast.alias(name="annotations")],
+                level=0,
+            ),
+            function,
+        ],
+        type_ignores=[],
+    ))
+    exec(compile(module, str(SOURCE_PATH), "exec"), namespace)
+    return namespace[function.name]
+
+
+class GitHubPublicationRecoveryRuntimeTests(unittest.IsolatedAsyncioTestCase):
+    def make_worker(self, outcome=True, error=None, row=True, pending=False):
+        sha = "a" * 40
+        checkpoint = {
+            "project_branch": "generated-projects/order_41",
+            "project_commit_sha": sha,
+        }
+        db_row = (
+            {
+                "order_id": 41,
+                "payload": checkpoint,
+                "claim_until_epoch": "1090",
+            }
+            if row else None
+        )
+        pool = FakePool(db_row, pending)
+        calls = []
+
+        async def verify(session, api_url, headers, repo, branch, expected_sha):
+            calls.append((api_url, repo, branch, expected_sha))
+            if error is not None:
+                raise error
+            return outcome
+
+        namespace = {
+            "db_pool": pool,
+            "GITHUB_TOKEN": "test-token",
+            "GITHUB_REPO": "owner/projects",
+            "GITHUB_API_URL": "https://api.github.com",
+            "validate_github_repo": lambda value: value,
+            "verify_branch_commit_read_only": verify,
+            "aiohttp": FakeAiohttp(),
+            "time": type("FakeTime", (), {"time": staticmethod(lambda: 1000)})(),
+            "json": __import__("json"),
+            "asyncio": __import__("asyncio"),
+        }
+        return load_worker(namespace), pool, calls, sha
+
+    async def test_exact_sha_match_persists_verified_checkpoint_without_changing_status(self):
+        worker, pool, calls, sha = self.make_worker(outcome=True)
+
+        needs_retry = await worker()
+
+        self.assertFalse(needs_retry)
+        self.assertEqual(calls, [
+            ("https://api.github.com", "owner/projects",
+             "generated-projects/order_41", sha)
+        ])
+        self.assertEqual(len(pool.connection.executed), 1)
+        query, args = pool.connection.executed[0]
+        self.assertIn("'github_publication_verified', TRUE", query)
+        self.assertIn("'github_publication_token_required', TRUE", query)
+        self.assertNotIn("SET status", query)
+        self.assertEqual(args, (41, "1090", sha))
+
+    async def test_ref_non_match_moves_checkpoint_to_manual_review(self):
+        worker, pool, _, sha = self.make_worker(outcome=False)
+
+        needs_retry = await worker()
+
+        self.assertFalse(needs_retry)
+        query, args = pool.connection.executed[0]
+        self.assertIn("'github_publication_manual_review', TRUE", query)
+        self.assertIn("github_branch_ref_non_match", query)
+        self.assertEqual(args, (41, "1090", sha))
+
+    async def test_transient_api_error_releases_claim_and_remains_retryable(self):
+        worker, pool, _, _ = self.make_worker(error=RuntimeError("temporary API failure"))
+
+        needs_retry = await worker()
+
+        self.assertTrue(needs_retry)
+        self.assertEqual(len(pool.connection.executed), 1)
+        query, _ = pool.connection.executed[0]
+        self.assertIn("payload - 'github_publication_verify_claim_until_epoch'", query)
+        self.assertNotIn("github_publication_manual_review', TRUE", query)
+
+    async def test_invalid_branch_checkpoint_is_quarantined(self):
+        worker, pool, _, _ = self.make_worker(error=ValueError("invalid branch"))
+
+        needs_retry = await worker()
+
+        self.assertFalse(needs_retry)
+        query, _ = pool.connection.executed[0]
+        self.assertIn("invalid_persisted_github_checkpoint", query)
+        self.assertIn("'github_publication_manual_review', TRUE", query)
+
+    async def test_active_claim_remains_pending_for_a_later_bounded_retry(self):
+        worker, pool, _, _ = self.make_worker(row=False, pending=True)
+
+        needs_retry = await worker()
+
+        self.assertTrue(needs_retry)
+        self.assertEqual(pool.connection.executed, [])
+        self.assertIn("github_publication_verify_claim_until_epoch", pool.connection.pending_query)
+
+
 if __name__ == "__main__":
     unittest.main()
