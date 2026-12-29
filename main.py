@@ -8249,15 +8249,13 @@ async def build_and_deploy_software_bot(
     except Exception as error:
         order.error_type = type(error).__name__
         order.error_stage = "persist_project_identity"
-        try:
-            await release_generated_discord_token(
-                order.order_id, generated_discord_token
-            )
-        except Exception as release_error:
-            print(
-                f"[TOKEN RESERVATION RELEASE ERROR] {type(release_error).__name__}; "
-                "reservation retained for manual review."
-            )
+        # GitHub has already confirmed the commit. Keep the token reservation
+        # even if Neon cannot persist its SHA; releasing it could allow the
+        # same Discord bot token to be assigned to another project.
+        print(
+            "[TOKEN RESERVATION RETAINED] GitHub commit succeeded but Neon "
+            "could not persist its identity; manual reconciliation is required."
+        )
         raise
 
     await notify_order_progress(
