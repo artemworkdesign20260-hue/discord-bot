@@ -309,6 +309,23 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
         self.assertNotIn("deploy", names)
         self.assertIn("release_token", names)
 
+    async def test_neon_failure_after_github_commit_retains_token_reservation(self):
+        state = {"events": [], "notifications": []}
+        function = load_build_function(state, persist_error_on_call=2)
+        order = self.make_order()
+
+        with self.assertRaisesRegex(RuntimeError, "Neon persistence unavailable"):
+            await function(order, FakeThread())
+
+        names = [event[0] for event in state["events"]]
+        self.assertIn("publish", names)
+        self.assertEqual(names.count("save"), 2)
+        self.assertNotIn("release_token", names)
+        self.assertNotIn("sandbox", names)
+        self.assertNotIn("deploy", names)
+        self.assertEqual(order.project_commit_sha, "a" * 40)
+        self.assertEqual(order.error_stage, "persist_project_identity")
+
     async def test_cancellation_during_github_publish_keeps_intent_checkpoint(self):
         state = {"events": [], "notifications": []}
         function = load_build_function(
