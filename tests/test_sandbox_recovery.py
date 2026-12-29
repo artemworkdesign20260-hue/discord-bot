@@ -244,6 +244,189 @@ class SandboxRecoveryTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(key=key):
                 self.assertIn(key, sql)
 
+    async def test_claim_query_recovers_malformed_and_overflowed_lease_values(self):
+        function, connection, calls = self.make_namespace()
+
+        needs_retry = await function()
+
+        self.assertTrue(needs_retry)
+        self.assertEqual(len(calls), 1)
+        claim_sql = connection.fetchrow_calls[0][0]
+        self.assertIn("sandbox_recovery_claim_until_epoch' !~ '^[0-9]{1,18}        function, connection, calls = self.make_namespace(
+            return_row=False, pending_exists=True
+        )
+
+        needs_retry = await function()
+
+        self.assertTrue(needs_retry)
+        self.assertEqual(calls, [])
+        self.assertEqual(len(connection.fetchval_calls), 1)
+        pending_sql = connection.fetchval_calls[0][0]
+        self.assertIn("sandbox_request_id", pending_sql)
+        self.assertNotIn("sandbox_recovery_claim_until_epoch", pending_sql)
+        self.assertEqual(connection.execute_calls, [])
+
+    async def test_empty_sandbox_recovery_queue_stops_retrying(self):
+        function, connection, calls = self.make_namespace(
+            return_row=False, pending_exists=False
+        )
+
+        needs_retry = await function()
+
+        self.assertFalse(needs_retry)
+        self.assertEqual(calls, [])
+        self.assertEqual(len(connection.fetchval_calls), 1)
+
+    async def test_invalid_persisted_reference_is_quarantined_not_retried_forever(self):
+        function, connection, calls = self.make_namespace(
+            error=ValueError("Invalid generated project path")
+        )
+
+        needs_retry = await function()
+
+        self.assertTrue(needs_retry)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(connection.execute_calls), 1)
+        query, args = connection.execute_calls[0]
+        self.assertIn("invalid_persisted_sandbox_checkpoint", query)
+        self.assertIn("sandbox_recovery_manual_review", query)
+        self.assertIn("AND status IN ('INTERRUPTED', 'ERROR')", query)
+        self.assertIn("sandbox_recovery_manual_review' IS DISTINCT FROM 'true'", query)
+        self.assertEqual(
+            args,
+            (41, "a" * 32, str(connection.claimed_payload["sandbox_recovery_claim_until_epoch"])),
+        )
+
+    async def test_missing_github_credentials_does_not_claim_or_mutate_orders(self):
+        function, connection, _calls = self.make_namespace(token="")
+
+        needs_retry = await function()
+
+        self.assertFalse(needs_retry)
+        self.assertEqual(connection.fetchrow_calls, [])
+        self.assertEqual(connection.execute_calls, [])
+
+
+if __name__ == "__main__":
+    unittest.main()
+", claim_sql)
+        self.assertIn("sandbox_recovery_claim_until_epoch' ~ '^[0-9]{1,18}        function, connection, calls = self.make_namespace(
+            return_row=False, pending_exists=True
+        )
+
+        needs_retry = await function()
+
+        self.assertTrue(needs_retry)
+        self.assertEqual(calls, [])
+        self.assertEqual(len(connection.fetchval_calls), 1)
+        pending_sql = connection.fetchval_calls[0][0]
+        self.assertIn("sandbox_request_id", pending_sql)
+        self.assertNotIn("sandbox_recovery_claim_until_epoch", pending_sql)
+        self.assertEqual(connection.execute_calls, [])
+
+    async def test_empty_sandbox_recovery_queue_stops_retrying(self):
+        function, connection, calls = self.make_namespace(
+            return_row=False, pending_exists=False
+        )
+
+        needs_retry = await function()
+
+        self.assertFalse(needs_retry)
+        self.assertEqual(calls, [])
+        self.assertEqual(len(connection.fetchval_calls), 1)
+
+    async def test_invalid_persisted_reference_is_quarantined_not_retried_forever(self):
+        function, connection, calls = self.make_namespace(
+            error=ValueError("Invalid generated project path")
+        )
+
+        needs_retry = await function()
+
+        self.assertTrue(needs_retry)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(connection.execute_calls), 1)
+        query, args = connection.execute_calls[0]
+        self.assertIn("invalid_persisted_sandbox_checkpoint", query)
+        self.assertIn("sandbox_recovery_manual_review", query)
+        self.assertIn("AND status IN ('INTERRUPTED', 'ERROR')", query)
+        self.assertIn("sandbox_recovery_manual_review' IS DISTINCT FROM 'true'", query)
+        self.assertEqual(
+            args,
+            (41, "a" * 32, str(connection.claimed_payload["sandbox_recovery_claim_until_epoch"])),
+        )
+
+    async def test_missing_github_credentials_does_not_claim_or_mutate_orders(self):
+        function, connection, _calls = self.make_namespace(token="")
+
+        needs_retry = await function()
+
+        self.assertFalse(needs_retry)
+        self.assertEqual(connection.fetchrow_calls, [])
+        self.assertEqual(connection.execute_calls, [])
+
+
+if __name__ == "__main__":
+    unittest.main()
+", claim_sql)
+        self.assertNotIn("~ '^[0-9]+        function, connection, calls = self.make_namespace(
+            return_row=False, pending_exists=True
+        )
+
+        needs_retry = await function()
+
+        self.assertTrue(needs_retry)
+        self.assertEqual(calls, [])
+        self.assertEqual(len(connection.fetchval_calls), 1)
+        pending_sql = connection.fetchval_calls[0][0]
+        self.assertIn("sandbox_request_id", pending_sql)
+        self.assertNotIn("sandbox_recovery_claim_until_epoch", pending_sql)
+        self.assertEqual(connection.execute_calls, [])
+
+    async def test_empty_sandbox_recovery_queue_stops_retrying(self):
+        function, connection, calls = self.make_namespace(
+            return_row=False, pending_exists=False
+        )
+
+        needs_retry = await function()
+
+        self.assertFalse(needs_retry)
+        self.assertEqual(calls, [])
+        self.assertEqual(len(connection.fetchval_calls), 1)
+
+    async def test_invalid_persisted_reference_is_quarantined_not_retried_forever(self):
+        function, connection, calls = self.make_namespace(
+            error=ValueError("Invalid generated project path")
+        )
+
+        needs_retry = await function()
+
+        self.assertTrue(needs_retry)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(connection.execute_calls), 1)
+        query, args = connection.execute_calls[0]
+        self.assertIn("invalid_persisted_sandbox_checkpoint", query)
+        self.assertIn("sandbox_recovery_manual_review", query)
+        self.assertIn("AND status IN ('INTERRUPTED', 'ERROR')", query)
+        self.assertIn("sandbox_recovery_manual_review' IS DISTINCT FROM 'true'", query)
+        self.assertEqual(
+            args,
+            (41, "a" * 32, str(connection.claimed_payload["sandbox_recovery_claim_until_epoch"])),
+        )
+
+    async def test_missing_github_credentials_does_not_claim_or_mutate_orders(self):
+        function, connection, _calls = self.make_namespace(token="")
+
+        needs_retry = await function()
+
+        self.assertFalse(needs_retry)
+        self.assertEqual(connection.fetchrow_calls, [])
+        self.assertEqual(connection.execute_calls, [])
+
+
+if __name__ == "__main__":
+    unittest.main()
+", claim_sql)
+
     async def test_pending_probe_keeps_retry_alive_when_claim_is_not_available(self):
         function, connection, calls = self.make_namespace(
             return_row=False, pending_exists=True
