@@ -11,6 +11,12 @@ import re
 class GitHubPublicationOutcomeUncertain(RuntimeError):
     """The branch ref may have been published; retain its token reservation."""
 
+    def __init__(self, message: str, *, expected_commit_sha: str | None = None,
+                 branch: str | None = None):
+        super().__init__(message)
+        self.expected_commit_sha = expected_commit_sha
+        self.branch = branch
+
 
 def build_github_tree_entries(root_dir: str, files: dict[str, str]) -> list[dict[str, str]]:
     """Validate generated paths and produce Git tree entries under root_dir."""
@@ -247,14 +253,18 @@ async def publish_files_atomically(
         except Exception as verify_error:
             raise GitHubPublicationOutcomeUncertain(
                 "GitHub ref update outcome is uncertain; the branch must be "
-                "checked before retrying. No Render service was created."
+                "checked before retrying. No Render service was created.",
+                expected_commit_sha=new_commit_sha,
+                branch=branch,
             ) from verify_error
         current_sha = (current_ref.get("object") or {}).get("sha")
         if current_sha != new_commit_sha:
             raise GitHubPublicationOutcomeUncertain(
                 "GitHub did not confirm the expected project commit at the "
                 "target branch; publication outcome requires inspection. "
-                "No Render service was created."
+                "No Render service was created.",
+                expected_commit_sha=new_commit_sha,
+                branch=branch,
             ) from write_error
 
 
