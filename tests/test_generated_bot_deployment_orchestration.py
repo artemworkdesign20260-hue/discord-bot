@@ -153,6 +153,7 @@ def load_build_function(state, *, readiness=True, publish_error=None,
         "DISCORD_TOKEN": "grox-token",
         "GROX_BUILDER_GROQ_API_KEY": generated_groq_key,
         "RenderServiceCreationError": FakeCreationError,
+        "GitHubPublicationOutcomeUncertain": __import__("github_atomic_publish").GitHubPublicationOutcomeUncertain,
         "notify_order_progress": notify,
         "retry_discord_request": retry_send,
         "save_order": save_order,
@@ -334,7 +335,7 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
         state = {"events": [], "notifications": []}
         function = load_build_function(
             state,
-            publish_error=RuntimeError(
+            publish_error=__import__("github_atomic_publish").GitHubPublicationOutcomeUncertain(
                 "GitHub ref update outcome is uncertain; branch needs inspection"
             ),
         )
@@ -350,6 +351,7 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
         names = [event[0] for event in state["events"]]
         self.assertIn("save", names)
         self.assertIn("publish", names)
+        self.assertNotIn("release_token", names)
         self.assertNotIn("sandbox", names)
         self.assertNotIn("deploy", names)
         checkpoint = state["snapshots"][0]
