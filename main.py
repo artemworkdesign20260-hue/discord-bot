@@ -15,7 +15,7 @@ from urllib.parse import quote
 
 import aiohttp
 from google import genai
-from github_atomic_publish import publish_files_atomically, generated_project_branch
+from github_atomic_publish import publish_files_atomically, generated_project_branch, GitHubPublicationOutcomeUncertain
 from sandbox_runner import run_generated_project_self_test, validate_sandbox_reference
 from groq_retry import is_groq_tpm_limit_error, is_retryable_groq_error, parse_retry_delay_seconds
 from project_generation import generate_discord_project
@@ -8217,15 +8217,21 @@ async def build_and_deploy_software_bot(
             f"[GITHUB ATOMIC PUBLISH ERROR] {type(error).__name__}; "
             "project was not sent to Render."
         )
-        try:
-            await release_generated_discord_token(
-                order.order_id, generated_discord_token
-            )
-        except Exception as release_error:
+        if isinstance(error, GitHubPublicationOutcomeUncertain):
             print(
-                f"[TOKEN RESERVATION RELEASE ERROR] {type(release_error).__name__}; "
+                "[TOKEN RESERVATION RETAINED] GitHub publication outcome is uncertain; "
                 "reservation retained for manual review."
             )
+        else:
+            try:
+                await release_generated_discord_token(
+                    order.order_id, generated_discord_token
+                )
+            except Exception as release_error:
+                print(
+                    f"[TOKEN RESERVATION RELEASE ERROR] {type(release_error).__name__}; "
+                    "reservation retained for manual review."
+                )
         await retry_discord_request(thread.send,
             "❌ **Не вдалося цілісно опублікувати проєкт у GitHub.**\n\n"
             "Я не створював Render-сервіс. Перевір GitHub та повтори спробу "
