@@ -226,6 +226,7 @@ class GitHubPublicationRecoveryRuntimeTests(unittest.IsolatedAsyncioTestCase):
             "time": type("FakeTime", (), {"time": staticmethod(lambda: 1000)})(),
             "json": __import__("json"),
             "asyncio": __import__("asyncio"),
+            "schedule_recovered_order_verification": lambda **kwargs: None,
         }
         return load_worker(namespace), pool, calls, sha
 
