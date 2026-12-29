@@ -37,6 +37,13 @@ class GitHubPublicationRecoveryTests(unittest.TestCase):
         self.assertIn("'github_publication_verified'", source)
         self.assertIn("'github_publication_token_required'", source)
 
+    def test_github_retry_is_preserved_when_render_credentials_are_missing(self):
+        _, _, source = load_function_source("recover_unlinked_render_services")
+
+        credentials_guard = source.index("if not RENDER_API_KEY or not GITHUB_REPO:")
+        return_statement = source.index("return github_verification_retry", credentials_guard)
+        self.assertLess(credentials_guard, return_statement)
+
     def test_worker_claims_only_uncertain_orders_with_exact_commit_checkpoint(self):
         _, function, _ = load_function_source("verify_uncertain_github_publications")
         sql_literals = [
