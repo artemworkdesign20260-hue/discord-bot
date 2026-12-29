@@ -278,6 +278,15 @@ class GitHubPublicationRecoveryRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("invalid_persisted_github_checkpoint", query)
         self.assertIn("'github_publication_manual_review', TRUE", query)
 
+    async def test_more_pending_publications_request_another_bounded_pass(self):
+        worker, pool, _, _ = self.make_worker(outcome=True, pending=True)
+
+        needs_retry = await worker()
+
+        self.assertTrue(needs_retry)
+        self.assertEqual(len(pool.connection.executed), 1)
+        self.assertIn("github_publication_verified", pool.connection.executed[0][0])
+
     async def test_active_claim_remains_pending_for_a_later_bounded_retry(self):
         worker, pool, _, _ = self.make_worker(row=False, pending=True)
 
