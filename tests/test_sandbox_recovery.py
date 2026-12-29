@@ -256,6 +256,21 @@ class SandboxRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("length(payload->>'sandbox_recovery_claim_until_epoch') > 18", claim_sql)
         self.assertIn("ELSE FALSE", claim_sql)
 
+    async def test_last_checked_epoch_casts_are_length_bounded(self):
+        function, connection, _calls = self.make_namespace()
+
+        await function()
+
+        claim_sql = connection.fetchrow_calls[0][0]
+        self.assertIn(
+            "length(payload->>'sandbox_recovery_last_checked_at_epoch') <= 18",
+            claim_sql,
+        )
+        self.assertIn(
+            "length(orders.payload->>'sandbox_recovery_last_checked_at_epoch') <= 18",
+            claim_sql,
+        )
+
     async def test_pending_probe_keeps_retry_alive_when_claim_is_not_available(self):
         function, connection, calls = self.make_namespace(
             return_row=False, pending_exists=True
