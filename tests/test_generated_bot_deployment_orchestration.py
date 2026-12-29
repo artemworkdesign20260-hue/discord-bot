@@ -43,7 +43,7 @@ class FakeCreationError(Exception):
 
 
 def load_build_function(state, *, readiness=True, publish_error=None,
-                        render_error=None, persist_error_on_call=None,
+                        render_error=None, persist_error_on_call=None, notify_cancel=False,
                         generated_groq_key=None, request_token_value=("separate-discord-token", "123456789012345678"),
                         bot2=False, sandbox_result=None, database_required=False):
     source_path = Path(__file__).resolve().parents[1] / "main.py"
@@ -68,6 +68,10 @@ def load_build_function(state, *, readiness=True, publish_error=None,
 
     async def notify(_thread, message):
         state["notifications"].append(message)
+        if "Створюю окремий Render-сервіс..." in message:
+            state["events"].append(("notify_render_start",))
+            if notify_cancel:
+                raise __import__("asyncio").CancelledError()
         state.setdefault("progress_at_save", []).append(
             list(state.get("snapshots", []))
         )
@@ -210,14 +214,42 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
             names,
             [
                 "generate", "request_token", "reserve_token", "save", "publish",
-                "save", "save", "sandbox", "save", "save", "deploy", "save",
-                "readiness",
+                "save", "save", "sandbox", "save", "notify_render_start",
+                "save", "deploy", "save", "readiness",
             ],
         )
         self.assertEqual(state["events"][-1][1]["require_discord_ready"], True)
         self.assertEqual(state["render_env"]["DISCORD_TOKEN"], "separate-discord-token")
         self.assertNotIn("DISCORD_TOKEN", state["events"][0])
         self.assertNotIn("separate-discord-token", repr(state["events"]))
+
+    async def test_render_progress_notification_precedes_identity_checkpoint(self):
+        result, state = await self.run_build()
+
+        self.assertTrue(result)
+        names = [event[0] for event in state["events"]]
+        notify_index = names.index("notify_render_start")
+        render_checkpoint_index = next(
+            index for index, event in enumerate(state["events"])
+            if event[0] == "save" and event[2] is not None
+        )
+        self.assertLess(notify_index, render_checkpoint_index)
+        self.assertLess(render_checkpoint_index, names.index("deploy"))
+
+    async def test_cancellation_during_render_progress_notification_does_not_checkpoint_uncreated_service(self):
+        state = {"events": [], "notifications": []}
+        function = load_build_function(state, notify_cancel=True)
+        order = self.make_order()
+
+        with self.assertRaises(__import__("asyncio").CancelledError):
+            await function(order, FakeThread())
+
+        self.assertIsNone(order.render_service_name)
+        self.assertFalse(any(
+            event[0] == "save" and event[2] is not None
+            for event in state["events"]
+        ))
+        self.assertNotIn("deploy", [event[0] for event in state["events"]])
 
     async def test_bot2_sandbox_passes_before_render_deployment(self):
         result, state = await self.run_build(bot2=True)
