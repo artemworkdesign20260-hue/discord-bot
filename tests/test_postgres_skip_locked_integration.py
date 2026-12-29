@@ -826,5 +826,58 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
             await second.close()
 
 
+    async def test_github_recovery_compare_and_set_rejects_stale_project_identity(self):
+        connection = await asyncpg.connect(os.environ["GROX_TEST_DATABASE_URL"])
+        schema = f"grox_github_recovery_cas_{uuid.uuid4().hex}"
+
+        try:
+            await connection.execute(f'CREATE SCHEMA "{schema}"')
+            await connection.execute(f'SET search_path TO "{schema}", public')
+            await connection.execute(
+                "CREATE TABLE grox_orders ("
+                "order_id BIGINT PRIMARY KEY, status TEXT NOT NULL, "
+                "payload JSONB NOT NULL, updated_at TIMESTAMPTZ)"
+            )
+            await connection.execute(
+                "INSERT INTO grox_orders (order_id, status, payload) VALUES "
+                "(1, 'INTERRUPTED', jsonb_build_object("
+                "'project_repo_path', 'generated_projects/new_path', "
+                "'project_branch', 'generated-projects/order_1', "
+                "'project_commit_sha', repeat('a', 40), "
+                "'github_publication_verification_claim_until_epoch', '1234567890'))"
+            )
+
+            final_update_sql = production_query_containing(
+                "recover_uncertain_github_publications",
+                "execute",
+                "'github_publication_verified', $4::boolean",
+            )
+            result = await connection.execute(
+                final_update_sql,
+                1,
+                "1234567890",
+                "a" * 40,
+                True,
+                "verified",
+                "github_published_token_required",
+                "generated-projects/order_1",
+                "generated_projects/old_path",
+            )
+            self.assertTrue(result.endswith(" 0"))
+
+            persisted = await connection.fetchrow(
+                "SELECT payload->>'project_repo_path' AS project_repo_path, "
+                "payload->>'github_publication_verification_status' AS verification_status, "
+                "payload->>'github_publication_verification_claim_until_epoch' AS claim "
+                "FROM grox_orders WHERE order_id = 1"
+            )
+            self.assertEqual(persisted["project_repo_path"], "generated_projects/new_path")
+            self.assertIsNone(persisted["verification_status"])
+            self.assertEqual(persisted["claim"], "1234567890")
+        finally:
+            await connection.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
+            await connection.close()
+
+
 if __name__ == "__main__":
     unittest.main()
