@@ -285,7 +285,9 @@ class GitHubPublicationRecoveryRuntimeTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertTrue(needs_retry)
         self.assertEqual(pool.connection.executed, [])
-        self.assertIn("github_publication_verify_claim_until_epoch", pool.connection.pending_query)
+        # The pending probe intentionally ignores active leases so a
+        # concurrent worker cannot make this durable checkpoint disappear.
+        self.assertNotIn("github_publication_verify_claim_until_epoch", pool.connection.pending_query)
 
 
 if __name__ == "__main__":
