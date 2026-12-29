@@ -6812,6 +6812,30 @@ def validate_generated_project(
                     return True
             return False
 
+        # Resolve explicit application-command names as aliases of their
+        # Python handler names. Otherwise @bot.tree.command(name="kick")
+        # on a function named kick_member bypasses the kick safety checks.
+        for candidate in list(function_map.values()):
+            for decorator in candidate.decorator_list:
+                if not isinstance(decorator, ast.Call):
+                    continue
+                decorator_path = attribute_path(decorator.func)
+                if not (
+                    decorator_path
+                    and (
+                        decorator_path.endswith(".tree.command")
+                        or decorator_path in {"tree.command", "app_commands.command"}
+                    )
+                ):
+                    continue
+                for keyword in decorator.keywords:
+                    if (
+                        keyword.arg == "name"
+                        and isinstance(keyword.value, ast.Constant)
+                        and isinstance(keyword.value.value, str)
+                    ):
+                        function_map.setdefault(keyword.value.value.casefold(), candidate)
+
         for command_name, action_name, permission_name in (
             ("kick", "kick", "kick_members"),
             ("ban", "ban", "ban_members"),
