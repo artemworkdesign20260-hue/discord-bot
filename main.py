@@ -1456,11 +1456,13 @@ async def recover_uncertain_github_publications():
                   AND payload->>'github_publication_verification_claim_until_epoch' = $2
                   AND payload->>'project_commit_sha' = $3
                   AND payload->>'project_branch' = $4
+                  AND payload->>'project_repo_path' = $5
                 """,
                 order_id,
                 claim_until_epoch,
                 expected_sha,
                 branch,
+                project_path,
             )
 
     try:
@@ -1509,11 +1511,13 @@ async def recover_uncertain_github_publications():
                   AND payload->>'github_publication_verification_claim_until_epoch' = $2
                   AND payload->>'project_commit_sha' = $3
                   AND payload->>'project_branch' = $4
+                  AND payload->>'project_repo_path' = $5
                 """,
                 order_id,
                 claim_until_epoch,
                 expected_sha,
                 branch,
+                project_path,
             )
         print(
             f"[GITHUB PUBLICATION RECOVERY] Order #{order_id} has an invalid checkpoint "
@@ -1561,6 +1565,7 @@ async def recover_uncertain_github_publications():
               AND payload->>'github_publication_verification_claim_until_epoch' = $2
               AND payload->>'project_commit_sha' = $3
               AND payload->>'project_branch' = $7
+              AND payload->>'project_repo_path' = $8
             """,
             order_id,
             claim_until_epoch,
@@ -1569,6 +1574,7 @@ async def recover_uncertain_github_publications():
             status,
             reason,
             branch,
+            project_path,
         )
     if not result.endswith(" 1"):
         print(
