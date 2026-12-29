@@ -232,6 +232,38 @@ class SandboxRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("sandbox_recovery_claim_until_epoch' = $3", quarantine_sql)
         self.assertEqual(quarantine_args[2], str(connection.claimed_payload["sandbox_recovery_claim_until_epoch"]))
 
+    async def test_nonpositive_run_identity_is_quarantined_not_retried(self):
+        function, connection, calls = self.make_namespace(
+            result={"success": True, "run_id": 0, "run_url": None}
+        )
+
+        needs_retry = await function()
+
+        self.assertTrue(needs_retry)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(connection.execute_calls), 1)
+        quarantine_sql, quarantine_args = connection.execute_calls[0]
+        self.assertIn("invalid_sandbox_run_identity", quarantine_sql)
+        self.assertIn("'sandbox_recovery_manual_review', TRUE", quarantine_sql)
+        self.assertIn("sandbox_recovery_claim_until_epoch' = $3", quarantine_sql)
+        self.assertEqual(
+            quarantine_args[2],
+            str(connection.claimed_payload["sandbox_recovery_claim_until_epoch"]),
+        )
+
+    async def test_boolean_run_identity_is_rejected_as_invalid(self):
+        function, connection, calls = self.make_namespace(
+            result={"success": True, "run_id": True, "run_url": None}
+        )
+
+        needs_retry = await function()
+
+        self.assertTrue(needs_retry)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(connection.execute_calls), 1)
+        quarantine_sql, _quarantine_args = connection.execute_calls[0]
+        self.assertIn("invalid_sandbox_run_identity", quarantine_sql)
+
     def test_save_order_preserves_sandbox_recovery_lease_and_fairness_metadata(self):
         sql = production_save_order_sql()
         for key in (
