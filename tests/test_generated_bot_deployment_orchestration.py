@@ -455,6 +455,22 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
         names = [event[0] for event in state["events"]]
         self.assertNotIn("release_token", names)
 
+    async def test_ambiguous_render_create_failure_marks_order_for_recovery(self):
+        state = {"events": [], "notifications": []}
+        function = load_build_function(
+            state, render_error=FakeCreationError("timeout", creation_uncertain=True)
+        )
+        order = self.make_order()
+
+        with self.assertRaises(FakeCreationError):
+            await function(order, FakeThread())
+
+        self.assertEqual(order.status, "INTERRUPTED")
+        self.assertEqual(order.error_stage, "render_create")
+        self.assertEqual(order.error_type, "FakeCreationError")
+        self.assertIsNotNone(order.render_service_name)
+        self.assertNotIn("release_token", [event[0] for event in state["events"]])
+
     async def test_definitive_render_create_failure_releases_token_reservation(self):
         state = {"events": [], "notifications": []}
         function = load_build_function(

@@ -8392,9 +8392,13 @@ async def build_and_deploy_software_bot(
                     "reservation retained for manual review."
                 )
         else:
+            # The recovery worker scans INTERRUPTED orders. Preserve that
+            # state for ambiguous POST outcomes so it can reconcile the exact
+            # persisted service identity instead of leaving an ERROR it skips.
+            order.status = "INTERRUPTED"
             print(
                 "[RENDER CREATE OUTCOME UNCERTAIN] Discord token reservation retained; "
-                "Render may have created the service."
+                "Render may have created the service. Order queued for reconciliation."
             )
         raise
 
