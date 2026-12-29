@@ -1651,7 +1651,7 @@ async def recover_interrupted_sandbox_checkpoints():
                   AND COALESCE(payload->>'sandbox_recovery_manual_review', 'false') <> 'true'
                   AND (
                       COALESCE(payload->>'sandbox_recovery_claim_until_epoch', '') = ''
-                      OR payload->>'sandbox_recovery_claim_until_epoch' !~ '^[0-9]{1,18}                  )
+                      OR payload->>'sandbox_recovery_claim_until_epoch' !~ '^[0-9]+                  )
                 ORDER BY
                     CASE
                         WHEN payload->>'sandbox_recovery_last_checked_at_epoch' ~ '^[0-9]+$'
@@ -9714,8 +9714,9 @@ if __name__ == "__main__":
             "🛑 Grox stopped."
         )
 
+                      OR length(payload->>'sandbox_recovery_claim_until_epoch') > 18
                       OR (
-                          payload->>'sandbox_recovery_claim_until_epoch' ~ '^[0-9]{1,18}                  )
+                          payload->>'sandbox_recovery_claim_until_epoch' ~ '^[0-9]+                  )
                 ORDER BY
                     CASE
                         WHEN payload->>'sandbox_recovery_last_checked_at_epoch' ~ '^[0-9]+$'
@@ -17778,6 +17779,7 @@ if __name__ == "__main__":
             "🛑 Grox stopped."
         )
 
+                          AND length(payload->>'sandbox_recovery_claim_until_epoch') <= 18
                           AND (payload->>'sandbox_recovery_claim_until_epoch')::bigint < $1
                       )
                   )
