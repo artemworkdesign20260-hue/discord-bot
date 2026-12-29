@@ -285,12 +285,14 @@ async def verify_branch_commit_read_only(
     branch: str,
     expected_commit_sha: str,
 ) -> bool:
-    """Return whether a branch points at the expected commit, using GET only.
+    """Verify repository access before interpreting a missing branch (GET only).
 
-    A missing branch or a different SHA is a verified non-match. Transport,
-    authorization, server, or malformed-response failures raise so callers
-    must leave the order in manual review rather than infer a result.
+    GitHub can return 404 for both a missing ref and an inaccessible private
+    repository. Confirm repository visibility first; only then is a ref 404 a
+    reliable missing-branch result. Transport/auth/server failures raise.
     """
+    import json
+
     branch = validate_git_branch_name(branch)
     if not isinstance(repo, str) or not re.fullmatch(
         r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo
@@ -301,11 +303,27 @@ async def verify_branch_commit_read_only(
     ):
         raise ValueError("Некоректний очікуваний SHA коміту GitHub.")
 
-    url = (
+    repository_url = f"{api_url.rstrip('/')}/repos/{repo}"
+    async with session.get(repository_url, headers=headers) as response:
+        if response.status != 200:
+            raise RuntimeError(
+                "GitHub repository access could not be confirmed "
+                f"(HTTP {response.status}); ref state remains unknown."
+            )
+        try:
+            repository_payload = json.loads(await response.text())
+        except (ValueError, TypeError) as error:
+            raise RuntimeError(
+                "GitHub repository access check returned invalid JSON."
+            ) from error
+    if not isinstance(repository_payload, dict):
+        raise RuntimeError("GitHub repository access check returned an invalid object.")
+
+    ref_url = (
         f"{api_url.rstrip('/')}/repos/{repo}/git/ref/heads/"
         f"{quote(branch, safe='/')}"
     )
-    async with session.get(url, headers=headers) as response:
+    async with session.get(ref_url, headers=headers) as response:
         if response.status == 404:
             return False
         if response.status != 200:
@@ -313,7 +331,6 @@ async def verify_branch_commit_read_only(
                 f"GitHub read-only ref verification failed (HTTP {response.status})."
             )
         try:
-            import json
             payload = json.loads(await response.text())
         except (ValueError, TypeError) as error:
             raise RuntimeError(
