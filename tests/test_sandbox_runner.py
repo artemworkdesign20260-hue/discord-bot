@@ -366,7 +366,7 @@ class SandboxDispatchTests(unittest.IsolatedAsyncioTestCase):
         session = FakeSession(get_responses=[
             FakeResponse(200, {"workflow_runs": [duplicate, dict(duplicate, id=791)]}),
         ])
-        with self.assertRaisesRegex(RuntimeError, "Multiple GitHub sandbox runs"):
+        with self.assertRaisesRegex(ValueError, "Multiple GitHub sandbox runs"):
             await run_generated_project_self_test(
                 session, API, HEADERS, REPO, BRANCH, PATH, COMMIT, REQUEST,
                 dispatch=False,
