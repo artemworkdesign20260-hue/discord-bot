@@ -8160,6 +8160,11 @@ async def build_and_deploy_software_bot(
         )
         return False
 
+    # Notify before persisting the publication intent. Once the durable
+    # identity exists, avoid a Discord await before the GitHub write: a failed
+    # notification must not strand an order in manual review without a branch.
+    await notify_order_progress(thread, "📦 **Публікую перевірені файли в GitHub...**")
+
     # Persist the stable publication identity before the first GitHub
     # write. If the process is cancelled or the API outcome becomes uncertain,
     # Neon still records exactly which repository path and branch need review.
@@ -8183,8 +8188,6 @@ async def build_and_deploy_software_bot(
                 "reservation retained for manual review."
             )
         raise
-
-    await notify_order_progress(thread, "📦 **Публікую перевірені файли в GitHub...**")
 
     try:
         async with GITHUB_WRITE_LOCK:
