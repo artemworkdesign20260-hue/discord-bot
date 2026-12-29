@@ -71,6 +71,8 @@ class GitHubPublicationRecoveryTests(unittest.TestCase):
         self.assertIn("payload->>'github_publication_verification_claim_until_epoch' = $2", source)
         self.assertIn("payload->>'project_commit_sha' = $3", source)
         self.assertIn("payload->>'project_branch' = $7", source)
+        self.assertIn("payload->>'project_repo_path' = $5", source)
+        self.assertIn("payload->>'project_repo_path' = $8", source)
 
     def test_worker_keeps_bounded_loop_awake_for_remaining_checkpoints(self):
         source = function_source("recover_uncertain_github_publications")
