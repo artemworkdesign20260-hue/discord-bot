@@ -1850,11 +1850,31 @@ async def recover_interrupted_sandbox_checkpoints():
 
     run_id = result.get("run_id")
     run_url = result.get("run_url")
-    if not isinstance(run_id, int) or run_id <= 0:
-        await release_claim()
+    if isinstance(run_id, bool) or not isinstance(run_id, int) or run_id <= 0:
+        async with db_pool.acquire() as connection:
+            await connection.execute(
+                """
+                UPDATE grox_orders
+                SET payload = (payload - 'sandbox_recovery_claim_until_epoch')
+                    || jsonb_build_object(
+                        'sandbox_recovery_manual_review', TRUE,
+                        'sandbox_recovery_manual_review_reason', 'invalid_sandbox_run_identity',
+                        'sandbox_recovery_manual_review_at', NOW()
+                    ),
+                    updated_at = NOW()
+                WHERE order_id = $1
+                  AND status IN ('INTERRUPTED', 'ERROR')
+                  AND payload->>'sandbox_request_id' = $2
+                  AND payload->>'sandbox_recovery_claim_until_epoch' = $3
+                  AND payload->>'sandbox_recovery_manual_review' IS DISTINCT FROM 'true'
+                """,
+                order_id,
+                request_id,
+                claim_until_epoch,
+            )
         print(
             f"[SANDBOX RECOVERY] Order #{order_id} returned an invalid run identity; "
-            "manual review is required."
+            "moved to manual review and will not be retried automatically."
         )
         return True
     if not isinstance(run_url, str) or not run_url.startswith("https://github.com/"):
