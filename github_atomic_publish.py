@@ -8,6 +8,10 @@ from urllib.parse import quote
 import re
 
 
+class GitHubPublicationOutcomeUncertain(RuntimeError):
+    """The branch ref may have been published; retain its token reservation."""
+
+
 def build_github_tree_entries(root_dir: str, files: dict[str, str]) -> list[dict[str, str]]:
     """Validate generated paths and produce Git tree entries under root_dir."""
     if not isinstance(root_dir, str) or not root_dir.strip():
@@ -241,13 +245,13 @@ async def publish_files_atomically(
                 "GET", f"{base_url}/ref/heads/{branch_ref}"
             )
         except Exception as verify_error:
-            raise RuntimeError(
+            raise GitHubPublicationOutcomeUncertain(
                 "GitHub ref update outcome is uncertain; the branch must be "
                 "checked before retrying. No Render service was created."
             ) from verify_error
         current_sha = (current_ref.get("object") or {}).get("sha")
         if current_sha != new_commit_sha:
-            raise RuntimeError(
+            raise GitHubPublicationOutcomeUncertain(
                 "GitHub did not confirm the expected project commit at the "
                 "target branch; publication outcome requires inspection. "
                 "No Render service was created."
