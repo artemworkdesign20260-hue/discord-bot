@@ -105,6 +105,9 @@ class FakePool:
 
 
 class UnlinkedRenderReconciliationTests(unittest.IsolatedAsyncioTestCase):
+    async def no_github_verification_retry(self):
+        return False
+
     def make_recovery_namespace(self, rows, recovered=None, reconcile_error=None):
         pool = FakePool(rows)
         calls = []
@@ -128,6 +131,7 @@ class UnlinkedRenderReconciliationTests(unittest.IsolatedAsyncioTestCase):
             "RENDER_RECOVERY_MAX_ORDERS_PER_PASS": 1,
             "RENDER_RECOVERY_QUARANTINE_BATCH_SIZE": 100,
             "mark_invalid_interrupted_render_orders_for_manual_review": quarantine_invalid_orders,
+            "verify_uncertain_github_publications": self.no_github_verification_retry,
             "schedule_recovered_order_verification": schedule_verification,
             "scheduled_followups": scheduled_followups,
             "RENDER_RECOVERY_ORDER_TIMEOUT_SECONDS": 120,
@@ -223,6 +227,8 @@ class UnlinkedRenderReconciliationTests(unittest.IsolatedAsyncioTestCase):
             "RENDER_API_KEY": None,
             "GITHUB_REPO": None,
             "mark_invalid_interrupted_render_orders_for_manual_review": quarantine,
+            "verify_uncertain_github_publications": self.no_github_verification_retry,
+            "asyncio": asyncio,
         }
         function = load_function("recover_unlinked_render_services", namespace)
 
