@@ -77,6 +77,17 @@ class GitHubPublicationRecoveryTests(unittest.TestCase):
         self.assertIn("pending = await connection.fetchval(", source)
         self.assertIn("return bool(pending)", source)
 
+    def test_stale_order_save_preserves_github_recovery_metadata(self):
+        source = function_source("save_order")
+        for field in (
+            "github_publication_verification_claim_until_epoch",
+            "github_publication_verified",
+            "github_publication_verification_status",
+            "github_publication_verification_reason",
+            "github_publication_verified_at",
+        ):
+            self.assertIn(field, source)
+
 
 if __name__ == "__main__":
     unittest.main()
