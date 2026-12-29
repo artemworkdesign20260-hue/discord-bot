@@ -226,10 +226,12 @@ class SandboxRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(needs_retry)
         self.assertEqual(len(calls), 1)
         self.assertEqual(len(connection.execute_calls), 1)
-        release_sql, release_args = connection.execute_calls[0]
-        self.assertIn("payload - 'sandbox_recovery_claim_until_epoch'", release_sql)
-        self.assertIn("sandbox_recovery_claim_until_epoch' = $3", release_sql)
-        self.assertEqual(release_args[2], str(connection.claimed_payload["sandbox_recovery_claim_until_epoch"]))
+        quarantine_sql, quarantine_args = connection.execute_calls[0]
+        self.assertIn("invalid_sandbox_run_identity", quarantine_sql)
+        self.assertIn("'sandbox_recovery_manual_review', TRUE", quarantine_sql)
+        self.assertIn("sandbox_recovery_claim_until_epoch' = $3", quarantine_sql)
+        self.assertIn("sandbox_request_id' = $2", quarantine_sql)
+        self.assertEqual(quarantine_args[2], str(connection.claimed_payload["sandbox_recovery_claim_until_epoch"]))
 
     def test_save_order_preserves_sandbox_recovery_lease_and_fairness_metadata(self):
         sql = production_save_order_sql()
