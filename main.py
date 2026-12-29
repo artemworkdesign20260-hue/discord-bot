@@ -8330,6 +8330,11 @@ async def build_and_deploy_software_bot(
         )
         return False
 
+    # Notify before persisting the Render identity. If Discord rejects the
+    # progress message, no recovery checkpoint is written for a service that
+    # has not yet been created. After the checkpoint, proceed directly to POST.
+    await notify_order_progress(thread, "☁️ **Створюю окремий Render-сервіс...**")
+
     # Persist the stable Render identity only after the sandbox has passed.
     # This lets recovery locate the exact service if the Render create call succeeds
     # but the following database write fails.
@@ -8349,7 +8354,6 @@ async def build_and_deploy_software_bot(
                 "reservation retained for manual review."
             )
         raise
-    await notify_order_progress(thread, "☁️ **Створюю окремий Render-сервіс...**")
 
     render_env: dict[str, str] = {}
 
