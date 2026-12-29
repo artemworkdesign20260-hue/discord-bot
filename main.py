@@ -1455,10 +1455,12 @@ async def recover_uncertain_github_publications():
                   AND status IN ('INTERRUPTED', 'ERROR')
                   AND payload->>'github_publication_verification_claim_until_epoch' = $2
                   AND payload->>'project_commit_sha' = $3
+                  AND payload->>'project_branch' = $4
                 """,
                 order_id,
                 claim_until_epoch,
                 expected_sha,
+                branch,
             )
 
     try:
@@ -1506,10 +1508,12 @@ async def recover_uncertain_github_publications():
                   AND status IN ('INTERRUPTED', 'ERROR')
                   AND payload->>'github_publication_verification_claim_until_epoch' = $2
                   AND payload->>'project_commit_sha' = $3
+                  AND payload->>'project_branch' = $4
                 """,
                 order_id,
                 claim_until_epoch,
                 expected_sha,
+                branch,
             )
         print(
             f"[GITHUB PUBLICATION RECOVERY] Order #{order_id} has an invalid checkpoint "
