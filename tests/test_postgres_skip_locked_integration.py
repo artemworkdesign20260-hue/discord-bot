@@ -64,6 +64,52 @@ def production_query_containing(function_name, method_name, marker):
     "requires asyncpg and GROX_TEST_DATABASE_URL",
 )
 class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_sandbox_claim_handles_malformed_and_oversized_last_checked_epochs(self):
+        connection = await asyncpg.connect(os.environ["GROX_TEST_DATABASE_URL"])
+        schema = f"grox_sandbox_epoch_guard_{uuid.uuid4().hex}"
+
+        try:
+            await connection.execute(f'CREATE SCHEMA "{schema}"')
+            await connection.execute(f'SET search_path TO "{schema}", public')
+            await connection.execute(
+                "CREATE TABLE grox_orders ("
+                "order_id BIGINT PRIMARY KEY, status TEXT NOT NULL, payload JSONB NOT NULL)"
+            )
+            await connection.execute(
+                "INSERT INTO grox_orders (order_id, status, payload) VALUES "
+                "(1, 'INTERRUPTED', jsonb_build_object("
+                "'sandbox_status', 'UNKNOWN', "
+                "'sandbox_request_id', repeat('a', 32), "
+                "'project_commit_sha', repeat('b', 40), "
+                "'project_repo_path', 'generated_projects/order_1', "
+                "'project_branch', 'generated-projects/order_1', "
+                "'sandbox_recovery_last_checked_at_epoch', repeat('9', 100))), "
+                "(2, 'ERROR', jsonb_build_object("
+                "'sandbox_status', 'RUNNING', "
+                "'sandbox_request_id', repeat('c', 32), "
+                "'project_commit_sha', repeat('d', 40), "
+                "'project_repo_path', 'generated_projects/order_2', "
+                "'project_branch', 'generated-projects/order_2', "
+                "'sandbox_recovery_last_checked_at_epoch', 'malformed'))"
+            )
+
+            claim_sql = production_query_containing(
+                "recover_interrupted_sandbox_checkpoints",
+                "fetchrow",
+                "sandbox_recovery_last_checked_at_epoch",
+            )
+            now_epoch = await connection.fetchval(
+                "SELECT extract(epoch from now())::bigint"
+            )
+            first = await connection.fetchrow(claim_sql, now_epoch, 180)
+            self.assertEqual(first["order_id"], 1)
+            second = await connection.fetchrow(claim_sql, now_epoch, 180)
+            self.assertEqual(second["order_id"], 2)
+        finally:
+            await connection.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
+            await connection.close()
+
+
     async def test_sandbox_pending_probe_sees_valid_checkpoint_with_active_lease(self):
         connection = await asyncpg.connect(os.environ["GROX_TEST_DATABASE_URL"])
         schema = f"grox_sandbox_pending_{uuid.uuid4().hex}"
@@ -768,7 +814,19 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 "'error_stage', 'github_publish', "
                 "'project_repo_path', 'generated_projects/order_8', "
                 "'project_branch', 'generated-projects/order_8', "
-                "'project_commit_sha', repeat('1', 40)))"
+                "'project_commit_sha', repeat('1', 40))), "
+                "(9, 'INTERRUPTED', jsonb_build_object("
+                "'error_stage', 'github_publish', "
+                "'project_repo_path', 'generated_projects/order_9', "
+                "'project_branch', 'generated-projects/order_9', "
+                "'project_commit_sha', repeat('9', 40), "
+                "'github_publication_verification_claim_until_epoch', repeat('9', 100))), "
+                "(10, 'INTERRUPTED', jsonb_build_object("
+                "'error_stage', 'github_publish', "
+                "'project_repo_path', 'generated_projects/order_10', "
+                "'project_branch', 'generated-projects/order_10', "
+                "'project_commit_sha', repeat('a', 40), "
+                "'github_publication_verification_claim_until_epoch', 'malformed'))"
             )
 
             claim_sql = production_query(
@@ -793,11 +851,13 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
             second_claim = await second.fetchrow(claim_sql, now_epoch, 180)
             self.assertEqual(second_claim["order_id"], 2)
 
-            # Order 3 has an active lease; malformed checkpoints, unrelated
-            # error stages, and completed orders must never be claimed.
+            # An oversized numeric lease and malformed lease are treated as
+            # expired instead of causing bigint overflow or blocking the worker.
             self.assertTrue(await second.fetchval(pending_sql))
-            leased_or_invalid = await second.fetchrow(claim_sql, now_epoch, 180)
-            self.assertIsNone(leased_or_invalid)
+            oversized = await second.fetchrow(claim_sql, now_epoch, 180)
+            self.assertEqual(oversized["order_id"], 9)
+            malformed = await second.fetchrow(claim_sql, now_epoch, 180)
+            self.assertEqual(malformed["order_id"], 10)
 
             await first.execute("ROLLBACK")
             retried = await second.fetchrow(claim_sql, now_epoch, 180)
@@ -808,9 +868,9 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 "jsonb_build_object("
                 "'github_publication_verified', TRUE, "
                 "'github_publication_verification_status', 'verified') "
-                "WHERE order_id IN (1, 2)"
+                "WHERE order_id IN (1, 2, 9, 10)"
             )
-            # The only remaining structurally valid candidate is still leased.
+            # Order 3 has the only remaining structurally valid active lease.
             self.assertTrue(await second.fetchval(pending_sql))
             await second.execute(
                 "UPDATE grox_orders SET payload = payload || "

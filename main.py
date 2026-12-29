@@ -1387,8 +1387,13 @@ async def recover_uncertain_github_publications():
                   AND COALESCE(payload->>'github_publication_verification_status', '')
                       NOT IN ('verified', 'not_matched', 'invalid_checkpoint')
                   AND CASE
-                        WHEN payload->>'github_publication_verification_claim_until_epoch' ~ '^[0-9]+$'
-                        THEN (payload->>'github_publication_verification_claim_until_epoch')::bigint
+                        WHEN COALESCE(payload->>'github_publication_verification_claim_until_epoch', '') <> ''
+                         AND translate(
+                               payload->>'github_publication_verification_claim_until_epoch',
+                               '0123456789', ''
+                             ) = ''
+                         AND length(payload->>'github_publication_verification_claim_until_epoch') <= 18
+                        THEN (payload->>'github_publication_verification_claim_until_epoch')::numeric
                         ELSE 0
                       END <= $1
                 ORDER BY order_id ASC
@@ -1651,14 +1656,20 @@ async def recover_interrupted_sandbox_checkpoints():
                   AND COALESCE(payload->>'sandbox_recovery_manual_review', 'false') <> 'true'
                   AND (
                       COALESCE(payload->>'sandbox_recovery_claim_until_epoch', '') = ''
-                      OR (
-                          payload->>'sandbox_recovery_claim_until_epoch' ~ '^[0-9]+$'
-                          AND (payload->>'sandbox_recovery_claim_until_epoch')::bigint < $1
-                      )
+                      OR translate(payload->>'sandbox_recovery_claim_until_epoch', '0123456789', '') <> ''
+                      OR length(payload->>'sandbox_recovery_claim_until_epoch') > 18
+                      OR CASE
+                          WHEN COALESCE(payload->>'sandbox_recovery_claim_until_epoch', '') <> ''
+                               AND translate(payload->>'sandbox_recovery_claim_until_epoch', '0123456789', '') = ''
+                               AND length(payload->>'sandbox_recovery_claim_until_epoch') <= 18
+                          THEN (payload->>'sandbox_recovery_claim_until_epoch')::bigint < $1
+                          ELSE FALSE
+                      END
                   )
                 ORDER BY
                     CASE
                         WHEN payload->>'sandbox_recovery_last_checked_at_epoch' ~ '^[0-9]+$'
+                             AND length(payload->>'sandbox_recovery_last_checked_at_epoch') <= 18
                         THEN (payload->>'sandbox_recovery_last_checked_at_epoch')::bigint
                         ELSE 0
                     END ASC,
@@ -1673,6 +1684,7 @@ async def recover_interrupted_sandbox_checkpoints():
                     $1,
                     CASE
                         WHEN orders.payload->>'sandbox_recovery_last_checked_at_epoch' ~ '^[0-9]+$'
+                             AND length(orders.payload->>'sandbox_recovery_last_checked_at_epoch') <= 18
                         THEN (orders.payload->>'sandbox_recovery_last_checked_at_epoch')::bigint + 1
                         ELSE 0
                     END
@@ -1838,11 +1850,31 @@ async def recover_interrupted_sandbox_checkpoints():
 
     run_id = result.get("run_id")
     run_url = result.get("run_url")
-    if not isinstance(run_id, int) or run_id <= 0:
-        await release_claim()
+    if isinstance(run_id, bool) or not isinstance(run_id, int) or run_id <= 0:
+        async with db_pool.acquire() as connection:
+            await connection.execute(
+                """
+                UPDATE grox_orders
+                SET payload = (payload - 'sandbox_recovery_claim_until_epoch')
+                    || jsonb_build_object(
+                        'sandbox_recovery_manual_review', TRUE,
+                        'sandbox_recovery_manual_review_reason', 'invalid_sandbox_run_identity',
+                        'sandbox_recovery_manual_review_at', NOW()
+                    ),
+                    updated_at = NOW()
+                WHERE order_id = $1
+                  AND status IN ('INTERRUPTED', 'ERROR')
+                  AND payload->>'sandbox_request_id' = $2
+                  AND payload->>'sandbox_recovery_claim_until_epoch' = $3
+                  AND payload->>'sandbox_recovery_manual_review' IS DISTINCT FROM 'true'
+                """,
+                order_id,
+                request_id,
+                claim_until_epoch,
+            )
         print(
             f"[SANDBOX RECOVERY] Order #{order_id} returned an invalid run identity; "
-            "manual review is required."
+            "moved to manual review and will not be retried automatically."
         )
         return True
     if not isinstance(run_url, str) or not run_url.startswith("https://github.com/"):
@@ -6812,45 +6844,78 @@ def validate_generated_project(
                     return True
             return False
 
+        def registered_command_names(handler_node):
+            names = set()
+            for decorator in handler_node.decorator_list:
+                if not isinstance(decorator, ast.Call):
+                    continue
+                decorator_path = attribute_path(decorator.func)
+                if not (
+                    decorator_path
+                    and (
+                        decorator_path.endswith(".tree.command")
+                        or decorator_path in {"tree.command", "app_commands.command"}
+                    )
+                ):
+                    continue
+                explicit_name = next(
+                    (
+                        keyword.value
+                        for keyword in decorator.keywords
+                        if keyword.arg == "name"
+                    ),
+                    decorator.args[0] if decorator.args else None,
+                )
+                if (
+                    isinstance(explicit_name, ast.Constant)
+                    and isinstance(explicit_name.value, str)
+                ):
+                    names.add(explicit_name.value.casefold())
+            return names
+
+
         for command_name, action_name, permission_name in (
             ("kick", "kick", "kick_members"),
             ("ban", "ban", "ban_members"),
         ):
-            handler = function_map.get(command_name)
-            if handler is None:
-                continue
-            performs_action = any(
-                isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Attribute)
-                and node.func.attr == action_name
-                for node in ast.walk(handler)
-            )
-            if not performs_action:
-                continue
-            missing = []
-            if not has_attribute(
-                handler, f"interaction.user.guild_permissions.{permission_name}"
-            ):
-                missing.append("actor permission")
-            if not has_attribute(
-                handler, f"bot_member.guild_permissions.{permission_name}"
-            ):
-                missing.append("bot permission")
-            if not has_role_hierarchy_guard(
-                handler, "member.top_role", "bot_member.top_role"
-            ):
-                missing.append("bot role hierarchy")
-            if not has_role_hierarchy_guard(
-                handler, "member.top_role", "interaction.user.top_role"
-            ):
-                missing.append("actor role hierarchy")
-            if not has_protection_tuple(handler):
-                missing.append("self/owner/bot protection")
-            if missing:
-                errors.append(
-                    f"Команда /{command_name} не має повного захисту: "
-                    + ", ".join(missing) + "."
+            handlers = [
+                candidate for candidate in function_map.values()
+                if candidate.name == command_name
+                or command_name in registered_command_names(candidate)
+            ]
+            for handler in handlers:
+                performs_action = any(
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == action_name
+                    for node in ast.walk(handler)
                 )
+                if not performs_action:
+                    continue
+                missing = []
+                if not has_attribute(
+                    handler, f"interaction.user.guild_permissions.{permission_name}"
+                ):
+                    missing.append("actor permission")
+                if not has_attribute(
+                    handler, f"bot_member.guild_permissions.{permission_name}"
+                ):
+                    missing.append("bot permission")
+                if not has_role_hierarchy_guard(
+                    handler, "member.top_role", "bot_member.top_role"
+                ):
+                    missing.append("bot role hierarchy")
+                if not has_role_hierarchy_guard(
+                    handler, "member.top_role", "interaction.user.top_role"
+                ):
+                    missing.append("actor role hierarchy")
+                if not has_protection_tuple(handler):
+                    missing.append("self/owner/bot protection")
+                if missing:
+                    errors.append(
+                        f"Команда /{command_name} не має повного захисту: "
+                        + ", ".join(missing) + "."
+                    )
 
         clear_handler = function_map.get("clear")
         if clear_handler is not None:

@@ -232,6 +232,38 @@ class SandboxRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("sandbox_recovery_claim_until_epoch' = $3", quarantine_sql)
         self.assertEqual(quarantine_args[2], str(connection.claimed_payload["sandbox_recovery_claim_until_epoch"]))
 
+    async def test_nonpositive_run_identity_is_quarantined_not_retried(self):
+        function, connection, calls = self.make_namespace(
+            result={"success": True, "run_id": 0, "run_url": None}
+        )
+
+        needs_retry = await function()
+
+        self.assertTrue(needs_retry)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(connection.execute_calls), 1)
+        quarantine_sql, quarantine_args = connection.execute_calls[0]
+        self.assertIn("invalid_sandbox_run_identity", quarantine_sql)
+        self.assertIn("'sandbox_recovery_manual_review', TRUE", quarantine_sql)
+        self.assertIn("sandbox_recovery_claim_until_epoch' = $3", quarantine_sql)
+        self.assertEqual(
+            quarantine_args[2],
+            str(connection.claimed_payload["sandbox_recovery_claim_until_epoch"]),
+        )
+
+    async def test_boolean_run_identity_is_rejected_as_invalid(self):
+        function, connection, calls = self.make_namespace(
+            result={"success": True, "run_id": True, "run_url": None}
+        )
+
+        needs_retry = await function()
+
+        self.assertTrue(needs_retry)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(connection.execute_calls), 1)
+        quarantine_sql, _quarantine_args = connection.execute_calls[0]
+        self.assertIn("invalid_sandbox_run_identity", quarantine_sql)
+
     def test_save_order_preserves_sandbox_recovery_lease_and_fairness_metadata(self):
         sql = production_save_order_sql()
         for key in (
@@ -243,6 +275,33 @@ class SandboxRecoveryTests(unittest.IsolatedAsyncioTestCase):
         ):
             with self.subTest(key=key):
                 self.assertIn(key, sql)
+
+    async def test_claim_query_recovers_malformed_and_overflowed_lease_values(self):
+        function, connection, calls = self.make_namespace()
+
+        needs_retry = await function()
+
+        self.assertTrue(needs_retry)
+        self.assertEqual(len(calls), 1)
+        claim_sql = connection.fetchrow_calls[0][0]
+        self.assertIn("translate(payload->>'sandbox_recovery_claim_until_epoch'", claim_sql)
+        self.assertIn("length(payload->>'sandbox_recovery_claim_until_epoch') > 18", claim_sql)
+        self.assertIn("ELSE FALSE", claim_sql)
+
+    async def test_last_checked_epoch_casts_are_length_bounded(self):
+        function, connection, _calls = self.make_namespace()
+
+        await function()
+
+        claim_sql = connection.fetchrow_calls[0][0]
+        self.assertIn(
+            "length(payload->>'sandbox_recovery_last_checked_at_epoch') <= 18",
+            claim_sql,
+        )
+        self.assertIn(
+            "length(orders.payload->>'sandbox_recovery_last_checked_at_epoch') <= 18",
+            claim_sql,
+        )
 
     async def test_pending_probe_keeps_retry_alive_when_claim_is_not_available(self):
         function, connection, calls = self.make_namespace(

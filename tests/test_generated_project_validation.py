@@ -1337,6 +1337,38 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any("Команда /kick не має повного захисту" in error for error in errors))
 
+    def test_rejects_renamed_kick_slash_command_without_role_and_self_protection(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\n@bot.tree.command(name='kick')\n"
+            "async def remove_member(interaction, member, guild, bot_member):\n"
+            "    await member.kick()\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("Команда /kick не має повного захисту" in error for error in errors))
+
+    def test_rejects_renamed_kick_even_when_unregistered_helper_has_same_name(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nasync def kick():\n"
+            "    return None\n"
+            "@bot.tree.command(name='kick')\n"
+            "async def remove_member(interaction, member, guild, bot_member):\n"
+            "    await member.kick()\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("Команда /kick не має повного захисту" in error for error in errors))
+
+    def test_rejects_renamed_kick_with_positional_app_commands_alias(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\n@app_commands.command('kick')\n"
+            "async def remove_member(interaction, member, guild, bot_member):\n"
+            "    await member.kick()\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("Команда /kick не має повного захисту" in error for error in errors))
+
     def test_rejects_clear_without_old_message_specific_fallback(self):
         files = self.valid_files()
         files["main.py"] += (
