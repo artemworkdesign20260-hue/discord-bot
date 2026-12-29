@@ -569,6 +569,14 @@ async def mark_invalid_interrupted_render_orders_for_manual_review():
                        CASE
                            WHEN jsonb_typeof(candidate.payload) IS DISTINCT FROM 'object'
                                THEN 'payload_not_object'
+                           WHEN candidate.payload->>'error_stage' = 'github_publish'
+                                AND jsonb_typeof(candidate.payload->'project_repo_path') = 'string'
+                                AND COALESCE(BTRIM(candidate.payload->>'project_repo_path'), '') <> ''
+                                AND candidate.payload->>'project_repo_path' = BTRIM(candidate.payload->>'project_repo_path')
+                                AND jsonb_typeof(candidate.payload->'project_branch') = 'string'
+                                AND COALESCE(BTRIM(candidate.payload->>'project_branch'), '') <> ''
+                                AND candidate.payload->>'project_branch' = BTRIM(candidate.payload->>'project_branch')
+                               THEN 'github_publication_requires_verification'
                            WHEN NOT (candidate.payload ?| ARRAY[
                                'render_service_name', 'render_service_id', 'project_repo_path', 'project_branch'
                            ])
