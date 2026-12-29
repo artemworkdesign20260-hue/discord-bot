@@ -768,7 +768,19 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 "'error_stage', 'github_publish', "
                 "'project_repo_path', 'generated_projects/order_8', "
                 "'project_branch', 'generated-projects/order_8', "
-                "'project_commit_sha', repeat('1', 40)))"
+                "'project_commit_sha', repeat('1', 40))), "
+                "(9, 'INTERRUPTED', jsonb_build_object("
+                "'error_stage', 'github_publish', "
+                "'project_repo_path', 'generated_projects/order_9', "
+                "'project_branch', 'generated-projects/order_9', "
+                "'project_commit_sha', repeat('9', 40), "
+                "'github_publication_verification_claim_until_epoch', repeat('9', 100))), "
+                "(10, 'INTERRUPTED', jsonb_build_object("
+                "'error_stage', 'github_publish', "
+                "'project_repo_path', 'generated_projects/order_10', "
+                "'project_branch', 'generated-projects/order_10', "
+                "'project_commit_sha', repeat('a', 40), "
+                "'github_publication_verification_claim_until_epoch', 'malformed'))"
             )
 
             claim_sql = production_query(
@@ -793,11 +805,13 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
             second_claim = await second.fetchrow(claim_sql, now_epoch, 180)
             self.assertEqual(second_claim["order_id"], 2)
 
-            # Order 3 has an active lease; malformed checkpoints, unrelated
-            # error stages, and completed orders must never be claimed.
+            # An oversized numeric lease and malformed lease are treated as
+            # expired instead of causing bigint overflow or blocking the worker.
             self.assertTrue(await second.fetchval(pending_sql))
-            leased_or_invalid = await second.fetchrow(claim_sql, now_epoch, 180)
-            self.assertIsNone(leased_or_invalid)
+            oversized = await second.fetchrow(claim_sql, now_epoch, 180)
+            self.assertEqual(oversized["order_id"], 9)
+            malformed = await second.fetchrow(claim_sql, now_epoch, 180)
+            self.assertEqual(malformed["order_id"], 10)
 
             await first.execute("ROLLBACK")
             retried = await second.fetchrow(claim_sql, now_epoch, 180)
@@ -808,9 +822,9 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 "jsonb_build_object("
                 "'github_publication_verified', TRUE, "
                 "'github_publication_verification_status', 'verified') "
-                "WHERE order_id IN (1, 2)"
+                "WHERE order_id IN (1, 2, 9, 10)"
             )
-            # The only remaining structurally valid candidate is still leased.
+            # Order 3 has the only remaining structurally valid active lease.
             self.assertTrue(await second.fetchval(pending_sql))
             await second.execute(
                 "UPDATE grox_orders SET payload = payload || "
