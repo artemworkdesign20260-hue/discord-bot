@@ -72,6 +72,11 @@ class GitHubPublicationRecoveryTests(unittest.TestCase):
         self.assertIn("payload->>'project_commit_sha' = $3", source)
         self.assertIn("payload->>'project_branch' = $7", source)
 
+    def test_worker_keeps_bounded_loop_awake_for_remaining_checkpoints(self):
+        source = function_source("recover_uncertain_github_publications")
+        self.assertIn("pending = await connection.fetchval(", source)
+        self.assertIn("return bool(pending)", source)
+
 
 if __name__ == "__main__":
     unittest.main()
