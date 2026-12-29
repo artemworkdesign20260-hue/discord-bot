@@ -1387,8 +1387,13 @@ async def recover_uncertain_github_publications():
                   AND COALESCE(payload->>'github_publication_verification_status', '')
                       NOT IN ('verified', 'not_matched', 'invalid_checkpoint')
                   AND CASE
-                        WHEN payload->>'github_publication_verification_claim_until_epoch' ~ '^[0-9]+$'
-                        THEN (payload->>'github_publication_verification_claim_until_epoch')::bigint
+                        WHEN COALESCE(payload->>'github_publication_verification_claim_until_epoch', '') <> ''
+                         AND translate(
+                               payload->>'github_publication_verification_claim_until_epoch',
+                               '0123456789', ''
+                             ) = ''
+                         AND length(payload->>'github_publication_verification_claim_until_epoch') <= 18
+                        THEN (payload->>'github_publication_verification_claim_until_epoch')::numeric
                         ELSE 0
                       END <= $1
                 ORDER BY order_id ASC
