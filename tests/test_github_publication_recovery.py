@@ -66,7 +66,7 @@ class GitHubPublicationRecoveryTests(unittest.TestCase):
 
         self.assertIn("payload->>'github_publication_verify_claim_until_epoch' = $2", source)
         self.assertIn("payload->>'project_commit_sha' = $3", source)
-        self.assertIn("'github_branch_missing_or_sha_mismatch'", source)
+        self.assertIn("'github_branch_ref_non_match'", source)
         self.assertIn("'invalid_persisted_github_checkpoint'", source)
 
     def test_render_quarantine_excludes_well_formed_github_publication_checkpoint(self):
