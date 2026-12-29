@@ -27,6 +27,15 @@ class GitHubPublicationRecoveryTests(unittest.TestCase):
         self.assertIn("FOR UPDATE SKIP LOCKED", source)
         self.assertIn("github_publication_verification_claim_until_epoch", source)
 
+    def test_claim_query_treats_malformed_and_oversized_lease_values_as_expired(self):
+        source = function_source("recover_uncertain_github_publications")
+        self.assertIn("translate(", source)
+        self.assertIn("'0123456789'", source)
+        self.assertIn("length(payload->>'github_publication_verification_claim_until_epoch') <= 18", source)
+        self.assertIn("THEN (payload->>'github_publication_verification_claim_until_epoch')::numeric", source)
+        self.assertIn("ELSE 0", source)
+        self.assertNotIn("github_publication_verification_claim_until_epoch')::bigint", source)
+
     def test_verifier_uses_read_only_helper_and_never_republishes_or_deploys(self):
         source = function_source("recover_uncertain_github_publications")
         self.assertIn("verify_branch_commit_read_only(", source)
