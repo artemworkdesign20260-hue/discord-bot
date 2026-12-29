@@ -8330,9 +8330,9 @@ async def build_and_deploy_software_bot(
         )
         return False
 
-    # Notify before persisting the Render identity. If Discord rejects the
-    # progress message, no recovery checkpoint is written for a service that
-    # has not yet been created. After the checkpoint, proceed directly to POST.
+    # Notify before persisting the Render identity. If this task is cancelled
+    # during the Discord await, no recovery checkpoint is left for a service
+    # that has not yet been created. After the checkpoint, proceed directly to POST.
     await notify_order_progress(thread, "☁️ **Створюю окремий Render-сервіс...**")
 
     # Persist the stable Render identity only after the sandbox has passed.
