@@ -144,7 +144,10 @@ async def run_generated_project_self_test(
                 or matching.get("display_title") != expected_title
                 or matching.get("head_branch") != "main"
             ):
-                raise RuntimeError("GitHub sandbox run identity changed during status polling.")
+                raise ValueError(
+                    "GitHub sandbox run identity changed during status polling; "
+                    "manual review is required."
+                )
             if matching.get("status") == "completed":
                 return {
                     "success": matching.get("conclusion") == "success",
@@ -178,25 +181,28 @@ async def run_generated_project_self_test(
                     and run.get("head_branch") == "main"
                 )
                 if len(matches) > 1:
-                    raise RuntimeError(
+                    raise ValueError(
                         "Multiple GitHub sandbox runs match the same persisted request ID; "
-                        "refusing to choose an ambiguous result."
+                        "manual review is required."
                     )
                 # Inspect every page before accepting a match so a duplicate
                 # request ID on a later page cannot be silently ignored.
                 if len(runs) < 100:
                     break
             else:
-                raise RuntimeError(
+                raise ValueError(
                     "GitHub sandbox run lookup reached its 20-page safety limit; "
-                    "refusing to assume the persisted request has no run."
+                    "manual review is required because the run identity is unresolved."
                 )
 
             matching = matches[0] if matches else None
             if matching is not None:
                 run_id = matching.get("id")
                 if not isinstance(run_id, int) or isinstance(run_id, bool) or run_id <= 0:
-                    raise RuntimeError("GitHub sandbox run response omitted a valid run ID.")
+                    raise ValueError(
+                        "GitHub sandbox run response omitted a valid run ID; "
+                        "manual review is required."
+                    )
                 observed_run_id = run_id
                 if matching.get("status") == "completed":
                     return {
