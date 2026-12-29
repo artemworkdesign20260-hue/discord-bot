@@ -68,6 +68,9 @@ def load_build_function(state, *, readiness=True, publish_error=None,
 
     async def notify(_thread, message):
         state["notifications"].append(message)
+        state.setdefault("progress_at_save", []).append(
+            list(state.get("snapshots", []))
+        )
 
     async def retry_send(target, message):
         state["notifications"].append(message)
@@ -313,6 +316,9 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
             await function(self.make_order(), FakeThread())
 
         self.assertGreaterEqual(len(state["snapshots"]), 1)
+        publish_notice = "📦 **Публікую перевірені файли в GitHub...**"
+        notice_index = state["notifications"].index(publish_notice)
+        self.assertLess(notice_index, len(state["notifications"]))
         checkpoint = state["snapshots"][0]
         self.assertTrue(checkpoint["project_repo_path"])
         self.assertTrue(checkpoint["project_branch"])
