@@ -275,3 +275,57 @@ async def publish_files_atomically(
         "branch": branch,
         "branch_created": not branch_exists,
     }
+
+
+async def verify_branch_commit_read_only(
+    session,
+    api_url: str,
+    headers: dict[str, str],
+    repo: str,
+    branch: str,
+    expected_commit_sha: str,
+) -> bool:
+    """Return whether a branch points at the expected commit, using GET only.
+
+    A missing branch or a different SHA is a verified non-match. Transport,
+    authorization, server, or malformed-response failures raise so callers
+    must leave the order in manual review rather than infer a result.
+    """
+    branch = validate_git_branch_name(branch)
+    if not isinstance(repo, str) or not re.fullmatch(
+        r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo
+    ):
+        raise ValueError("Некоректний GitHub repository.")
+    if not isinstance(expected_commit_sha, str) or not re.fullmatch(
+        r"[a-f0-9]{40}", expected_commit_sha
+    ):
+        raise ValueError("Некоректний очікуваний SHA коміту GitHub.")
+
+    url = (
+        f"{api_url.rstrip('/')}/repos/{repo}/git/ref/heads/"
+        f"{quote(branch, safe='/')}"
+    )
+    async with session.get(url, headers=headers) as response:
+        if response.status == 404:
+            return False
+        if response.status != 200:
+            raise RuntimeError(
+                f"GitHub read-only ref verification failed (HTTP {response.status})."
+            )
+        try:
+            import json
+            payload = json.loads(await response.text())
+        except (ValueError, TypeError) as error:
+            raise RuntimeError(
+                "GitHub read-only ref verification returned invalid JSON."
+            ) from error
+
+    if not isinstance(payload, dict):
+        raise RuntimeError("GitHub read-only ref verification returned an invalid object.")
+    obj = payload.get("object")
+    if not isinstance(obj, dict):
+        raise RuntimeError("GitHub read-only ref verification omitted the ref object.")
+    actual_sha = obj.get("sha")
+    if not isinstance(actual_sha, str) or not re.fullmatch(r"[a-f0-9]{40}", actual_sha):
+        raise RuntimeError("GitHub read-only ref verification omitted a valid commit SHA.")
+    return actual_sha == expected_commit_sha
