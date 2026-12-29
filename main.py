@@ -6831,13 +6831,19 @@ def validate_generated_project(
                     )
                 ):
                     continue
-                for keyword in decorator.keywords:
-                    if (
-                        keyword.arg == "name"
-                        and isinstance(keyword.value, ast.Constant)
-                        and isinstance(keyword.value.value, str)
-                    ):
-                        names.add(keyword.value.value.casefold())
+                explicit_name = next(
+                    (
+                        keyword.value
+                        for keyword in decorator.keywords
+                        if keyword.arg == "name"
+                    ),
+                    decorator.args[0] if decorator.args else None,
+                )
+                if (
+                    isinstance(explicit_name, ast.Constant)
+                    and isinstance(explicit_name.value, str)
+                ):
+                    names.add(explicit_name.value.casefold())
             return names
 
 
