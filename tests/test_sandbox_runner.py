@@ -293,6 +293,28 @@ class SandboxDispatchTests(unittest.IsolatedAsyncioTestCase):
                     )
                 self.assertEqual([call[0] for call in session.calls], ["GET"])
 
+    async def test_observe_only_rejects_boolean_id_during_direct_poll(self):
+        clock = FakeClock()
+        in_progress = {
+            "event": "repository_dispatch",
+            "name": "Grox sandbox self-test",
+            "display_title": f"Grox sandbox self-test {REQUEST}",
+            "head_branch": "main",
+            "status": "in_progress",
+            "id": 1,
+        }
+        changed = dict(in_progress, id=True, status="completed", conclusion="success")
+        session = FakeSession(get_responses=[
+            FakeResponse(200, {"workflow_runs": [in_progress]}),
+            FakeResponse(200, changed),
+        ])
+        with self.assertRaisesRegex(ValueError, "identity changed"):
+            await run_generated_project_self_test(
+                session, API, HEADERS, REPO, BRANCH, PATH, COMMIT, REQUEST,
+                dispatch=False, sleep=clock.sleep, monotonic=clock.monotonic,
+            )
+        self.assertEqual([call[0] for call in session.calls], ["GET", "GET"])
+
     async def test_observe_only_quarantines_changed_run_identity(self):
         clock = FakeClock()
         in_progress = {
