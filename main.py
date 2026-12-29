@@ -813,6 +813,38 @@ async def verify_uncertain_github_publications():
         except Exception:
             pass
         raise
+    except ValueError as error:
+        try:
+            async with db_pool.acquire() as connection:
+                await connection.execute(
+                    """
+                    UPDATE grox_orders
+                    SET payload = (payload - 'github_publication_verify_claim_until_epoch')
+                        || jsonb_build_object(
+                            'github_publication_manual_review', TRUE,
+                            'github_publication_manual_review_reason', 'invalid_persisted_github_checkpoint',
+                            'github_publication_manual_review_at', NOW()
+                        ),
+                        updated_at = NOW()
+                    WHERE order_id = $1
+                      AND status IN ('INTERRUPTED', 'ERROR')
+                      AND payload->>'github_publication_verify_claim_until_epoch' = $2
+                      AND payload->>'error_stage' = 'github_publish'
+                    """,
+                    order_id,
+                    claim_until_epoch,
+                )
+        except Exception as review_error:
+            print(
+                f"[GITHUB RECOVERY] Could not quarantine invalid checkpoint for order "
+                f"#{order_id} ({type(review_error).__name__}); lease will expire."
+            )
+            return True
+        print(
+            f"[GITHUB RECOVERY] Order #{order_id} has an invalid persisted GitHub "
+            f"checkpoint ({type(error).__name__}); manual review required."
+        )
+        return False
     except Exception as error:
         try:
             await release_claim()
