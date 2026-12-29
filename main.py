@@ -1760,12 +1760,14 @@ async def reserve_generated_discord_token(order_id: int, token: str, bot_id: str
 
 
 async def release_orphaned_generated_discord_tokens() -> int:
-    """Release reservations only for orders that provably never reached Render creation.
+    """Release reservations only when no durable publication or Render identity exists.
 
-    The Render service name is persisted before the create request. Therefore an
-    order with no persisted service name or ID cannot have created a service
-    through the current deployment flow, and its one-time token reservation
-    can be safely reclaimed after a process interruption.
+    The Render service name is persisted before the create request. However,
+    a GitHub project path/branch is also persisted before the first publication
+    write. A timeout or process restart after that checkpoint can leave the
+    GitHub ref outcome uncertain even when no Render identity exists. Keep the
+    token reservation for every such project checkpoint until manual recovery;
+    only orders with neither publication nor Render identity are reclaimable.
     """
     if db_pool is None:
         raise RuntimeError("Grox database is not initialized.")
@@ -1779,6 +1781,11 @@ async def release_orphaned_generated_discord_tokens() -> int:
               AND orders.status IN ('INTERRUPTED', 'ERROR')
               AND COALESCE(orders.payload->>'render_service_name', '') = ''
               AND COALESCE(orders.payload->>'render_service_id', '') = ''
+              -- GitHub publication intent is checkpointed before the first
+              -- ref write. Even without a commit SHA, the branch may have
+              -- been published before a timeout/restart; do not free its token.
+              AND COALESCE(BTRIM(orders.payload->>'project_repo_path'), '') = ''
+              AND COALESCE(BTRIM(orders.payload->>'project_branch'), '') = ''
             """
         )
     return int(result.rsplit(" ", 1)[-1])
