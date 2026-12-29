@@ -69,6 +69,29 @@ class GitHubPublicationRecoveryTests(unittest.TestCase):
         self.assertIn("'github_branch_ref_non_match'", source)
         self.assertIn("'invalid_persisted_github_checkpoint'", source)
 
+    def test_save_order_preserves_database_owned_github_recovery_metadata(self):
+        _, function, _ = load_function_source("save_order")
+        sql_literals = [
+            node.value for node in ast.walk(function)
+            if isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and "github_publication_verified" in node.value
+        ]
+        self.assertTrue(sql_literals)
+        query = sql_literals[0]
+        for field in (
+            "github_publication_verify_claim_until_epoch",
+            "github_publication_verified",
+            "github_publication_verified_sha",
+            "github_publication_verified_at",
+            "github_publication_token_required",
+            "github_publication_manual_review",
+            "github_publication_manual_review_reason",
+            "github_publication_manual_review_at",
+        ):
+            with self.subTest(field=field):
+                self.assertIn(f"grox_orders.payload->'{field}'", query)
+
     def test_render_quarantine_excludes_well_formed_github_publication_checkpoint(self):
         _, function, _ = load_function_source(
             "mark_invalid_interrupted_render_orders_for_manual_review"
