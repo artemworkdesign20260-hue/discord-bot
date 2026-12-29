@@ -77,6 +77,9 @@ def load_build_function(state, *, readiness=True, publish_error=None,
 
     async def save_order(order):
         state["save_calls"] = state.get("save_calls", 0) + 1
+        state.setdefault("progress_messages_at_save", []).append(
+            list(state["notifications"])
+        )
         state.setdefault("snapshots", []).append({
             "project_repo_path": order.project_repo_path,
             "project_branch": order.project_branch,
@@ -317,8 +320,7 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
 
         self.assertGreaterEqual(len(state["snapshots"]), 1)
         publish_notice = "📦 **Публікую перевірені файли в GitHub...**"
-        notice_index = state["notifications"].index(publish_notice)
-        self.assertLess(notice_index, len(state["notifications"]))
+        self.assertIn(publish_notice, state["progress_messages_at_save"][0])
         checkpoint = state["snapshots"][0]
         self.assertTrue(checkpoint["project_repo_path"])
         self.assertTrue(checkpoint["project_branch"])
