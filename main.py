@@ -1654,7 +1654,8 @@ async def recover_interrupted_sandbox_checkpoints():
                       OR translate(payload->>'sandbox_recovery_claim_until_epoch', '0123456789', '') <> ''
                       OR length(payload->>'sandbox_recovery_claim_until_epoch') > 18
                       OR CASE
-                          WHEN translate(payload->>'sandbox_recovery_claim_until_epoch', '0123456789', '') = ''
+                          WHEN COALESCE(payload->>'sandbox_recovery_claim_until_epoch', '') <> ''
+                               AND translate(payload->>'sandbox_recovery_claim_until_epoch', '0123456789', '') = ''
                                AND length(payload->>'sandbox_recovery_claim_until_epoch') <= 18
                           THEN (payload->>'sandbox_recovery_claim_until_epoch')::bigint < $1
                           ELSE FALSE
