@@ -6812,11 +6812,9 @@ def validate_generated_project(
                     return True
             return False
 
-        # Resolve explicit application-command names as aliases of their
-        # Python handler names. Otherwise @bot.tree.command(name="kick")
-        # on a function named kick_member bypasses the kick safety checks.
-        for candidate in list(function_map.values()):
-            for decorator in candidate.decorator_list:
+        def registered_command_names(handler_node):
+            names = set()
+            for decorator in handler_node.decorator_list:
                 if not isinstance(decorator, ast.Call):
                     continue
                 decorator_path = attribute_path(decorator.func)
@@ -6834,47 +6832,52 @@ def validate_generated_project(
                         and isinstance(keyword.value, ast.Constant)
                         and isinstance(keyword.value.value, str)
                     ):
-                        function_map.setdefault(keyword.value.value.casefold(), candidate)
+                        names.add(keyword.value.value.casefold())
+            return names
+
 
         for command_name, action_name, permission_name in (
             ("kick", "kick", "kick_members"),
             ("ban", "ban", "ban_members"),
         ):
-            handler = function_map.get(command_name)
-            if handler is None:
-                continue
-            performs_action = any(
-                isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Attribute)
-                and node.func.attr == action_name
-                for node in ast.walk(handler)
-            )
-            if not performs_action:
-                continue
-            missing = []
-            if not has_attribute(
-                handler, f"interaction.user.guild_permissions.{permission_name}"
-            ):
-                missing.append("actor permission")
-            if not has_attribute(
-                handler, f"bot_member.guild_permissions.{permission_name}"
-            ):
-                missing.append("bot permission")
-            if not has_role_hierarchy_guard(
-                handler, "member.top_role", "bot_member.top_role"
-            ):
-                missing.append("bot role hierarchy")
-            if not has_role_hierarchy_guard(
-                handler, "member.top_role", "interaction.user.top_role"
-            ):
-                missing.append("actor role hierarchy")
-            if not has_protection_tuple(handler):
-                missing.append("self/owner/bot protection")
-            if missing:
-                errors.append(
-                    f"Команда /{command_name} не має повного захисту: "
-                    + ", ".join(missing) + "."
+            handlers = [
+                candidate for candidate in function_map.values()
+                if candidate.name == command_name
+                or command_name in registered_command_names(candidate)
+            ]
+            for handler in handlers:
+                performs_action = any(
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == action_name
+                    for node in ast.walk(handler)
                 )
+                if not performs_action:
+                    continue
+                missing = []
+                if not has_attribute(
+                    handler, f"interaction.user.guild_permissions.{permission_name}"
+                ):
+                    missing.append("actor permission")
+                if not has_attribute(
+                    handler, f"bot_member.guild_permissions.{permission_name}"
+                ):
+                    missing.append("bot permission")
+                if not has_role_hierarchy_guard(
+                    handler, "member.top_role", "bot_member.top_role"
+                ):
+                    missing.append("bot role hierarchy")
+                if not has_role_hierarchy_guard(
+                    handler, "member.top_role", "interaction.user.top_role"
+                ):
+                    missing.append("actor role hierarchy")
+                if not has_protection_tuple(handler):
+                    missing.append("self/owner/bot protection")
+                if missing:
+                    errors.append(
+                        f"Команда /{command_name} не має повного захисту: "
+                        + ", ".join(missing) + "."
+                    )
 
         clear_handler = function_map.get("clear")
         if clear_handler is not None:
