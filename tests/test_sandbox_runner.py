@@ -263,7 +263,7 @@ class SandboxDispatchTests(unittest.IsolatedAsyncioTestCase):
             FakeResponse(200, {"workflow_runs": [duplicate]}),
         ])
 
-        with self.assertRaisesRegex(RuntimeError, "Multiple GitHub sandbox runs"):
+        with self.assertRaisesRegex(ValueError, "Multiple GitHub sandbox runs"):
             await run_generated_project_self_test(
                 session, API, HEADERS, REPO, BRANCH, PATH, COMMIT, REQUEST,
                 dispatch=False, sleep=clock.sleep, monotonic=clock.monotonic,
@@ -272,6 +272,49 @@ class SandboxDispatchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([call[0] for call in session.calls], ["GET", "GET"])
         self.assertIn("page=2", session.calls[1][1])
 
+    async def test_observe_only_quarantines_matching_run_with_invalid_id(self):
+        for invalid_id in (None, 0, -1, True, "123"):
+            with self.subTest(run_id=invalid_id):
+                session = FakeSession(get_responses=[
+                    FakeResponse(200, {"workflow_runs": [{
+                        "event": "repository_dispatch",
+                        "name": "Grox sandbox self-test",
+                        "display_title": f"Grox sandbox self-test {REQUEST}",
+                        "head_branch": "main",
+                        "status": "completed",
+                        "conclusion": "success",
+                        "id": invalid_id,
+                    }]}),
+                ])
+                with self.assertRaisesRegex(ValueError, "valid run ID"):
+                    await run_generated_project_self_test(
+                        session, API, HEADERS, REPO, BRANCH, PATH, COMMIT, REQUEST,
+                        dispatch=False,
+                    )
+                self.assertEqual([call[0] for call in session.calls], ["GET"])
+
+    async def test_observe_only_quarantines_changed_run_identity(self):
+        clock = FakeClock()
+        in_progress = {
+            "event": "repository_dispatch",
+            "name": "Grox sandbox self-test",
+            "display_title": f"Grox sandbox self-test {REQUEST}",
+            "head_branch": "main",
+            "status": "in_progress",
+            "id": 796,
+        }
+        changed = dict(in_progress, id=797)
+        session = FakeSession(get_responses=[
+            FakeResponse(200, {"workflow_runs": [in_progress]}),
+            FakeResponse(200, changed),
+        ])
+        with self.assertRaisesRegex(ValueError, "identity changed"):
+            await run_generated_project_self_test(
+                session, API, HEADERS, REPO, BRANCH, PATH, COMMIT, REQUEST,
+                dispatch=False, sleep=clock.sleep, monotonic=clock.monotonic,
+            )
+        self.assertEqual([call[0] for call in session.calls], ["GET", "GET"])
+
     async def test_observe_only_fails_closed_at_run_lookup_page_limit(self):
         clock = FakeClock()
         full_page = [{"id": index} for index in range(100)]
@@ -279,7 +322,7 @@ class SandboxDispatchTests(unittest.IsolatedAsyncioTestCase):
             FakeResponse(200, {"workflow_runs": full_page})
             for _ in range(20)
         ])
-        with self.assertRaisesRegex(RuntimeError, "20-page safety limit"):
+        with self.assertRaisesRegex(ValueError, "20-page safety limit"):
             await run_generated_project_self_test(
                 session, API, HEADERS, REPO, BRANCH, PATH, COMMIT, REQUEST,
                 dispatch=False, timeout_seconds=1, poll_interval=1,
