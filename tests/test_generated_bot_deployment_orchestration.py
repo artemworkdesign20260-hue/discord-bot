@@ -43,7 +43,7 @@ class FakeCreationError(Exception):
 
 
 def load_build_function(state, *, readiness=True, publish_error=None,
-                        render_error=None, persist_error_on_call=None, notify_error=False,
+                        render_error=None, persist_error_on_call=None, notify_cancel=False,
                         generated_groq_key=None, request_token_value=("separate-discord-token", "123456789012345678"),
                         bot2=False, sandbox_result=None, database_required=False):
     source_path = Path(__file__).resolve().parents[1] / "main.py"
@@ -70,8 +70,8 @@ def load_build_function(state, *, readiness=True, publish_error=None,
         state["notifications"].append(message)
         if "Створюю окремий Render-сервіс..." in message:
             state["events"].append(("notify_render_start",))
-            if notify_error:
-                raise RuntimeError("Discord progress notification failed")
+            if notify_cancel:
+                raise __import__("asyncio").CancelledError()
         state.setdefault("progress_at_save", []).append(
             list(state.get("snapshots", []))
         )
@@ -236,12 +236,12 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
         self.assertLess(notify_index, render_checkpoint_index)
         self.assertLess(render_checkpoint_index, names.index("deploy"))
 
-    async def test_failed_render_progress_notification_does_not_checkpoint_uncreated_service(self):
+    async def test_cancellation_during_render_progress_notification_does_not_checkpoint_uncreated_service(self):
         state = {"events": [], "notifications": []}
-        function = load_build_function(state, notify_error=True)
+        function = load_build_function(state, notify_cancel=True)
         order = self.make_order()
 
-        with self.assertRaisesRegex(RuntimeError, "Discord progress notification failed"):
+        with self.assertRaises(__import__("asyncio").CancelledError):
             await function(order, FakeThread())
 
         self.assertIsNone(order.render_service_name)
