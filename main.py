@@ -2196,7 +2196,28 @@ async def save_order(order: Order):
                             'sandbox_recovery_manual_review_reason',
                                 grox_orders.payload->'sandbox_recovery_manual_review_reason',
                             'sandbox_recovery_manual_review_at',
-                                grox_orders.payload->'sandbox_recovery_manual_review_at'
+                                grox_orders.payload->'sandbox_recovery_manual_review_at',
+                            -- GitHub publication verification and its lease are
+                            -- DB-owned checkpoints; stale Order snapshots must
+                            -- never erase them.
+                            'github_publication_verify_claim_until_epoch',
+                                grox_orders.payload->'github_publication_verify_claim_until_epoch',
+                            'github_publication_verified',
+                                grox_orders.payload->'github_publication_verified',
+                            'github_publication_verified_sha',
+                                grox_orders.payload->'github_publication_verified_sha',
+                            'github_publication_verified_at',
+                                grox_orders.payload->'github_publication_verified_at',
+                            'github_publication_token_required',
+                                grox_orders.payload->'github_publication_token_required',
+                            'github_publication_verification_result',
+                                grox_orders.payload->'github_publication_verification_result',
+                            'github_publication_manual_review',
+                                grox_orders.payload->'github_publication_manual_review',
+                            'github_publication_manual_review_reason',
+                                grox_orders.payload->'github_publication_manual_review_reason',
+                            'github_publication_manual_review_at',
+                                grox_orders.payload->'github_publication_manual_review_at'
                             )),
                             '{status}',
                             to_jsonb(CASE
