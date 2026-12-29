@@ -874,6 +874,30 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(persisted["project_repo_path"], "generated_projects/new_path")
             self.assertIsNone(persisted["verification_status"])
             self.assertEqual(persisted["claim"], "1234567890")
+
+            # The same compare-and-set succeeds when the persisted identity
+            # still matches the worker's checkpoint.
+            accepted = await connection.execute(
+                final_update_sql,
+                1,
+                "1234567890",
+                "a" * 40,
+                True,
+                "verified",
+                "github_published_token_required",
+                "generated-projects/order_1",
+                "generated_projects/new_path",
+            )
+            self.assertTrue(accepted.endswith(" 1"))
+            verified = await connection.fetchrow(
+                "SELECT payload->>'github_publication_verification_status' AS verification_status, "
+                "payload->>'github_publication_verification_claim_until_epoch' AS claim, "
+                "payload->>'render_recovery_manual_review' AS manual_review "
+                "FROM grox_orders WHERE order_id = 1"
+            )
+            self.assertEqual(verified["verification_status"], "verified")
+            self.assertIsNone(verified["claim"])
+            self.assertEqual(verified["manual_review"], "true")
         finally:
             await connection.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
             await connection.close()
