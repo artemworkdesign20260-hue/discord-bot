@@ -883,7 +883,7 @@ async def verify_uncertain_github_publications():
             SET payload = (payload - 'github_publication_verify_claim_until_epoch')
                 || jsonb_build_object(
                     'github_publication_manual_review', TRUE,
-                    'github_publication_manual_review_reason', 'github_branch_missing_or_sha_mismatch',
+                    'github_publication_manual_review_reason', 'github_branch_ref_non_match',
                     'github_publication_manual_review_at', NOW(),
                     'github_publication_verification_result', 'non_match'
                 ),
@@ -913,8 +913,8 @@ async def verify_uncertain_github_publications():
         )
     else:
         print(
-            f"[GITHUB RECOVERY] Order #{order_id} branch is missing or points "
-            "to a different commit; manual review required."
+            f"[GITHUB RECOVERY] Order #{order_id} GitHub ref verification returned "
+            "a non-match; manual review required."
         )
     return False
 
