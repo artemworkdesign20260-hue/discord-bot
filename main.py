@@ -15,7 +15,7 @@ from urllib.parse import quote
 
 import aiohttp
 from google import genai
-from github_atomic_publish import publish_files_atomically, generated_project_branch, GitHubPublicationOutcomeUncertain
+from github_atomic_publish import publish_files_atomically, generated_project_branch, GitHubPublicationOutcomeUncertain, verify_branch_commit_read_only
 from sandbox_runner import run_generated_project_self_test, validate_sandbox_reference
 from groq_retry import is_groq_tpm_limit_error, is_retryable_groq_error, parse_retry_delay_seconds
 from project_generation import generate_discord_project
@@ -589,6 +589,20 @@ async def mark_invalid_interrupted_render_orders_for_manual_review():
                       candidate.payload->'render_recovery_manual_review',
                       'false'::jsonb
                   ) <> 'true'::jsonb
+                  -- A well-formed uncertain GitHub publication belongs to the
+                  -- read-only GitHub verifier, not the generic Render quarantine.
+                  AND NOT (
+                      jsonb_typeof(candidate.payload) = 'object'
+                      AND candidate.payload->>'error_stage' = 'github_publish'
+                      AND jsonb_typeof(candidate.payload->'project_repo_path') = 'string'
+                      AND COALESCE(BTRIM(candidate.payload->>'project_repo_path'), '') <> ''
+                      AND candidate.payload->>'project_repo_path' = BTRIM(candidate.payload->>'project_repo_path')
+                      AND jsonb_typeof(candidate.payload->'project_branch') = 'string'
+                      AND COALESCE(BTRIM(candidate.payload->>'project_branch'), '') <> ''
+                      AND candidate.payload->>'project_branch' = BTRIM(candidate.payload->>'project_branch')
+                      AND jsonb_typeof(candidate.payload->'project_commit_sha') = 'string'
+                      AND COALESCE(candidate.payload->>'project_commit_sha', '') ~ '^[a-f0-9]{40}$'
+                  )
                   AND (
                       jsonb_typeof(candidate.payload) IS DISTINCT FROM 'object'
                       OR (
@@ -673,17 +687,266 @@ async def mark_invalid_interrupted_render_orders_for_manual_review():
     return len(rows)
 
 
+async def verify_uncertain_github_publications():
+    """Verify persisted uncertain GitHub refs without publishing or deploying anything.
+
+    A matching SHA is recorded as verified, but the order remains incomplete:
+    the raw Discord bot token is intentionally not persisted and must be
+    supplied again through the private token flow before deployment can resume.
+    """
+    if db_pool is None or not GITHUB_TOKEN or not GITHUB_REPO:
+        return False
+
+    repo = validate_github_repo(GITHUB_REPO)
+    headers = {
+        "Authorization": f"Bearer {GITHUB_TOKEN}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+    now_epoch = int(time.time())
+    claim_seconds = 90
+
+    async with db_pool.acquire() as connection:
+        row = await connection.fetchrow(
+            """
+            WITH candidate AS (
+                SELECT order_id
+                FROM grox_orders
+                WHERE status IN ('INTERRUPTED', 'ERROR')
+                  AND jsonb_typeof(payload) = 'object'
+                  AND payload->>'error_stage' = 'github_publish'
+                  AND jsonb_typeof(payload->'project_repo_path') = 'string'
+                  AND COALESCE(BTRIM(payload->>'project_repo_path'), '') <> ''
+                  AND payload->>'project_repo_path' = BTRIM(payload->>'project_repo_path')
+                  AND jsonb_typeof(payload->'project_branch') = 'string'
+                  AND COALESCE(BTRIM(payload->>'project_branch'), '') <> ''
+                  AND payload->>'project_branch' = BTRIM(payload->>'project_branch')
+                  AND jsonb_typeof(payload->'project_commit_sha') = 'string'
+                  AND COALESCE(payload->>'project_commit_sha', '') ~ '^[a-f0-9]{40}$'
+                  AND COALESCE(payload->>'github_publication_verified', 'false') <> 'true'
+                  AND COALESCE(payload->>'github_publication_manual_review', 'false') <> 'true'
+                  AND CASE
+                        WHEN jsonb_typeof(payload->'github_publication_verify_claim_until_epoch') = 'number'
+                        THEN (payload->>'github_publication_verify_claim_until_epoch')::numeric
+                        ELSE 0
+                      END <= $1
+                ORDER BY order_id ASC
+                LIMIT 1
+                FOR UPDATE SKIP LOCKED
+            )
+            UPDATE grox_orders AS orders
+            SET payload = orders.payload || jsonb_build_object(
+                'github_publication_verify_claim_until_epoch', $1 + $2
+            ),
+                updated_at = NOW()
+            FROM candidate
+            WHERE orders.order_id = candidate.order_id
+            RETURNING orders.order_id, orders.payload,
+                      orders.payload->>'github_publication_verify_claim_until_epoch' AS claim_until_epoch
+            """,
+            now_epoch,
+            claim_seconds,
+        )
+
+    if row is None:
+        async with db_pool.acquire() as connection:
+            pending = await connection.fetchval(
+                """
+                SELECT EXISTS (
+                    SELECT 1
+                    FROM grox_orders
+                    WHERE status IN ('INTERRUPTED', 'ERROR')
+                      AND jsonb_typeof(payload) = 'object'
+                      AND payload->>'error_stage' = 'github_publish'
+                      AND jsonb_typeof(payload->'project_repo_path') = 'string'
+                      AND COALESCE(BTRIM(payload->>'project_repo_path'), '') <> ''
+                      AND payload->>'project_repo_path' = BTRIM(payload->>'project_repo_path')
+                      AND jsonb_typeof(payload->'project_branch') = 'string'
+                      AND COALESCE(BTRIM(payload->>'project_branch'), '') <> ''
+                      AND payload->>'project_branch' = BTRIM(payload->>'project_branch')
+                      AND jsonb_typeof(payload->'project_commit_sha') = 'string'
+                      AND COALESCE(payload->>'project_commit_sha', '') ~ '^[a-f0-9]{40}$'
+                      AND COALESCE(payload->>'github_publication_verified', 'false') <> 'true'
+                      AND COALESCE(payload->>'github_publication_manual_review', 'false') <> 'true'
+                )
+                """
+            )
+        return bool(pending)
+
+    order_id = row["order_id"]
+    payload = row["payload"]
+    if isinstance(payload, str):
+        payload = json.loads(payload)
+    if not isinstance(payload, dict):
+        raise RuntimeError("Persisted GitHub publication checkpoint is not an object.")
+    branch = payload.get("project_branch")
+    expected_sha = payload.get("project_commit_sha")
+    claim_until_epoch = str(row["claim_until_epoch"])
+
+    async def release_claim():
+        if db_pool is None:
+            return
+        async with db_pool.acquire() as connection:
+            await connection.execute(
+                """
+                UPDATE grox_orders
+                SET payload = payload - 'github_publication_verify_claim_until_epoch'
+                WHERE order_id = $1
+                  AND status IN ('INTERRUPTED', 'ERROR')
+                  AND payload->>'github_publication_verify_claim_until_epoch' = $2
+                  AND payload->>'error_stage' = 'github_publish'
+                """,
+                order_id,
+                claim_until_epoch,
+            )
+
+    try:
+        async with aiohttp.ClientSession(
+            timeout=aiohttp.ClientTimeout(total=25, connect=10, sock_read=10)
+        ) as session:
+            matches = await verify_branch_commit_read_only(
+                session, GITHUB_API_URL, headers, repo, branch, expected_sha
+            )
+    except asyncio.CancelledError:
+        try:
+            await release_claim()
+        except Exception:
+            pass
+        raise
+    except ValueError as error:
+        try:
+            async with db_pool.acquire() as connection:
+                await connection.execute(
+                    """
+                    UPDATE grox_orders
+                    SET payload = (payload - 'github_publication_verify_claim_until_epoch')
+                        || jsonb_build_object(
+                            'github_publication_manual_review', TRUE,
+                            'github_publication_manual_review_reason', 'invalid_persisted_github_checkpoint',
+                            'github_publication_manual_review_at', NOW()
+                        ),
+                        updated_at = NOW()
+                    WHERE order_id = $1
+                      AND status IN ('INTERRUPTED', 'ERROR')
+                      AND payload->>'github_publication_verify_claim_until_epoch' = $2
+                      AND payload->>'error_stage' = 'github_publish'
+                    """,
+                    order_id,
+                    claim_until_epoch,
+                )
+        except Exception as review_error:
+            print(
+                f"[GITHUB RECOVERY] Could not quarantine invalid checkpoint for order "
+                f"#{order_id} ({type(review_error).__name__}); lease will expire."
+            )
+            return True
+        print(
+            f"[GITHUB RECOVERY] Order #{order_id} has an invalid persisted GitHub "
+            f"checkpoint ({type(error).__name__}); manual review required."
+        )
+        return False
+    except Exception as error:
+        try:
+            await release_claim()
+        except Exception as release_error:
+            print(
+                f"[GITHUB RECOVERY] Could not release verification claim for order "
+                f"#{order_id} ({type(release_error).__name__}); lease will expire."
+            )
+        print(
+            f"[GITHUB RECOVERY] Read-only verification for order #{order_id} "
+            f"was inconclusive ({type(error).__name__}); no deployment was started."
+        )
+        return True
+
+    if matches:
+        update_sql = """
+            UPDATE grox_orders
+            SET payload = (payload - 'github_publication_verify_claim_until_epoch')
+                || jsonb_build_object(
+                    'github_publication_verified', TRUE,
+                    'github_publication_verified_sha', $3,
+                    'github_publication_verified_at', NOW(),
+                    'github_publication_token_required', TRUE,
+                    'github_publication_verification_result', 'exact_sha_match'
+                ),
+                updated_at = NOW()
+            WHERE order_id = $1
+              AND status IN ('INTERRUPTED', 'ERROR')
+              AND payload->>'github_publication_verify_claim_until_epoch' = $2
+              AND payload->>'error_stage' = 'github_publish'
+              AND payload->>'project_commit_sha' = $3
+        """
+    else:
+        update_sql = """
+            UPDATE grox_orders
+            SET payload = (payload - 'github_publication_verify_claim_until_epoch')
+                || jsonb_build_object(
+                    'github_publication_manual_review', TRUE,
+                    'github_publication_manual_review_reason', 'github_branch_ref_non_match',
+                    'github_publication_manual_review_at', NOW(),
+                    'github_publication_verification_result', 'non_match'
+                ),
+                updated_at = NOW()
+            WHERE order_id = $1
+              AND status IN ('INTERRUPTED', 'ERROR')
+              AND payload->>'github_publication_verify_claim_until_epoch' = $2
+              AND payload->>'error_stage' = 'github_publish'
+              AND payload->>'project_commit_sha' = $3
+        """
+
+    async with db_pool.acquire() as connection:
+        updated = await connection.execute(
+            update_sql, order_id, claim_until_epoch, expected_sha
+        )
+    if not updated.endswith(" 1"):
+        print(
+            f"[GITHUB RECOVERY] Order #{order_id} changed during read-only "
+            "verification; persisted state was not overwritten."
+        )
+        return True
+
+    if matches:
+        print(
+            f"[GITHUB RECOVERY] Order #{order_id} exact commit SHA verified. "
+            "Deployment remains stopped until a fresh Discord bot token is supplied."
+        )
+    else:
+        print(
+            f"[GITHUB RECOVERY] Order #{order_id} GitHub ref verification returned "
+            "a non-match; manual review required."
+        )
+
+    # Continue with another durable checkpoint in a separate bounded pass.
+    # If Discord is not ready yet, the startup-ready hook will schedule it later.
+    schedule_recovered_order_verification(force_followup=True)
+    return False
+
+
 async def recover_unlinked_render_services():
     """Link existing Render services in bounded, fair queue passes."""
     if db_pool is None:
         return False
+
+    # Verify uncertain GitHub checkpoints before generic Render quarantine.
+    github_verification_retry = False
+    try:
+        github_verification_retry = await verify_uncertain_github_publications()
+    except asyncio.CancelledError:
+        raise
+    except Exception as error:
+        github_verification_retry = True
+        print(
+            "[GITHUB RECOVERY] Read-only verification pass failed "
+            f"({type(error).__name__}); no deployment was started."
+        )
 
     # Interrupted orders without a persisted Render identity cannot be
     # automatically replayed safely. Quarantine them even when Render
     # credentials are unavailable, so they remain visible for manual review.
     quarantined_count = await mark_invalid_interrupted_render_orders_for_manual_review()
     if not RENDER_API_KEY or not GITHUB_REPO:
-        return False
+        return github_verification_retry
     if quarantined_count >= RENDER_RECOVERY_QUARANTINE_BATCH_SIZE:
         # Keep draining malformed rows in separate bounded task windows rather than
         # silently leaving a backlog after the finite retry loop is exhausted.
@@ -695,7 +958,7 @@ async def recover_unlinked_render_services():
     timeout = aiohttp.ClientTimeout(total=30)
     recovered_count = 0
     checked_count = 0
-    retry_needed = quarantined_count >= RENDER_RECOVERY_QUARANTINE_BATCH_SIZE
+    retry_needed = github_verification_retry or quarantined_count >= RENDER_RECOVERY_QUARANTINE_BATCH_SIZE
 
     async with aiohttp.ClientSession(timeout=timeout) as session:
         async with session.get(f"{api_url}/owners", headers=headers) as response:
@@ -1937,7 +2200,28 @@ async def save_order(order: Order):
                             'sandbox_recovery_manual_review_reason',
                                 grox_orders.payload->'sandbox_recovery_manual_review_reason',
                             'sandbox_recovery_manual_review_at',
-                                grox_orders.payload->'sandbox_recovery_manual_review_at'
+                                grox_orders.payload->'sandbox_recovery_manual_review_at',
+                            -- GitHub publication verification and its lease are
+                            -- DB-owned checkpoints; stale Order snapshots must
+                            -- never erase them.
+                            'github_publication_verify_claim_until_epoch',
+                                grox_orders.payload->'github_publication_verify_claim_until_epoch',
+                            'github_publication_verified',
+                                grox_orders.payload->'github_publication_verified',
+                            'github_publication_verified_sha',
+                                grox_orders.payload->'github_publication_verified_sha',
+                            'github_publication_verified_at',
+                                grox_orders.payload->'github_publication_verified_at',
+                            'github_publication_token_required',
+                                grox_orders.payload->'github_publication_token_required',
+                            'github_publication_verification_result',
+                                grox_orders.payload->'github_publication_verification_result',
+                            'github_publication_manual_review',
+                                grox_orders.payload->'github_publication_manual_review',
+                            'github_publication_manual_review_reason',
+                                grox_orders.payload->'github_publication_manual_review_reason',
+                            'github_publication_manual_review_at',
+                                grox_orders.payload->'github_publication_manual_review_at'
                             )),
                             '{status}',
                             to_jsonb(CASE
