@@ -201,7 +201,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
                 "    pool = await asyncpg.create_pool(DATABASE_URL)\n"
                 "    async with pool.acquire() as connection:\n"
                 "        await connection.execute('CREATE TABLE IF NOT EXISTS leads (lead_id TEXT PRIMARY KEY, status TEXT NOT NULL, review_decision TEXT, reviewed_by TEXT)')\n"
-                "        await connection.execute('CREATE TABLE IF NOT EXISTS processing_checkpoints (event_key TEXT PRIMARY KEY, state TEXT NOT NULL)')\n"
+                "        await connection.execute('CREATE TABLE IF NOT EXISTS processing_checkpoints (event_key TEXT PRIMARY KEY, state TEXT NOT NULL, lease_owner TEXT, lease_until TIMESTAMPTZ)')\n"
                 "    return pool\n"
             )
             extra += (
@@ -218,11 +218,14 @@ class GeneratedProjectValidationTests(unittest.TestCase):
                 "        for checkpoint in pending:\n"
                 "            await process_checkpoint(checkpoint)\n"
                 "async def process_checkpoint(checkpoint):\n"
+                "    claim = await pool.fetchrow(\"UPDATE processing_checkpoints SET state = 'processing', lease_owner = $2, lease_until = NOW() + INTERVAL '2 minutes' WHERE event_key = $1 AND state IN ('pending', 'processing') AND (lease_until IS NULL OR lease_until < NOW()) RETURNING event_key\", checkpoint['event_key'], 'worker-1')\n"
+                "    if claim is None:\n"
+                "        return None\n"
                 "    classified = classify_lead(checkpoint['content'])\n"
                 "    duplicate = is_duplicate_lead(checkpoint['event_key'], set())\n"
                 "    if classified and not duplicate:\n"
                 "        await pool.execute(\"INSERT INTO leads (lead_id, status) VALUES ($1, $2) ON CONFLICT DO NOTHING\", checkpoint['event_key'], 'new')\n"
-                "    await pool.execute(\"UPDATE processing_checkpoints SET state = 'processed' WHERE event_key = $1\", checkpoint['event_key'])\n"
+                "    await pool.execute(\"UPDATE processing_checkpoints SET state = 'processed' WHERE event_key = $1 AND state = 'processing' AND lease_owner = $2\", checkpoint['event_key'], 'worker-1')\n"
                 "    return checkpoint\n"
             )
             files["requirements.txt"] += "asyncpg==0.31.0\n"
@@ -451,6 +454,14 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         files["main.py"] = source
         errors = validate_generated_project(files, bot2=True, require_discord=True)
         self.assertTrue(any("реально класифікувати подію" in error for error in errors))
+
+    def test_bot2_rejects_checkpoint_processor_without_atomic_lease_claim(self):
+        files = self.bot2_files("asyncpg")
+        claim_line = "    claim = await pool.fetchrow(\\\"UPDATE processing_checkpoints SET state = 'processing', lease_owner = $2, lease_until = NOW() + INTERVAL '2 minutes' WHERE event_key = $1 AND state IN ('pending', 'processing') AND (lease_until IS NULL OR lease_until < NOW()) RETURNING event_key\\\", checkpoint['event_key'], 'worker-1')\\n"
+        self.assertIn(claim_line, files["main.py"])
+        files["main.py"] = files["main.py"].replace(claim_line, "", 1)
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("атомарно захоплювати" in error for error in errors))
 
     def test_bot2_rejects_checkpoint_processor_that_skips_classification_and_deduplication(self):
         files = self.bot2_files("asyncpg")
