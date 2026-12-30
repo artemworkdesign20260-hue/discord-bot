@@ -7787,7 +7787,7 @@ def validate_generated_project(
 
             def block_always_break(statements):
                 for statement in statements:
-                    if isinstance(statement, ast.Break):
+                    if isinstance(statement, (ast.Break, ast.Return, ast.Raise)):
                         return True
                     if isinstance(statement, ast.If):
                         truth = constant_truth(statement.test)
@@ -7802,7 +7802,10 @@ def validate_generated_project(
                             and block_always_break(statement.orelse)
                         ):
                             return True
-                    return False
+                    elif isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                        continue
+                    elif isinstance(statement, (ast.Continue, ast.Break)):
+                        return isinstance(statement, ast.Break)
                 return False
 
             def statement_exits(statement):
