@@ -8378,6 +8378,38 @@ def validate_generated_project(
             and recovery_startup_line < gateway_startup_line
         )
         recovery_function = storage_functions.get("recover_incomplete_checkpoints")
+        recovery_holds_pool_connection_during_replay = False
+        if recovery_function is not None:
+            for recovery_node in reachable_executable_nodes(recovery_function):
+                if not isinstance(recovery_node, (ast.With, ast.AsyncWith)):
+                    continue
+                acquires_pool_connection = any(
+                    isinstance(item.context_expr, ast.Call)
+                    and isinstance(item.context_expr.func, ast.Attribute)
+                    and item.context_expr.func.attr == "acquire"
+                    and isinstance(item.context_expr.func.value, ast.Name)
+                    and item.context_expr.func.value.id in {"pool", "db_pool"}
+                    for item in recovery_node.items
+                )
+                if not acquires_pool_connection:
+                    continue
+                pending_recovery_nodes = list(recovery_node.body)
+                while pending_recovery_nodes:
+                    nested = pending_recovery_nodes.pop()
+                    if isinstance(nested, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                        continue
+                    if isinstance(nested, (ast.For, ast.AsyncFor)) and any(
+                        isinstance(call, ast.Call)
+                        and isinstance(call.func, ast.Name)
+                        and call.func.id == "process_checkpoint"
+                        for statement in nested.body
+                        for call in ast.walk(statement)
+                    ):
+                        recovery_holds_pool_connection_during_replay = True
+                        break
+                    pending_recovery_nodes.extend(ast.iter_child_nodes(nested))
+                if recovery_holds_pool_connection_during_replay:
+                    break
         checkpoint_processor = storage_functions.get("process_checkpoint")
         checkpoint_processor_exists = checkpoint_processor is not None
         classifier_call_lines = []
@@ -9110,6 +9142,10 @@ def validate_generated_project(
         if not has_startup_checkpoint_recovery:
             errors.append(
                 "Bot 2 має під час запуску знаходити незавершені processing_checkpoints для безпечного відновлення після перезапуску."
+            )
+        if recovery_holds_pool_connection_during_replay:
+            errors.append(
+                "recover_incomplete_checkpoints() не повинна утримувати pool.acquire() під час replay: спочатку отримай checkpoint через pool.fetch(), відпусти з'єднання, потім викликай process_checkpoint(), щоб уникнути deadlock при вичерпанні пулу."
             )
         if not recovery_function_is_startup_reachable:
             errors.append(
