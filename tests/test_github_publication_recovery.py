@@ -83,6 +83,11 @@ class GitHubPublicationRecoveryTests(unittest.TestCase):
         self.assertIn("payload->>'project_repo_path' = $5", source)
         self.assertIn("payload->>'project_repo_path' = $8", source)
 
+    def test_jsonb_recovery_status_and_reason_parameters_have_explicit_text_types(self):
+        source = function_source("recover_uncertain_github_publications")
+        self.assertIn("'github_publication_verification_status', $5::text", source)
+        self.assertIn("'render_recovery_manual_review_reason', $6::text", source)
+
     def test_worker_keeps_bounded_loop_awake_for_remaining_checkpoints(self):
         source = function_source("recover_uncertain_github_publications")
         self.assertIn("pending = await connection.fetchval(", source)
