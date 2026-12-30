@@ -8503,7 +8503,22 @@ async def reconcile_render_service(
     return normalize_render_service_response(service, service_name)
 
 
+RENDER_DEPLOY_LOCK = asyncio.Lock()
+
+
 async def trigger_render_commit_deploy(
+    service_id: str,
+    expected_commit_sha: str,
+) -> dict:
+    """Serialize Render deploy reconciliation within this Grox process."""
+    async with RENDER_DEPLOY_LOCK:
+        return await _trigger_render_commit_deploy_unlocked(
+            service_id,
+            expected_commit_sha,
+        )
+
+
+async def _trigger_render_commit_deploy_unlocked(
     service_id: str,
     expected_commit_sha: str,
 ) -> dict:
