@@ -9388,15 +9388,24 @@ def validate_generated_project(
             and node.func.attr == "sleep"
             for node in heartbeat_nodes
         )
+        # A heartbeat must actually await its delay inside the renewal loop.
+        # Merely calling asyncio.sleep() creates an un-awaited coroutine and
+        # can turn the loop into a tight database-query spin.
         heartbeat_sleep_within_safe_window = any(
-            isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Attribute)
-            and node.func.attr == "sleep"
-            and node.args
-            and isinstance(node.args[0], ast.Constant)
-            and isinstance(node.args[0].value, (int, float))
-            and 0 < node.args[0].value <= 60
-            for node in heartbeat_nodes
+            isinstance(loop_node, (ast.While, ast.AsyncFor, ast.For))
+            and any(
+                isinstance(node, ast.Await)
+                and isinstance(node.value, ast.Call)
+                and isinstance(node.value.func, ast.Attribute)
+                and node.value.func.attr == "sleep"
+                and node.value.args
+                and isinstance(node.value.args[0], ast.Constant)
+                and isinstance(node.value.args[0].value, (int, float))
+                and 0 < node.value.args[0].value <= 60
+                for node in reachable_executable_nodes(loop_node)
+            )
+            for loop_node in heartbeat_nodes
+            if isinstance(loop_node, (ast.While, ast.AsyncFor, ast.For))
         )
         heartbeat_signals_loss = any(
             isinstance(node, ast.Call)
