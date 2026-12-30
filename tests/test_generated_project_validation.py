@@ -385,8 +385,8 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
             "            logger.exception('checkpoint recovery sweep failed')",
-            "            if should_stop:\\n"
-            "                return\\n"
+            "            if should_stop:\n"
+            "                return\n"
             "            logger.exception('checkpoint recovery sweep failed')",
             1,
         )
