@@ -1265,6 +1265,18 @@ async def verify_recovered_render_orders():
                             )
                             continue
                         order = Order(**order_data)
+                        if (
+                            not isinstance(order.project_commit_sha, str)
+                            or not re.fullmatch(r"[a-f0-9]{40}", order.project_commit_sha)
+                        ):
+                            await mark_recovered_order_for_manual_review(
+                                order_id, "missing_or_invalid_project_commit_sha", claim_until_epoch
+                            )
+                            print(
+                                f"[RENDER RECOVERY VERIFY] Order #{order_id} has no valid "
+                                "Sandbox-verified commit SHA; moved to manual review."
+                            )
+                            continue
                         try:
                             thread = await bot.fetch_channel(int(thread_id))
                         except (discord.NotFound, discord.Forbidden) as error:
