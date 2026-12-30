@@ -259,7 +259,7 @@ class RenderCreateRecoveryTests(unittest.IsolatedAsyncioTestCase):
         session = FakeSession(
             post_responses=[
                 FakeResponse(status=201, body=create_body),
-                FakeResponse(status=201, body=deploy_body),
+                FakeResponse(status=202, body=deploy_body),
             ],
             deploy_list_payload=[],
         )
