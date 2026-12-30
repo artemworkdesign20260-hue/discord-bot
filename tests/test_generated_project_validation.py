@@ -1844,5 +1844,19 @@ class GeneratedProjectValidationTests(unittest.TestCase):
 
 
 
+    def test_rejects_sql_hidden_in_nested_function_inside_transaction(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "            await connection.execute('INSERT INTO leads (lead_id, status) VALUES ($1, $2) ON CONFLICT DO NOTHING', str(message.id), 'new')\n"
+            "            await connection.execute('INSERT INTO processing_checkpoints (event_key, state) VALUES ($1, $2) ON CONFLICT DO NOTHING', str(message.id), 'processed')",
+            "            def deferred_writes():\n"
+            "                connection.execute('INSERT INTO leads (lead_id, status) VALUES ($1, $2) ON CONFLICT DO NOTHING', str(message.id), 'new')\n"
+            "                connection.execute('INSERT INTO processing_checkpoints (event_key, state) VALUES ($1, $2) ON CONFLICT DO NOTHING', str(message.id), 'processed')",
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("транзакції" in error for error in errors))
+
+
+
 if __name__ == "__main__":
     unittest.main()
