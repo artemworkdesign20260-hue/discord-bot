@@ -1844,6 +1844,17 @@ class GeneratedProjectValidationTests(unittest.TestCase):
 
 
 
+    def test_rejects_nested_uninvoked_storage_call_from_message_handler(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "    await persist_message_and_checkpoint(message)\n",
+            "    async def deferred_persistence():\n"
+            "        await persist_message_and_checkpoint(message)\n",
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("INSERT INTO leads" in error for error in errors))
+        self.assertTrue(any("processing_checkpoints" in error for error in errors))
+
     def test_rejects_uninvoked_nested_transaction_helper(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
