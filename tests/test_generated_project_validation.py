@@ -316,7 +316,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_bot2_rejects_recovery_task_without_shutdown_cancellation(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
-            "        recovery_task.cancel()\\n",
+            "        recovery_task.cancel()\n",
             "",
             1,
         )
@@ -326,7 +326,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_bot2_rejects_recovery_task_without_shutdown_await(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
-            "            await recovery_task\\n",
+            "            await recovery_task\n",
             "",
             1,
         )
