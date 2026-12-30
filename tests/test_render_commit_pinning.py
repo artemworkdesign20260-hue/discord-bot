@@ -164,7 +164,10 @@ def load_trigger(session, pool=None):
 
 
 def deploy(commit_sha, status="live"):
-    return {"deploy": {"status": status, "commit": {"id": commit_sha}}}
+    return {
+        "deploy": {"status": status, "commit": {"id": commit_sha}},
+        "cursor": "cursor-" + commit_sha[:8],
+    }
 
 
 class RenderCommitPinningTests(unittest.IsolatedAsyncioTestCase):
@@ -245,6 +248,72 @@ class RenderCommitPinningTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["commit"]["id"], SHA)
         self.assertEqual(session.post_calls, [])
         self.assertEqual(len(session.get_calls), 2)
+
+    async def test_existing_exact_commit_on_second_page_is_reused(self):
+        first_page = [
+            deploy((hex(index + 1)[2:] * 40)[:40])
+            for index in range(100)
+        ]
+        # Make every first-page commit a valid, distinct 40-character SHA.
+        first_page = [
+            {"deploy": {"status": "live", "commit": {"id": f"{index:040x}"}},
+             "cursor": f"cursor-{index}"}
+            for index in range(100)
+        ]
+        second_page = [deploy(SHA)]
+        session = FakeSession([
+            FakeResponse(payload={"autoDeployTrigger": "off"}),
+            FakeResponse(payload=first_page),
+            FakeResponse(payload=second_page),
+        ])
+        trigger = load_trigger(session)
+
+        result = await trigger("srv-test", SHA)
+
+        self.assertEqual(result["commit"]["id"], SHA)
+        self.assertEqual(session.post_calls, [])
+        self.assertEqual(session.get_calls[1][1]["params"], {"limit": 100})
+        self.assertEqual(
+            session.get_calls[2][1]["params"],
+            {"limit": 100, "cursor": "cursor-99"},
+        )
+
+    async def test_incomplete_render_deploy_history_blocks_new_post(self):
+        pages = []
+        for page in range(5):
+            pages.append([
+                {"deploy": {"status": "live", "commit": {"id": f"{index + page * 100:040x}"}},
+                 "cursor": f"page-{page}-cursor-{index}"}
+                for index in range(100)
+            ])
+        session = FakeSession(
+            [FakeResponse(payload={"autoDeployTrigger": "off"})]
+            + [FakeResponse(payload=page) for page in pages],
+            post_response=FakeResponse(payload=deploy(SHA, status="created")),
+        )
+        trigger = load_trigger(session)
+
+        with self.assertRaisesRegex(RuntimeError, "bounded reconciliation window"):
+            await trigger("srv-test", SHA)
+
+        self.assertEqual(session.post_calls, [])
+        self.assertEqual(len(session.get_calls), 6)
+
+    async def test_missing_render_deploy_cursor_blocks_new_post(self):
+        malformed = [{"deploy": {"status": "live", "commit": {"id": "b" * 40}}}]
+        session = FakeSession(
+            [
+                FakeResponse(payload={"autoDeployTrigger": "off"}),
+                FakeResponse(payload=malformed),
+            ],
+            post_response=FakeResponse(payload=deploy(SHA, status="created")),
+        )
+        trigger = load_trigger(session)
+
+        with self.assertRaisesRegex(RuntimeError, "pagination cursor"):
+            await trigger("srv-test", SHA)
+
+        self.assertEqual(session.post_calls, [])
 
     async def test_missing_exact_commit_triggers_specific_sha(self):
         session = FakeSession(
