@@ -8628,6 +8628,8 @@ def validate_generated_project(
                         None,
                     )
                     sql = static_sql(sql_node) if sql_node is not None else None
+                    if sql is not None:
+                        sql = re.sub(r"/\\*.*?\\*/|--[^\\r\\n]*", " ", sql, flags=re.DOTALL)
                     claim_set_match = re.search(
                         r"\bset\b(.*?)(?:\bwhere\b)",
                         sql,
@@ -8673,6 +8675,8 @@ def validate_generated_project(
                     None,
                 )
                 sql = static_sql(sql_node) if sql_node is not None else None
+                    if sql is not None:
+                        sql = re.sub(r"/\\*.*?\\*/|--[^\\r\\n]*", " ", sql, flags=re.DOTALL)
                 completion_owner_match = re.search(r"\blease_owner\s*=\s*\$(\d+)", sql, re.IGNORECASE) if sql else None
                 if (
                     sql
@@ -8740,6 +8744,8 @@ def validate_generated_project(
                     if isinstance(child, ast.Call) and isinstance(child.func, ast.Attribute):
                         if child.func.attr in {"execute", "executemany", "fetchrow"} and child.args:
                             query = static_sql(child.args[0])
+                            if query is not None:
+                                query = re.sub(r"/\\*.*?\\*/|--[^\\r\\n]*", " ", query, flags=re.DOTALL)
                             if query:
                                 transaction_sql.append(query)
                                 transaction_calls.append((query, child))
