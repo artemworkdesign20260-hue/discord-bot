@@ -8614,6 +8614,27 @@ def validate_generated_project(
                 )
                 if has_casefold and has_split and has_join and has_content_input:
                     normalized_names.update(targets)
+            normalized_assignment_counts = {name: 0 for name in normalized_names}
+            for candidate in executable_nodes(dedupe_builder):
+                assigned_names = []
+                if isinstance(candidate, ast.Assign):
+                    for target in candidate.targets:
+                        assigned_names.extend(
+                            node.id for node in ast.walk(target)
+                            if isinstance(node, ast.Name)
+                        )
+                elif isinstance(candidate, (ast.AnnAssign, ast.AugAssign)):
+                    assigned_names.extend(
+                        node.id for node in ast.walk(candidate.target)
+                        if isinstance(node, ast.Name)
+                    )
+                for name in normalized_names:
+                    if name in assigned_names:
+                        normalized_assignment_counts[name] += 1
+            normalized_values_are_not_reassigned = (
+                bool(normalized_names)
+                and all(count == 1 for count in normalized_assignment_counts.values())
+            )
             for candidate in executable_nodes(dedupe_builder):
                 if not isinstance(candidate, ast.Return) or candidate.value is None:
                     continue
@@ -8634,7 +8655,12 @@ def validate_generated_project(
                     isinstance(node, ast.Name) and node.id in normalized_names
                     for node in return_nodes
                 )
-                if has_hash and has_hex_digest and uses_normalized_value:
+                if (
+                    has_hash
+                    and has_hex_digest
+                    and uses_normalized_value
+                    and normalized_values_are_not_reassigned
+                ):
                     dedupe_builder_is_normalized_content_hash = True
                     break
         has_unique_lead_dedupe_key = any(
