@@ -8759,6 +8759,14 @@ def validate_generated_project(
                 )
                 if not is_transaction:
                     continue
+                transaction_connection_names = {
+                    item.context_expr.func.value.id
+                    for item in context.items
+                    if isinstance(item.context_expr, ast.Call)
+                    and isinstance(item.context_expr.func, ast.Attribute)
+                    and item.context_expr.func.attr == "transaction"
+                    and isinstance(item.context_expr.func.value, ast.Name)
+                }
                 transaction_sql = []
                 transaction_calls = []
                 awaited_transaction_call_ids = {
@@ -8775,6 +8783,8 @@ def validate_generated_project(
                     if (
                         isinstance(child, ast.Call)
                         and isinstance(child.func, ast.Attribute)
+                        and isinstance(child.func.value, ast.Name)
+                        and child.func.value.id in transaction_connection_names
                         and id(child) in awaited_transaction_call_ids
                     ):
                         if child.func.attr in {"execute", "executemany", "fetchrow"} and child.args:
