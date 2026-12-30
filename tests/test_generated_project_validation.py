@@ -751,6 +751,16 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         errors = validate_generated_project(files, bot2=True, require_discord=True)
         self.assertTrue(any("нормалізований хеш вмісту" in error for error in errors))
 
+    def test_bot2_rejects_database_lookup_that_ignores_dedupe_key_parameter(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "return await database.fetchval('SELECT EXISTS(SELECT 1 FROM leads WHERE dedupe_key = $1)', dedupe_key)",
+            "return await database.fetchval('SELECT EXISTS(SELECT 1 FROM leads WHERE dedupe_key = $1)', event_key)",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("нормалізований хеш вмісту" in error for error in errors))
+
     def test_bot2_rejects_dedupe_key_derived_from_discord_event_id(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
