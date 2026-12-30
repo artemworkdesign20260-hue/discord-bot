@@ -8663,32 +8663,53 @@ def validate_generated_project(
                 errors.append(
                     f"Self-test {test_name}() має містити assert-перевірки."
                 )
+            def assertion_calls_helper(expression, expected_helper):
+                for candidate in ast.walk(expression):
+                    if isinstance(candidate, ast.Call) and isinstance(candidate.func, ast.Name) and candidate.func.id == expected_helper:
+                        return True
+                    if isinstance(candidate, ast.Await) and isinstance(candidate.value, ast.Call) and isinstance(candidate.value.func, ast.Name) and candidate.value.func.id == expected_helper:
+                        return True
+                return False
+
             helper_assertions = [
                 assertion for assertion in ast.walk(test_node)
                 if isinstance(assertion, ast.Assert)
-                and any(
-                    isinstance(node, ast.Call)
-                    and isinstance(node.func, ast.Name)
-                    and node.func.id == helper_name
-                    for node in ast.walk(assertion.test)
-                )
+                and assertion_calls_helper(assertion.test, helper_name)
             ]
             if not helper_assertions:
                 errors.append(
                     f"Self-test {test_name}() має перевіряти реальну функцію {helper_name}()."
                 )
             positive_assertion = any(
-                isinstance(assertion.test, ast.Call)
-                and isinstance(assertion.test.func, ast.Name)
-                and assertion.test.func.id == helper_name
+                (
+                    isinstance(assertion.test, ast.Call)
+                    and isinstance(assertion.test.func, ast.Name)
+                    and assertion.test.func.id == helper_name
+                )
+                or (
+                    isinstance(assertion.test, ast.Await)
+                    and isinstance(assertion.test.value, ast.Call)
+                    and isinstance(assertion.test.value.func, ast.Name)
+                    and assertion.test.value.func.id == helper_name
+                )
                 for assertion in helper_assertions
             )
             negative_assertion = any(
                 isinstance(assertion.test, ast.UnaryOp)
                 and isinstance(assertion.test.op, ast.Not)
-                and isinstance(assertion.test.operand, ast.Call)
-                and isinstance(assertion.test.operand.func, ast.Name)
-                and assertion.test.operand.func.id == helper_name
+                and (
+                    (
+                        isinstance(assertion.test.operand, ast.Call)
+                        and isinstance(assertion.test.operand.func, ast.Name)
+                        and assertion.test.operand.func.id == helper_name
+                    )
+                    or (
+                        isinstance(assertion.test.operand, ast.Await)
+                        and isinstance(assertion.test.operand.value, ast.Call)
+                        and isinstance(assertion.test.operand.value.func, ast.Name)
+                        and assertion.test.operand.value.func.id == helper_name
+                    )
+                )
                 for assertion in helper_assertions
             )
             if not positive_assertion or not negative_assertion:
