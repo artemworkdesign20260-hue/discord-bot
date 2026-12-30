@@ -186,6 +186,36 @@ class RenderCreateRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(state["session"].post_calls), 1)
         self.assertEqual(len(state["reconcile_calls"]), 1)
 
+    async def test_create_response_deploy_id_prevents_duplicate_trigger(self):
+        create_body = {
+            "id": "srv_initial",
+            "url": "https://grox-order-2001-ab12cd.onrender.com",
+            "name": "grox-order-2001-ab12cd",
+            "deployId": "dep_initial",
+        }
+        session = FakeSession(
+            post_responses=[FakeResponse(status=201, body=create_body)],
+            deploy_list_payload=[],
+        )
+        state = {
+            "aiohttp": FakeAiohttp(session),
+            "session": session,
+            "reconcile_calls": [],
+        }
+        function = load_deploy_function(state)
+
+        result = await function(
+            "grox-order-2001-ab12cd",
+            "generated_projects/order_2001_ab12cd",
+            extra_env={"DISCORD_TOKEN": "not-a-real-token"},
+            project_branch="generated-projects/order_2001_ab12cd",
+            project_commit_sha="a" * 40,
+        )
+
+        self.assertEqual(result["id"], "srv_initial")
+        self.assertEqual(len(session.post_calls), 1)
+        self.assertTrue(any("/deploys?limit=20" in call[0] for call in session.get_calls))
+
     async def test_timeout_reconciliation_triggers_exact_commit_when_no_deploy_exists(self):
         session = FakeSession(
             post_responses=[
