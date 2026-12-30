@@ -2202,8 +2202,19 @@ async def release_generated_discord_token(order_id: int, token: str) -> bool:
     async with db_pool.acquire() as connection:
         result = await connection.execute(
             """
-            DELETE FROM grox_discord_token_reservations
-            WHERE token_fingerprint = $1 AND order_id = $2
+            DELETE FROM grox_discord_token_reservations AS reservations
+            USING grox_orders AS orders
+            WHERE reservations.token_fingerprint = $1
+              AND reservations.order_id = $2
+              AND orders.order_id = reservations.order_id
+              AND COALESCE(orders.payload->>'render_service_id', '') = ''
+              AND orders.status NOT IN (
+                  'INTERRUPTED', 'DEPLOYMENT_RECOVERED', 'COMPLETED'
+              )
+              AND NOT (
+                  orders.status = 'ERROR'
+                  AND orders.payload->>'error_stage' = 'persist_render_identity'
+              )
             """,
             fingerprint,
             order_id,
