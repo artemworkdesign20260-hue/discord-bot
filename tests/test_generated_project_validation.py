@@ -1041,6 +1041,18 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             msg=repr(errors),
         )
 
+    def test_bot2_rejects_lead_insert_hidden_in_dead_transaction_branch(self):
+        files = self.bot2_files("asyncpg")
+        lines = files["main.py"].splitlines(keepends=True)
+        index = next(i for i, line in enumerate(lines) if "INSERT INTO leads" in line)
+        lines[index] = "                    if False:\\n" + "    " + lines[index]
+        files["main.py"] = "".join(lines)
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(
+            any("одній транзакції" in error or "реальний запис ліда" in error for error in errors),
+            msg=repr(errors),
+        )
+
     def test_bot2_rejects_checkpoint_completion_not_atomic_with_lead(self):
         files = self.bot2_files("asyncpg")
         lines = files["main.py"].splitlines(keepends=True)
