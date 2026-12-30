@@ -7781,7 +7781,10 @@ def validate_generated_project(
                     continue
                 # A nested return may belong to another conditional or nested
                 # function and does not prove that the command is blocked.
-                if any(isinstance(child, ast.Return) for child in statement.body):
+                if any(
+                    isinstance(child, (ast.Return, ast.Raise))
+                    for child in statement.body
+                ):
                     guarded.append(condition.operand)
             return guarded
 
