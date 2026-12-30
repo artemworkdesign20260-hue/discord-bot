@@ -1382,6 +1382,24 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         errors = validate_generated_project(files, bot2=True, require_discord=True)
         self.assertTrue(any("slash-команда модерації" in error for error in errors))
 
+    def test_bot2_nested_same_name_helper_cannot_shadow_unsafe_kick_command(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] += (
+            "\\n@bot.tree.command(name='kick')\\n"
+            "async def kick(interaction, member):\\n"
+            "    await member.kick()\\n"
+            "\\ndef unrelated_wrapper():\\n"
+            "    async def kick(interaction, member):\\n"
+            "        if interaction.user.guild_permissions.kick_members:\\n"
+            "            await member.kick()\\n"
+            "    return kick\\n"
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(
+            any("Команда /kick не має повного захисту" in error for error in errors),
+            msg=repr(errors),
+        )
+
     def test_bot2_rejects_an_unprotected_second_moderation_command(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] += (
