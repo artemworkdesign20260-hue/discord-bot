@@ -7705,11 +7705,6 @@ def validate_generated_project(
                 ):
                     pending.append(call.func.id)
 
-        reachable_node_ids = {
-            id(node)
-            for name in reachable
-            for node in ast.walk(storage_functions[name])
-        }
         def sql_for_reachable_functions(root_names):
             reachable_names = set()
             pending_names = list(root_names)
@@ -7945,7 +7940,7 @@ def validate_generated_project(
         def guarded_helper_calls(function_node, helper_name):
             """Accept only a negative policy check whose failure branch returns."""
             guarded = []
-            for statement in ast.walk(function_node):
+            for statement in executable_nodes(function_node):
                 if not isinstance(statement, ast.If):
                     continue
                 condition = statement.test
