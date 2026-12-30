@@ -216,7 +216,9 @@ class GeneratedProjectValidationTests(unittest.TestCase):
                 "    async with pool.acquire() as connection:\n"
                 "        pending = await connection.fetch(\"SELECT event_key FROM processing_checkpoints WHERE state IN ('pending', 'processing')\")\n"
                 "        for checkpoint in pending:\n"
-                "            await replay_checkpoint(checkpoint)\n"
+                "            await process_checkpoint(checkpoint)\n"
+                "async def process_checkpoint(checkpoint):\\n"
+                "    return checkpoint\\n"
             )
             files["requirements.txt"] += "asyncpg==0.31.0\n"
         else:
@@ -391,6 +393,15 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             sum("позитивний, і негативний випадок" in error for error in errors),
             4,
         )
+
+    def test_bot2_rejects_recovery_that_does_not_replay_each_checkpoint(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "            await process_checkpoint(checkpoint)\n",
+            "            pass\n",
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("повторно обробляти кожну незавершену подію" in error for error in errors))
 
     def test_bot2_rejects_missing_startup_recovery_for_incomplete_checkpoints(self):
         files = self.bot2_files("asyncpg")
