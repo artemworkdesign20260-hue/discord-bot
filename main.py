@@ -8769,17 +8769,14 @@ def validate_generated_project(
                 }
                 transaction_sql = []
                 transaction_calls = []
+                reachable_transaction_nodes = list(reachable_executable_nodes(context))
                 awaited_transaction_call_ids = {
                     id(awaited.value)
-                    for awaited in ast.walk(context)
+                    for awaited in reachable_transaction_nodes
                     if isinstance(awaited, ast.Await)
                     and isinstance(awaited.value, ast.Call)
                 }
-                pending_transaction_nodes = list(context.body)
-                while pending_transaction_nodes:
-                    child = pending_transaction_nodes.pop()
-                    if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
-                        continue
+                for child in reachable_transaction_nodes:
                     if (
                         isinstance(child, ast.Call)
                         and isinstance(child.func, ast.Attribute)
@@ -8790,11 +8787,10 @@ def validate_generated_project(
                         if child.func.attr in {"execute", "executemany", "fetchrow"} and child.args:
                             query = static_sql(child.args[0])
                             if query is not None:
-                                query = re.sub(r"/\*.*?\*/|--[^\r\n]*", " ", query, flags=re.DOTALL)
+                                query = re.sub(r"/\\*.*?\\*/|--[^\\r\\n]*", " ", query, flags=re.DOTALL)
                             if query:
                                 transaction_sql.append(query)
                                 transaction_calls.append((query, child))
-                    pending_transaction_nodes.extend(ast.iter_child_nodes(child))
                 expected_owner_value = checkpoint_claim_owner_values[0] if checkpoint_claim_owner_values else None
                 def is_checkpoint_event_key_argument(argument):
                     return (
@@ -8839,14 +8835,7 @@ def validate_generated_project(
                 ]
                 fenced_completion = bool(fenced_completion_calls)
                 transaction_completion_result_names = set()
-                transaction_nodes = []
-                pending_result_nodes = list(context.body)
-                while pending_result_nodes:
-                    result_node = pending_result_nodes.pop()
-                    if isinstance(result_node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
-                        continue
-                    transaction_nodes.append(result_node)
-                    pending_result_nodes.extend(ast.iter_child_nodes(result_node))
+                transaction_nodes = reachable_transaction_nodes
                 for candidate in transaction_nodes:
                     if not isinstance(candidate, (ast.Assign, ast.AnnAssign)):
                         continue
