@@ -8363,6 +8363,8 @@ def validate_generated_project(
                     processor_awaits_database_dedupe = True
                     break
 
+            dedupe_key_assignment_count = 0
+            valid_dedupe_key_assignment = False
             for candidate in processor_nodes_for_dedupe:
                 value = None
                 targets = []
@@ -8379,9 +8381,14 @@ def validate_generated_project(
                         node.id for node in ast.walk(candidate.target)
                         if isinstance(node, ast.Name)
                     )
+                elif isinstance(candidate, ast.AugAssign):
+                    if isinstance(candidate.target, ast.Name):
+                        targets.append(candidate.target.id)
+                if "dedupe_key" not in targets:
+                    continue
+                dedupe_key_assignment_count += 1
                 if (
-                    "dedupe_key" not in targets
-                    or not isinstance(value, ast.Call)
+                    not isinstance(value, ast.Call)
                     or not isinstance(value.func, ast.Name)
                     or value.func.id != "build_dedupe_key"
                     or not value.args
@@ -8396,8 +8403,11 @@ def validate_generated_project(
                     and node.slice.value == "content"
                     for node in ast.walk(content_argument)
                 ):
-                    processor_derives_dedupe_key_from_content = True
-                    break
+                    valid_dedupe_key_assignment = True
+            processor_derives_dedupe_key_from_content = (
+                dedupe_key_assignment_count == 1
+                and valid_dedupe_key_assignment
+            )
 
             for candidate in processor_nodes_for_dedupe:
                 if not (
