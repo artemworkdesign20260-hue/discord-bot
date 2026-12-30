@@ -289,13 +289,13 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             )
             files["main.py"] = files["main.py"].replace(
                 '    await bot.start(os.getenv("DISCORD_TOKEN"))',
-                '    try:\\n'
-                '        await bot.start(os.getenv("DISCORD_TOKEN"))\\n'
-                '    finally:\\n'
-                '        recovery_task.cancel()\\n'
-                '        try:\\n'
-                '            await recovery_task\\n'
-                '        except asyncio.CancelledError:\\n'
+                '    try:\n'
+                '        await bot.start(os.getenv("DISCORD_TOKEN"))\n'
+                '    finally:\n'
+                '        recovery_task.cancel()\n'
+                '        try:\n'
+                '            await recovery_task\n'
+                '        except asyncio.CancelledError:\n'
                 '            pass',
                 1,
             )
