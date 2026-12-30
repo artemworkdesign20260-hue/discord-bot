@@ -609,6 +609,24 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             msg=repr(errors),
         )
 
+    def test_bot2_rejects_heartbeat_exception_signal_in_unreachable_branch(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "        except Exception:\\n"
+            "            lease_lost.set()\\n"
+            "            return\\n",
+            "        except Exception:\\n"
+            "            if False:\\n"
+            "                lease_lost.set()\\n"
+            "            return\\n",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(
+            any("періодичне поновлення lease" in error for error in errors),
+            msg=repr(errors),
+        )
+
     def test_bot2_rejects_heartbeat_with_wrong_event_key_sql_argument(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
