@@ -171,6 +171,7 @@ class UnlinkedRenderReconciliationTests(unittest.IsolatedAsyncioTestCase):
             "aiohttp": FakeAiohttp(),
             "json": json,
             "asyncio": asyncio,
+            "re": __import__("re"),
             "validate_github_repo": lambda value: value,
             "render_owner_id_from_response": lambda body: "owner-id",
             "render_recovery_identity_from_order": lambda payload: {
