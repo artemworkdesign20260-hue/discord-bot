@@ -7951,7 +7951,7 @@ def validate_generated_project(
                 ):
                     checkpoint_completion_update_lines.append(candidate.lineno)
                     checkpoint_completion_owner_parameters.append(int(completion_owner_match.group(1)))
-                    owner_index = int(completion_owner_match.group(1))
+                    owner_index = int(completion_owner_match.group(1)) - 1
                     checkpoint_completion_owner_values.append(
                         candidate.args[owner_index] if len(candidate.args) > owner_index else None
                     )
