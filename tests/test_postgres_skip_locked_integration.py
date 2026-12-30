@@ -510,48 +510,48 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 "'order_id', 1, 'discord_message_id', 11, 'client_id', 21, "
                 "'client_name', 'no reservation', 'thread_id', '31', "
                 "'render_service_id', 'srv_no_reservation', "
-                "'deployment_url', 'https://no-reservation.onrender.com')), "
+                "'deployment_url', 'https://no-reservation.onrender.com', 'project_commit_sha', repeat('a', 40))), "
                 "(2, 12, 22, 'DEPLOYMENT_RECOVERED', jsonb_build_object("
                 "'order_id', 2, 'discord_message_id', 12, 'client_id', 22, "
                 "'client_name', 'valid', 'thread_id', '32', "
                 "'render_service_id', 'srv_valid', "
-                "'deployment_url', 'https://valid.onrender.com')), "
+                "'deployment_url', 'https://valid.onrender.com', 'project_commit_sha', repeat('a', 40))), "
                 "(3, 13, 23, 'DEPLOYMENT_RECOVERED', jsonb_build_object("
                 "'order_id', 3, 'discord_message_id', 13, 'client_id', 23, "
                 "'client_name', 'multiple', 'thread_id', '33', "
                 "'render_service_id', 'srv_multiple', "
-                "'deployment_url', 'https://multiple.onrender.com')), "
+                "'deployment_url', 'https://multiple.onrender.com', 'project_commit_sha', repeat('a', 40))), "
                 "(4, 14, 24, 'DEPLOYMENT_RECOVERED', jsonb_build_object("
                 "'order_id', 4, 'discord_message_id', 14, 'client_id', 24, "
                 "'client_name', 'bad bot id', 'thread_id', '34', "
                 "'render_service_id', 'srv_bad_bot', "
-                "'deployment_url', 'https://bad-bot.onrender.com')), "
+                "'deployment_url', 'https://bad-bot.onrender.com', 'project_commit_sha', repeat('a', 40))), "
                 "(5, 15, 25, 'DEPLOYMENT_RECOVERED', jsonb_build_object("
                 "'order_id', 999, 'discord_message_id', 15, 'client_id', 25, "
                 "'client_name', 'mismatch', 'thread_id', '35', "
                 "'render_service_id', 'srv_mismatch', "
-                "'deployment_url', 'https://mismatch.onrender.com')), "
+                "'deployment_url', 'https://mismatch.onrender.com', 'project_commit_sha', repeat('a', 40))), "
                 "(6, 16, 26, 'DEPLOYMENT_RECOVERED', jsonb_build_object("
                 "'order_id', 6, 'discord_message_id', 16, 'client_id', 26, "
                 "'client_name', 'numeric service ID', 'thread_id', '36', "
                 "'render_service_id', 123, "
-                "'deployment_url', 'https://numeric-service.onrender.com')), "
+                "'deployment_url', 'https://numeric-service.onrender.com', 'project_commit_sha', repeat('a', 40))), "
                 "(7, 17, 27, 'DEPLOYMENT_RECOVERED', '[]'::jsonb), "
                 "(8, 18, 28, 'DEPLOYMENT_RECOVERED', jsonb_build_object("
                 "'order_id', 8, 'discord_message_id', 18, 'client_id', 28, "
                 "'client_name', 'padded service ID', 'thread_id', '38', "
                 "'render_service_id', ' srv_padded ', "
-                "'deployment_url', 'https://padded.onrender.com')), "
+                "'deployment_url', 'https://padded.onrender.com', 'project_commit_sha', repeat('a', 40))), "
                 "(9, 19, 29, 'DEPLOYMENT_RECOVERED', jsonb_build_object("
                 "'order_id', 9, 'discord_message_id', 19, 'client_id', 29, "
                 "'client_name', '   ', 'thread_id', '39', "
                 "'render_service_id', 'srv_blank_name', "
-                "'deployment_url', 'https://blank-name.onrender.com')), "
+                "'deployment_url', 'https://blank-name.onrender.com', 'project_commit_sha', repeat('a', 40))), "
                 "(10, 20, 30, 'DEPLOYMENT_RECOVERED', jsonb_build_object("
                 "'order_id', 10, 'discord_message_id', 20, 'client_id', 30, "
                 "'client_name', 'short reserved bot ID', 'thread_id', '40', "
                 "'render_service_id', 'srv_short_bot_id', "
-                "'deployment_url', 'https://short-bot-id.onrender.com'))"
+                "'deployment_url', 'https://short-bot-id.onrender.com', 'project_commit_sha', repeat('a', 40)))"
             )
             await connection.execute(
                 "INSERT INTO grox_discord_token_reservations (order_id, bot_id) VALUES "
@@ -615,7 +615,14 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
             manual_review_sql = production_query(
                 "mark_recovered_order_for_manual_review", "execute"
             )
-            await connection.execute(manual_review_sql, 2, "discord_thread_not_found")
+            await connection.execute(
+                manual_review_sql,
+                2,
+                "discord_thread_not_found",
+                claimed[0]["claim_until_epoch"],
+                "srv_valid",
+                "https://valid.onrender.com",
+            )
             manual_review = await connection.fetchrow(
                 "SELECT status, payload->>'recovered_verify_manual_review' AS marker, "
                 "payload->>'recovered_verify_manual_review_reason' AS reason "
@@ -656,22 +663,22 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 "jsonb_build_object('order_id', 2, 'discord_message_id', 20, "
                 "'client_id', 30, 'client_name', 'valid', 'thread_id', '40', "
                 "'render_service_id', 'srv_valid', "
-                "'deployment_url', 'https://valid.onrender.com')), "
+                "'deployment_url', 'https://valid.onrender.com', 'project_commit_sha', repeat('a', 40))), "
                 "(3, 30, 40, 'DEPLOYMENT_RECOVERED', "
                 "jsonb_build_object('order_id', 3, 'discord_message_id', 30, "
                 "'client_id', 40, 'client_name', 'no reservation', 'thread_id', '50', "
                 "'render_service_id', 'srv_none', "
-                "'deployment_url', 'https://none.onrender.com')), "
+                "'deployment_url', 'https://none.onrender.com', 'project_commit_sha', repeat('a', 40))), "
                 "(4, 40, 50, 'DEPLOYMENT_RECOVERED', "
                 "jsonb_build_object('order_id', 4, 'discord_message_id', 40, "
                 "'client_id', 50, 'client_name', 'multiple reservations', 'thread_id', '60', "
                 "'render_service_id', 'srv_multiple', "
-                "'deployment_url', 'https://multiple.onrender.com')), "
+                "'deployment_url', 'https://multiple.onrender.com', 'project_commit_sha', repeat('a', 40))), "
                 "(5, 50, 60, 'DEPLOYMENT_RECOVERED', "
                 "jsonb_build_object('order_id', 5, 'discord_message_id', 50, "
                 "'client_id', 60, 'client_name', 'invalid bot id', 'thread_id', '70', "
                 "'render_service_id', 'srv_invalid', "
-                "'deployment_url', 'https://invalid.onrender.com'))"
+                "'deployment_url', 'https://invalid.onrender.com', 'project_commit_sha', repeat('a', 40)))"
             )
             await connection.execute(
                 "INSERT INTO grox_discord_token_reservations (order_id, bot_id) "
@@ -958,6 +965,205 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(verified["verification_status"], "verified")
             self.assertIsNone(verified["claim"])
             self.assertEqual(verified["manual_review"], "true")
+        finally:
+            await connection.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
+            await connection.close()
+
+
+    async def test_render_recovery_and_verification_reject_stale_claims(self):
+        connection = await asyncpg.connect(os.environ["GROX_TEST_DATABASE_URL"])
+        schema = f"grox_render_claim_fencing_{uuid.uuid4().hex}"
+
+        try:
+            await connection.execute(f'CREATE SCHEMA "{schema}"')
+            await connection.execute(f'SET search_path TO "{schema}", public')
+            await connection.execute(
+                "CREATE TABLE grox_orders ("
+                "order_id BIGINT PRIMARY KEY, status TEXT NOT NULL, "
+                "payload JSONB NOT NULL, updated_at TIMESTAMPTZ)"
+            )
+            await connection.execute(
+                """
+                INSERT INTO grox_orders (order_id, status, payload)
+                VALUES
+                (1, 'INTERRUPTED', jsonb_build_object(
+                    'render_service_name', 'grox-order-1',
+                    'project_branch', 'generated-projects/order_1',
+                    'project_repo_path', 'generated_projects/order_1',
+                    'render_service_id', '',
+                    'render_recovery_claim_until_epoch', extract(epoch FROM now()) + 600
+                )),
+                (2, 'DEPLOYMENT_RECOVERED', jsonb_build_object(
+                    'render_service_id', 'srv-2',
+                    'deployment_url', 'https://service-2.onrender.com', 'project_commit_sha', repeat('a', 40),
+                    'recovered_verify_claim_until_epoch', extract(epoch FROM now()) + 600
+                )),
+                (3, 'DEPLOYMENT_RECOVERED', jsonb_build_object(
+                    'render_service_id', 'srv-3',
+                    'deployment_url', 'https://service-3.onrender.com', 'project_commit_sha', repeat('a', 40),
+                    'recovered_verify_claim_until_epoch', extract(epoch FROM now()) + 600
+                ))
+                """
+            )
+
+            render_claim = await connection.fetchval(
+                "SELECT payload->>'render_recovery_claim_until_epoch' "
+                "FROM grox_orders WHERE order_id = 1"
+            )
+            manual_claim = await connection.fetchval(
+                "SELECT payload->>'recovered_verify_claim_until_epoch' "
+                "FROM grox_orders WHERE order_id = 2"
+            )
+            completion_claim = await connection.fetchval(
+                "SELECT payload->>'recovered_verify_claim_until_epoch' "
+                "FROM grox_orders WHERE order_id = 3"
+            )
+
+            render_sql = production_query_containing(
+                "recover_unlinked_render_services",
+                "execute",
+                "SET status = 'DEPLOYMENT_RECOVERED'",
+            )
+            stale_render = await connection.execute(
+                render_sql,
+                1,
+                '{"render_service_id":"srv-1","deployment_url":"https://service-1.onrender.com"}',
+                "",
+                str(float(render_claim) - 1),
+                "grox-order-1",
+                "generated-projects/order_1",
+                "generated_projects/order_1",
+            )
+            self.assertTrue(stale_render.endswith(" 0"))
+            accepted_render = await connection.execute(
+                render_sql,
+                1,
+                '{"render_service_id":"srv-1","deployment_url":"https://service-1.onrender.com"}',
+                "",
+                render_claim,
+                "grox-order-1",
+                "generated-projects/order_1",
+                "generated_projects/order_1",
+            )
+            self.assertTrue(accepted_render.endswith(" 1"))
+
+            manual_review_sql = production_query_containing(
+                "mark_recovered_order_for_manual_review",
+                "execute",
+                "'recovered_verify_manual_review_reason'",
+            )
+            stale_manual_review = await connection.execute(
+                manual_review_sql,
+                2,
+                "discord_thread_not_found",
+                str(float(manual_claim) - 1),
+                "srv-2",
+                "https://service-2.onrender.com",
+            )
+            self.assertTrue(stale_manual_review.endswith(" 0"))
+            accepted_manual_review = await connection.execute(
+                manual_review_sql,
+                2,
+                "discord_thread_not_found",
+                manual_claim,
+                "srv-2",
+                "https://service-2.onrender.com",
+            )
+            self.assertTrue(accepted_manual_review.endswith(" 1"))
+
+            completion_sql = production_query_containing(
+                "verify_recovered_render_orders",
+                "execute",
+                "SET status = 'COMPLETED'",
+            )
+            stale_completion = await connection.execute(
+                completion_sql,
+                3,
+                str(float(completion_claim) - 1),
+                "srv-3",
+                "https://service-3.onrender.com",
+                "completion-marker-3",
+            )
+            self.assertTrue(stale_completion.endswith(" 0"))
+            accepted_completion = await connection.execute(
+                completion_sql,
+                3,
+                completion_claim,
+                "srv-3",
+                "https://service-3.onrender.com",
+                "completion-marker-3",
+            )
+            self.assertTrue(accepted_completion.endswith(" 1"))
+
+            states = await connection.fetch(
+                "SELECT order_id, status, "
+                "payload->>'recovered_verify_manual_review' AS manual_review "
+                "FROM grox_orders ORDER BY order_id"
+            )
+            self.assertEqual(states[0]["status"], "DEPLOYMENT_RECOVERED")
+            self.assertEqual(states[1]["manual_review"], "true")
+            self.assertEqual(states[2]["status"], "COMPLETED")
+        finally:
+            await connection.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
+            await connection.close()
+
+
+    async def test_token_release_is_blocked_after_publication_or_render_identity_exists(self):
+        connection = await asyncpg.connect(os.environ["GROX_TEST_DATABASE_URL"])
+        schema = f"grox_token_release_guard_{uuid.uuid4().hex}"
+
+        try:
+            await connection.execute(f'CREATE SCHEMA "{schema}"')
+            await connection.execute(f'SET search_path TO "{schema}", public')
+            await connection.execute(
+                "CREATE TABLE grox_orders ("
+                "order_id BIGINT PRIMARY KEY, status TEXT NOT NULL, payload JSONB NOT NULL)"
+            )
+            await connection.execute(
+                "CREATE TABLE grox_discord_token_reservations ("
+                "token_fingerprint TEXT NOT NULL, order_id BIGINT NOT NULL)"
+            )
+            await connection.execute(
+                """
+                INSERT INTO grox_orders (order_id, status, payload)
+                VALUES
+                (1, 'ERROR', '{}'::jsonb),
+                (2, 'DEPLOYMENT_RECOVERED', jsonb_build_object(
+                    'render_service_id', 'srv-2'
+                )),
+                (3, 'INTERRUPTED', jsonb_build_object(
+                    'error_stage', 'render_create',
+                    'render_service_name', 'grox-order-3'
+                )),
+                (4, 'ERROR', jsonb_build_object(
+                    'project_commit_sha', repeat('a', 40)
+                )),
+                (5, 'COMPLETED', '{}'::jsonb)
+                """
+            )
+            await connection.execute(
+                "INSERT INTO grox_discord_token_reservations "
+                "(token_fingerprint, order_id) VALUES "
+                "('fp-1', 1), ('fp-2', 2), ('fp-3', 3), ('fp-4', 4), ('fp-5', 5)"
+            )
+
+            release_sql = production_query(
+                "release_generated_discord_token", "execute"
+            )
+            allowed = await connection.execute(release_sql, "fp-1", 1)
+            self.assertTrue(allowed.endswith(" 1"))
+            for fingerprint, order_id in (
+                ("fp-2", 2), ("fp-3", 3), ("fp-4", 4), ("fp-5", 5)
+            ):
+                blocked = await connection.execute(
+                    release_sql, fingerprint, order_id
+                )
+                self.assertTrue(blocked.endswith(" 0"))
+
+            remaining = await connection.fetchval(
+                "SELECT COUNT(*) FROM grox_discord_token_reservations"
+            )
+            self.assertEqual(remaining, 4)
         finally:
             await connection.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
             await connection.close()

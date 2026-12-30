@@ -120,7 +120,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         )
         files["main.py"] = files["main.py"].replace(
             "import os\n",
-            "import os\nimport sys\nimport " + database_driver + "\n",
+            "import os\nimport sys\nimport uuid\nimport " + database_driver + "\n",
         )
         files["main.py"] = files["main.py"].replace(
             "intents = discord.Intents.default()\n",
@@ -131,6 +131,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             'app.router.add_get("/", health_handler)\n    app.router.add_get("/health", health_handler)',
         )
         extra = (
+            "\nimport hashlib\nimport unicodedata\n"
             "\nBOT2_MIN_GUILD_MEMBERS = 500\n"
             'PROJECT_TYPE = "Discord bot"\n'
             'MODERATOR_APPROVAL = "moderator approval"\n'
@@ -141,6 +142,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "async def on_message(message):\n"
             "    if not meets_minimum_member_filter(message.guild.member_count):\n"
             "        return\n"
+            "    await persist_message_and_checkpoint(message)\n"
             "    print(message.content)\n"
             "@bot.tree.command(name='approve_lead')\n"
             "async def approve_lead(interaction):\n"
@@ -152,6 +154,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "        interaction.user.guild_permissions.administrator,\n"
             "    ):\n"
             "        return\n"
+            "    await persist_review_decision(interaction)\n"
             "    return True\n"
         )
         extra += (
@@ -159,21 +162,36 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "MODERATOR_ROLE_IDS = set()\n"
             "def classify_lead(text):\n"
             "    return 'discord bot' in text.casefold()\n"
-            "def is_duplicate_lead(lead_key, existing_keys):\n"
+            "def is_duplicate_lead_key(lead_key, existing_keys):\n"
             "    return lead_key in existing_keys\n"
+            "def build_dedupe_key(text):\n"
+            "    normalized = unicodedata.normalize('NFKC', ' '.join(text.split()).casefold())\n"
+            "    return hashlib.sha256(normalized.encode('utf-8')).hexdigest()\n"
+            "async def is_duplicate_lead_in_database(dedupe_key, db_pool=None):\n"
+            "    database = db_pool if db_pool is not None else pool\n"
+            "    return await database.fetchval('SELECT EXISTS(SELECT 1 FROM leads WHERE dedupe_key = $1)', dedupe_key)\n"
             "def meets_minimum_member_filter(member_count, minimum=None):\n"
             "    return member_count >= (minimum or BOT2_MIN_GUILD_MEMBERS)\n"
             "def is_authorized_moderator(user_id, role_ids, moderator_user_ids, moderator_role_ids, is_guild_admin=False):\n"
             "    return is_guild_admin or user_id in moderator_user_ids or bool(set(role_ids) & set(moderator_role_ids))\n"
             "def test_lead_classification():\n"
             "    assert classify_lead('discord bot request')\n"
+            "    assert not classify_lead('unrelated chat')\n"
+            "class FakeDedupePool:\n"
+            "    async def fetchval(self, query, key):\n"
+            "        return key == 'known'\n"
             "def test_deduplication():\n"
-            "    assert is_duplicate_lead('lead-1', {'lead-1'})\n"
+            "    fake_pool = FakeDedupePool()\n"
+            "    assert is_duplicate_lead_key('lead-1', {'lead-1'})\n"
+            "    assert not is_duplicate_lead_key('lead-2', {'lead-1'})\n"
+            "    assert build_dedupe_key('  Discord BOT  request  ') == build_dedupe_key('discord bot request')\n"
             "def test_minimum_member_filter():\n"
             "    assert meets_minimum_member_filter(500)\n"
+            "    assert not meets_minimum_member_filter(499)\n"
             "def test_moderator_authorization():\n"
             "    assert is_authorized_moderator(1, [], {1}, set())\n"
-            "def run_self_tests():\n"
+            "    assert not is_authorized_moderator(2, [], {1}, set())\n"
+            "async def run_self_tests():\n"
             "    test_bot_status_label()\n"
             "    test_lead_classification()\n"
             "    test_deduplication()\n"
@@ -184,7 +202,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             'if __name__ == "__main__":\n    asyncio.run(main())',
             'if __name__ == "__main__":\n'
             '    if "--self-test" in sys.argv:\n'
-            '        run_self_tests()\n'
+            '        asyncio.run(run_self_tests())\n'
             '        raise SystemExit(0)\n'
             '    else:\n'
             '        asyncio.run(main())',
@@ -192,7 +210,66 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         if database_driver == "asyncpg":
             extra += (
                 "async def connect_database():\n"
-                "    return await asyncpg.create_pool(DATABASE_URL)\n"
+                "    pool = await asyncpg.create_pool(DATABASE_URL)\n"
+                "    async with pool.acquire() as connection:\n"
+                "        await connection.execute('CREATE TABLE IF NOT EXISTS leads (lead_id TEXT PRIMARY KEY, dedupe_key TEXT NOT NULL UNIQUE, status TEXT NOT NULL, review_decision TEXT, reviewed_by TEXT)')\n"
+                "        await connection.execute('CREATE TABLE IF NOT EXISTS processing_checkpoints (event_key TEXT PRIMARY KEY, guild_id BIGINT NOT NULL, channel_id BIGINT NOT NULL, message_id BIGINT NOT NULL, content TEXT NOT NULL, state TEXT NOT NULL, lease_owner TEXT, lease_until TIMESTAMPTZ)')\n"
+                "    return pool\n"
+            )
+            extra += (
+                "async def persist_message_and_checkpoint(message):\n"
+                "    async with pool.acquire() as connection:\n"
+                "        async with connection.transaction():\n"
+                ""
+                "            await connection.execute(\"INSERT INTO processing_checkpoints (event_key, guild_id, channel_id, message_id, content, state, lease_owner, lease_until) VALUES ($1, $2, $3, $4, $5, 'pending', NULL, NULL) ON CONFLICT DO NOTHING\", str(message.id), message.guild.id, message.channel.id, message.id, message.content)\n"
+                "    await process_checkpoint({'event_key': str(message.id), 'guild_id': message.guild.id, 'channel_id': message.channel.id, 'message_id': message.id, 'content': message.content})\n"
+                "async def persist_review_decision(interaction):\n"
+                "    await pool.execute('UPDATE leads SET status = $1, review_decision = $2, reviewed_by = $3 WHERE lead_id = $4', 'reviewed', 'approved', str(interaction.user.id), 'fixture')\n"
+                "async def recover_incomplete_checkpoints():\n"
+                "    async with pool.acquire() as connection:\n"
+                "        pending = await connection.fetch(\"SELECT event_key, guild_id, channel_id, message_id, content FROM processing_checkpoints WHERE state IN ('pending', 'processing')\")\n"
+                "        for checkpoint in pending:\n"
+                "            await process_checkpoint(checkpoint)\n"
+                "async def renew_checkpoint_lease(event_key, worker_id, lease_lost):\n"
+                "    while True:\n"
+                "        await asyncio.sleep(30)\n"
+                "        try:\n"
+                "            renewed = await pool.fetchrow(\"UPDATE processing_checkpoints SET lease_until = clock_timestamp() + INTERVAL '2 minutes' WHERE event_key = $1 AND state = 'processing' AND lease_owner = $2 AND lease_until > clock_timestamp() RETURNING event_key\", event_key, worker_id)\n"
+                "        except Exception:\n"
+                "            lease_lost.set()\n"
+                "            return\n"
+                "        if renewed is None:\n"
+                "            lease_lost.set()\n"
+                "            return\n"
+                "async def process_checkpoint(checkpoint):\n"
+                "    worker_id = uuid.uuid4().hex\n"
+                "    claim = await pool.fetchrow(\"UPDATE processing_checkpoints SET state = 'processing', lease_owner = $2, lease_until = clock_timestamp() + INTERVAL '2 minutes' WHERE event_key = $1 AND state IN ('pending', 'processing') AND (lease_until IS NULL OR lease_until < clock_timestamp()) RETURNING event_key\", checkpoint['event_key'], worker_id)\n"
+                "    if claim is None:\n"
+                "        return None\n"
+                "    lease_lost = asyncio.Event()\n"
+                "    heartbeat = asyncio.create_task(renew_checkpoint_lease(checkpoint['event_key'], worker_id, lease_lost))\n"
+                "    try:\n"
+                "        classified = classify_lead(checkpoint['content'])\n"
+                "        dedupe_key = build_dedupe_key(checkpoint['content'])\n"
+                "        duplicate = await is_duplicate_lead_in_database(dedupe_key)\n"
+                "        if lease_lost.is_set():\n"
+                "            raise RuntimeError('checkpoint lease lost')\n"
+                "        async with pool.acquire() as connection:\n"
+                "            async with connection.transaction():\n"
+                "                if lease_lost.is_set():\n"
+                "                    raise RuntimeError('checkpoint lease lost')\n"
+                "                if classified and not duplicate:\n"
+                "                    await connection.execute(\"INSERT INTO leads (lead_id, dedupe_key, status) SELECT $1, $2, $3 WHERE EXISTS (SELECT 1 FROM processing_checkpoints WHERE event_key = $1 AND state = 'processing' AND lease_owner = $4 AND lease_until > clock_timestamp()) ON CONFLICT DO NOTHING\", checkpoint['event_key'], dedupe_key, 'new', worker_id)\n"
+                "                completed = await connection.fetchrow(\"UPDATE processing_checkpoints SET state = 'processed' WHERE event_key = $1 AND state = 'processing' AND lease_owner = $2 AND lease_until > clock_timestamp() RETURNING event_key\", checkpoint['event_key'], worker_id)\n"
+                "                if completed is None:\n"
+                "                    raise RuntimeError('checkpoint lease lost before commit')\n"
+                "        return checkpoint\n"
+                "    finally:\n"
+                "        heartbeat.cancel()\n"
+                "        try:\n"
+                "            await heartbeat\n"
+                "        except asyncio.CancelledError:\n"
+                "            pass\n"
             )
             files["requirements.txt"] += "asyncpg==0.31.0\n"
         else:
@@ -204,6 +281,11 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "async def main():",
             extra + "\nasync def main():",
         )
+        if database_driver == "asyncpg":
+            files["main.py"] = files["main.py"].replace(
+                "async def main():\n",
+                "async def main():\n    await connect_database()\n    await recover_incomplete_checkpoints()\n",
+            )
         return files
 
     def test_rejects_regular_discord_bot_without_self_tests(self):
@@ -338,6 +420,700 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         )
         self.assertTrue(any("self-test test_lead_classification" in error for error in errors))
 
+    def test_bot2_rejects_self_tests_without_negative_cases(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "    assert not classify_lead('unrelated chat')\n",
+            "",
+        ).replace(
+            "    assert not is_duplicate_lead_key('lead-2', {'lead-1'})\n",
+            "",
+        ).replace(
+            "    assert not meets_minimum_member_filter(499)\n",
+            "",
+        ).replace(
+            "    assert not is_authorized_moderator(2, [], {1}, set())\n",
+            "",
+        )
+        errors = validate_generated_project(
+            files,
+            bot2=True,
+            require_discord=True,
+        )
+        self.assertGreaterEqual(
+            sum("позитивний, і негативний випадок" in error for error in errors),
+            4,
+        )
+
+    def test_bot2_nested_same_name_function_does_not_shadow_recovery_helper(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] += (
+            "\ndef unrelated_wrapper():\n"
+            "    async def recover_incomplete_checkpoints():\n"
+            "        return None\n"
+            "    async def process_checkpoint(checkpoint):\n"
+            "        return None\n"
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertFalse(any("recover_incomplete_checkpoints" in error for error in errors))
+        self.assertFalse(any("process_checkpoint" in error for error in errors))
+
+    def test_bot2_rejects_unawaited_startup_recovery(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "    await recover_incomplete_checkpoints()\n",
+            "    recover_incomplete_checkpoints()\n",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("await-ити recover_incomplete_checkpoints()" in error for error in errors))
+
+    def test_bot2_rejects_recovery_started_after_discord_gateway(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "    await recover_incomplete_checkpoints()\n",
+            "",
+            1,
+        ).replace(
+            '    await bot.start(os.getenv("DISCORD_TOKEN"))\n',
+            '    await bot.start(os.getenv("DISCORD_TOKEN"))\n'
+            "    await recover_incomplete_checkpoints()\n",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("до bot.start()" in error for error in errors))
+
+    def test_bot2_rejects_recovery_helper_not_called_from_startup(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "    await recover_incomplete_checkpoints()\n",
+            "",
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("main() має викликати recover_incomplete_checkpoints()" in error for error in errors))
+
+    def test_bot2_rejects_missing_checkpoint_processor_function(self):
+        files = self.bot2_files("asyncpg")
+        lines = files["main.py"].splitlines(keepends=True)
+        start = next(i for i, line in enumerate(lines) if line.startswith("async def process_checkpoint("))
+        end = next(i for i in range(start + 1, len(lines)) if lines[i].startswith("async def ") or lines[i].startswith("def "))
+        del lines[start:end]
+        files["main.py"] = "".join(lines)
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("має реалізувати process_checkpoint(checkpoint)" in error for error in errors))
+
+    def test_bot2_rejects_recovery_that_does_not_replay_each_checkpoint(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "            await process_checkpoint(checkpoint)\n",
+            "            pass\n",
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("повторно обробляти кожну незавершену подію" in error for error in errors))
+
+    def test_bot2_rejects_new_checkpoint_marked_processed_immediately(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "VALUES ($1, $2, $3, $4, $5, 'pending', NULL, NULL)",
+            "VALUES ($1, $2, $3, $4, $5, 'processed', NULL, NULL)",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("незавершеному стані pending/processing" in error for error in errors))
+
+    def test_bot2_rejects_checkpoint_completion_before_classification(self):
+        files = self.bot2_files("asyncpg")
+        lines = files["main.py"].splitlines(keepends=True)
+        classification_index = next(
+            i for i, line in enumerate(lines)
+            if "classified = classify_lead(" in line
+        )
+        lines.pop(classification_index)
+        completion_index = next(
+            i for i, line in enumerate(lines)
+            if "UPDATE processing_checkpoints SET state = 'processed'" in line
+        )
+        lines.insert(
+            completion_index + 1,
+            "                classified = classify_lead(checkpoint['content'])" + chr(10),
+        )
+        files["main.py"] = "".join(lines)
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("реально класифікувати подію" in error for error in errors))
+
+    def test_bot2_rejects_checkpoint_processor_without_atomic_lease_claim(self):
+        files = self.bot2_files("asyncpg")
+        lines = files["main.py"].splitlines(keepends=True)
+        claim_index = next(
+            i for i, line in enumerate(lines)
+            if "claim = await pool.fetchrow(" in line
+            and "UPDATE processing_checkpoints" in line
+        )
+        lines.pop(claim_index)
+        files["main.py"] = "".join(lines)
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("атомарно захоплювати" in error for error in errors))
+
+    def test_bot2_rejects_checkpoint_processor_that_ignores_failed_claim(self):
+        files = self.bot2_files("asyncpg")
+        lines = files["main.py"].splitlines(keepends=True)
+        guard_index = next(i for i, line in enumerate(lines) if line.strip() == "if claim is None:")
+        del lines[guard_index:guard_index + 2]
+        files["main.py"] = "".join(lines)
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("захоплення повернуло None" in error for error in errors))
+
+    def test_bot2_rejects_heartbeat_task_not_awaited_during_cleanup(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "await heartbeat",
+            "pass  # heartbeat task is not awaited",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("очікувати завершення" in error for error in errors))
+
+    def test_bot2_rejects_heartbeat_with_wrong_event_key_sql_argument(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "RETURNING event_key\", event_key, worker_id)",
+            "RETURNING event_key\", worker_id, worker_id)",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("періодичне поновлення lease" in error for error in errors))
+
+    def test_bot2_rejects_heartbeat_with_wrong_owner_sql_argument(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "RETURNING event_key\", event_key, worker_id)",
+            "RETURNING event_key\", event_key, event_key)",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("періодичне поновлення lease" in error for error in errors))
+
+    def test_bot2_rejects_heartbeat_started_for_wrong_checkpoint(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "renew_checkpoint_lease(checkpoint['event_key'], worker_id, lease_lost)",
+            "renew_checkpoint_lease(checkpoint['message_id'], worker_id, lease_lost)",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("періодичне поновлення lease" in error for error in errors))
+
+    def test_bot2_rejects_heartbeat_that_does_not_return_updated_row(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            " AND lease_until > clock_timestamp() RETURNING event_key",
+            " AND lease_until > clock_timestamp()",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("періодичне поновлення lease" in error for error in errors))
+
+    def test_bot2_rejects_checkpoint_processor_without_lease_heartbeat(self):
+        files = self.bot2_files("asyncpg")
+        source = files["main.py"]
+        heartbeat_start = source.index("async def renew_checkpoint_lease(")
+        processor_start = source.index("async def process_checkpoint(", heartbeat_start)
+        files["main.py"] = (
+            source[:heartbeat_start]
+            + "async def renew_checkpoint_lease(event_key, worker_id, lease_lost):\n    return None\n"
+            + source[processor_start:]
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("періодичне поновлення lease" in error for error in errors))
+
+    def test_bot2_rejects_shared_static_checkpoint_worker_identity(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "worker_id = uuid.uuid4().hex",
+            "worker_id = 'worker-1'",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("унікальний worker_id" in error for error in errors))
+
+    def test_bot2_rejects_checkpoint_completion_not_atomic_with_lead(self):
+        files = self.bot2_files("asyncpg")
+        lines = files["main.py"].splitlines(keepends=True)
+        lines = [
+            line.replace("async with connection.transaction():", "if True:")
+            if "async with connection.transaction():" in line else line
+            for line in lines
+        ]
+        files["main.py"] = "".join(lines)
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("одній транзакції" in error for error in errors))
+
+    def test_bot2_rejects_checkpoint_claim_with_wrong_event_identity(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "RETURNING event_key\", checkpoint['event_key'], worker_id)",
+            "RETURNING event_key\", checkpoint['message_id'], worker_id)",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("checkpoint['event_key']" in error for error in errors))
+
+    def test_bot2_rejects_lead_insert_with_wrong_event_identity(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "checkpoint['event_key'], dedupe_key, 'new', worker_id)",
+            "checkpoint['message_id'], dedupe_key, 'new', worker_id)",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("одній транзакції" in error for error in errors))
+
+    def test_bot2_rejects_checkpoint_completion_with_wrong_event_identity(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "UPDATE processing_checkpoints SET state = 'processed' WHERE event_key = $1 AND state = 'processing' AND lease_owner = $2 AND lease_until > clock_timestamp() RETURNING event_key\", checkpoint['event_key'], worker_id)",
+            "UPDATE processing_checkpoints SET state = 'processed' WHERE event_key = $1 AND state = 'processing' AND lease_owner = $2 AND lease_until > clock_timestamp() RETURNING event_key\", checkpoint['message_id'], worker_id)",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("checkpoint['event_key']" in error for error in errors))
+    def test_bot2_rejects_lead_insert_with_wrong_lease_owner_parameter(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "lease_owner = $4 AND lease_until > clock_timestamp()) ON CONFLICT DO NOTHING",
+            "lease_owner = $3 AND lease_until > clock_timestamp()) ON CONFLICT DO NOTHING",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("одній транзакції" in error for error in errors))
+
+    def test_bot2_rejects_lead_insert_without_live_lease_guard(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            " WHERE EXISTS (SELECT 1 FROM processing_checkpoints WHERE event_key = $1 AND state = 'processing' AND lease_owner = $4 AND lease_until > clock_timestamp())",
+            "",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("одній транзакції" in error for error in errors))
+
+    def test_bot2_rejects_checkpoint_completion_without_live_lease_fence(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "UPDATE processing_checkpoints SET state = 'processed' WHERE event_key = $1 AND state = 'processing' AND lease_owner = $2 AND lease_until > clock_timestamp() RETURNING event_key",
+            "UPDATE processing_checkpoints SET state = 'processed' WHERE event_key = $1 AND state = 'processing' AND lease_owner = $2 RETURNING event_key",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("чинного lease" in error or "clock_timestamp()" in error for error in errors))
+
+    def test_bot2_rejects_checkpoint_completion_with_different_lease_parameter(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "UPDATE processing_checkpoints SET state = 'processed' WHERE event_key = $1 AND state = 'processing' AND lease_owner = $2 AND lease_until > clock_timestamp() RETURNING event_key",
+            "UPDATE processing_checkpoints SET state = 'processed' WHERE event_key = $1 AND state = 'processing' AND lease_owner = $3 AND lease_until > clock_timestamp() RETURNING event_key",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("той самий параметр lease_owner" in error for error in errors))
+
+    def test_bot2_rejects_heartbeat_that_renews_an_expired_lease(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            " AND lease_until > clock_timestamp() RETURNING event_key",
+            " RETURNING event_key",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("періодичне поновлення lease" in error for error in errors))
+
+    def test_bot2_rejects_checkpoint_processor_that_skips_classification_and_deduplication(self):
+        files = self.bot2_files("asyncpg")
+        lines = files["main.py"].splitlines(keepends=True)
+        lines = [
+            line for line in lines
+            if "classified = classify_lead(" not in line
+            and "duplicate = is_duplicate_lead_in_database(" not in line
+        ]
+        files["main.py"] = "".join(lines)
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("реально класифікувати подію" in error for error in errors))
+
+    def test_bot2_rejects_checkpoint_processor_that_does_not_mark_completion(self):
+        files = self.bot2_files("asyncpg")
+        lines = files["main.py"].splitlines(keepends=True)
+        lines = [
+            line for line in lines
+            if "UPDATE processing_checkpoints SET state = 'processed'" not in line
+        ]
+        files["main.py"] = "".join(lines)
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("позначати контрольну точку як processed/completed" in error for error in errors))
+
+    def test_bot2_rejects_checkpoint_completion_update_without_event_identity(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "UPDATE processing_checkpoints SET state = 'processed' WHERE event_key = $1",
+            "UPDATE processing_checkpoints SET state = 'processed' WHERE TRUE",
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("позначати контрольну точку як processed/completed" in error for error in errors))
+
+    def test_bot2_rejects_missing_startup_recovery_for_incomplete_checkpoints(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "    await recover_incomplete_checkpoints()\n",
+            "",
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("незавершені processing_checkpoints" in error for error in errors))
+
+    def test_bot2_rejects_checkpoint_schema_without_recoverable_payload(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "processing_checkpoints (event_key TEXT PRIMARY KEY, guild_id BIGINT NOT NULL, channel_id BIGINT NOT NULL, message_id BIGINT NOT NULL, content TEXT NOT NULL, state TEXT NOT NULL",
+            "processing_checkpoints (event_key TEXT PRIMARY KEY, state TEXT NOT NULL",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("вміст події" in error for error in errors))
+
+    def test_bot2_rejects_recovery_query_that_drops_event_payload(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "SELECT event_key, guild_id, channel_id, message_id, content FROM processing_checkpoints",
+            "SELECT event_key, guild_id, channel_id, message_id FROM processing_checkpoints",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("вміст події" in error for error in errors))
+
+    def test_bot2_rejects_checkpoint_insert_with_static_payload(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "message.id, message.content)",
+            "message.id, 'placeholder')",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("реальний вміст події" in error for error in errors))
+
+    def test_bot2_rejects_payload_passed_only_as_unused_sql_argument(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "message.id, message.content)",
+            "message.id, 'placeholder', message.content)",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("реальний вміст події" in error for error in errors))
+
+    def test_bot2_rejects_checkpoint_without_discord_message_identity(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "message.guild.id",
+            "0",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("guild_id/channel_id/message_id" in error for error in errors))
+
+    def test_bot2_rejects_checkpoint_insert_that_drops_event_payload(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "processing_checkpoints (event_key, guild_id, channel_id, message_id, content, state, lease_owner, lease_until)",
+            "processing_checkpoints (event_key, guild_id, channel_id, message_id, state, lease_owner, lease_until)",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("вміст події" in error for error in errors))
+
+    def test_bot2_rejects_deduplication_without_database_lookup(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "return await database.fetchval('SELECT EXISTS(SELECT 1 FROM leads WHERE dedupe_key = $1)', dedupe_key)",
+            "return False",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("нормалізований хеш вмісту" in error for error in errors))
+
+    def test_bot2_rejects_leads_without_unique_dedupe_key(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "dedupe_key TEXT NOT NULL UNIQUE",
+            "dedupe_key TEXT NOT NULL",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("нормалізований хеш вмісту" in error for error in errors))
+
+    def test_bot2_rejects_non_awaited_database_deduplication(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "duplicate = await is_duplicate_lead_in_database(dedupe_key)",
+            "duplicate = is_duplicate_lead_in_database(dedupe_key)",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("нормалізований хеш вмісту" in error for error in errors))
+
+    def test_bot2_rejects_database_lookup_that_ignores_dedupe_key_parameter(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "return await database.fetchval('SELECT EXISTS(SELECT 1 FROM leads WHERE dedupe_key = $1)', dedupe_key)",
+            "return await database.fetchval('SELECT EXISTS(SELECT 1 FROM leads WHERE dedupe_key = $1)', event_key)",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("нормалізований хеш вмісту" in error for error in errors))
+
+    def test_bot2_rejects_dedupe_key_derived_from_discord_event_id(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "dedupe_key = build_dedupe_key(checkpoint['content'])",
+            "dedupe_key = build_dedupe_key(checkpoint['event_key'])",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("нормалізований хеш вмісту" in error for error in errors))
+
+    def test_bot2_rejects_dedupe_key_overwritten_with_discord_event_id(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "dedupe_key = build_dedupe_key(checkpoint['content'])\n        duplicate = await is_duplicate_lead_in_database(dedupe_key)",
+            "dedupe_key = build_dedupe_key(checkpoint['content'])\n        dedupe_key = checkpoint['event_key']\n        duplicate = await is_duplicate_lead_in_database(dedupe_key)",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("нормалізований хеш вмісту" in error for error in errors))
+
+    def test_bot2_rejects_database_lookup_with_discord_event_id(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "duplicate = await is_duplicate_lead_in_database(dedupe_key)",
+            "duplicate = await is_duplicate_lead_in_database(checkpoint['event_key'])",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("нормалізований хеш вмісту" in error for error in errors))
+
+    def test_bot2_rejects_database_deduplication_after_lead_insert(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "        duplicate = await is_duplicate_lead_in_database(dedupe_key)\n",
+            "",
+            1,
+        ).replace(
+            "                completed = await connection.fetchrow(",
+            "                duplicate = await is_duplicate_lead_in_database(dedupe_key)\n"
+            "                completed = await connection.fetchrow(",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("нормалізований хеш вмісту" in error for error in errors))
+
+    def test_bot2_rejects_lead_insert_with_event_id_as_dedupe_key(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "checkpoint['event_key'], dedupe_key, 'new', worker_id",
+            "checkpoint['event_key'], checkpoint['event_key'], 'new', worker_id",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("нормалізований хеш вмісту" in error for error in errors))
+
+    def test_bot2_rejects_dedupe_builder_without_nfkc_normalization(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "unicodedata.normalize('NFKC', ' '.join(text.split()).casefold())",
+            "' '.join(text.split()).casefold()",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("нормалізований хеш вмісту" in error for error in errors))
+
+    def test_bot2_rejects_reassigned_normalized_dedupe_input(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "    return hashlib.sha256(normalized.encode('utf-8')).hexdigest()",
+            "    normalized = 'attacker-controlled-value'\n"
+            "    return hashlib.sha256(normalized.encode('utf-8')).hexdigest()",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("нормалізований хеш вмісту" in error for error in errors))
+
+    def test_bot2_rejects_database_dedupe_lookup_in_dead_branch(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "        duplicate = await is_duplicate_lead_in_database(dedupe_key)\n",
+            "        if False:\n"
+            "            duplicate = await is_duplicate_lead_in_database(dedupe_key)\n",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("нормалізований хеш вмісту" in error for error in errors))
+
+    def test_bot2_rejects_dedupe_lookup_in_constant_false_comparison(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "        duplicate = await is_duplicate_lead_in_database(dedupe_key)\n",
+            "        if 1 == 2:\n"
+            "            duplicate = await is_duplicate_lead_in_database(dedupe_key)\n",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("нормалізований хеш вмісту" in error for error in errors))
+
+    def test_bot2_rejects_dedupe_lookup_in_dead_conditional_expression(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "        duplicate = await is_duplicate_lead_in_database(dedupe_key)\n",
+            "        duplicate = await is_duplicate_lead_in_database(dedupe_key) if False else False\n",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("нормалізований хеш вмісту" in error for error in errors))
+
+    def test_bot2_rejects_dedupe_lookup_after_empty_iteration(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "        duplicate = await is_duplicate_lead_in_database(dedupe_key)\n",
+            "        for _ in ():\n"
+            "            duplicate = await is_duplicate_lead_in_database(dedupe_key)\n",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("нормалізований хеш вмісту" in error for error in errors))
+
+    def test_bot2_rejects_dedupe_lookup_after_unconditional_return(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "        duplicate = await is_duplicate_lead_in_database(dedupe_key)\n",
+            "        return None\n"
+            "        duplicate = await is_duplicate_lead_in_database(dedupe_key)\n",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("нормалізований хеш вмісту" in error for error in errors))
+
+    def test_bot2_rejects_database_connection_without_persistent_writes(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "    await persist_message_and_checkpoint(message)\n",
+            "",
+        ).replace(
+            "    await persist_review_decision(interaction)\n",
+            "",
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("INSERT INTO leads" in error for error in errors))
+        self.assertTrue(any("processing_checkpoints" in error for error in errors))
+        self.assertTrue(any("review_decision" in error for error in errors))
+
+    def test_bot2_rejects_unreachable_postgres_schema_initialization(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "    await connect_database()\n",
+            "",
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("схему PostgreSQL" in error for error in errors))
+
+    def test_bot2_rejects_lead_persistence_not_called_from_message_handler(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "    await persist_message_and_checkpoint(message)\n",
+            "",
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("INSERT INTO leads" in error for error in errors))
+
+    def test_bot2_rejects_checkpoint_write_not_called_from_message_handler(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "    await persist_message_and_checkpoint(message)\n",
+            "",
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("processing_checkpoints" in error for error in errors))
+
+    def test_bot2_rejects_review_write_not_called_from_moderator_command(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "    await persist_review_decision(interaction)\n",
+            "",
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("review_decision" in error for error in errors))
+
+    def test_bot2_rejects_nontransactional_lead_checkpoint_writes(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "        async with connection.transaction():\n",
+            "        if True:\n",
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("транзакції" in error for error in errors))
+
+    def test_bot2_rejects_non_idempotent_lead_and_checkpoint_inserts(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            " ON CONFLICT DO NOTHING",
+            "",
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("ON CONFLICT" in error for error in errors))
+
+    def test_bot2_accepts_postgres_dsn_keyword(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "asyncpg.create_pool(DATABASE_URL)",
+            "asyncpg.create_pool(dsn=DATABASE_URL)",
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertFalse(any("відкривати з'єднання PostgreSQL" in error for error in errors))
+
+    def test_bot2_rejects_nested_return_authorization_bypass(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "        return\n"
+            "    await persist_review_decision(interaction)\n"
+            "    return True\n",
+            "        def nested_helper():\n"
+            "            return\n"
+            "        perform_sensitive_action()\n"
+            "    return True\n",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("Проблемні команди: approve_lead" in error for error in errors))
+
+    def test_bot2_rejects_sensitive_action_before_authorization_return(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "        return\n"
+            "    await persist_review_decision(interaction)\n"
+            "    return True\n",
+            "        perform_sensitive_action()\n"
+            "        return\n"
+            "    await persist_review_decision(interaction)\n"
+            "    return True\n",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("Проблемні команди: approve_lead" in error for error in errors))
+
+    def test_bot2_rejects_self_test_with_wrong_positive_polarity(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "    assert classify_lead('discord bot request')\n",
+            "    assert not classify_lead('discord bot request')\n",
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("позитивний, і негативний випадок" in error for error in errors))
+
     def test_bot2_rejects_self_test_without_cli_flag(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace("--self-test", "--run-checks")
@@ -366,8 +1142,10 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_bot2_rejects_self_test_function_without_assertions(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
-            "    assert classify_lead('discord bot request')",
-            "    pass",
+            "def test_lead_classification():\n"
+            "    assert classify_lead('discord bot request')\n"
+            "    assert not classify_lead('unrelated chat')\n",
+            "def test_lead_classification():\n    pass\n",
         )
         errors = validate_generated_project(
             files,
@@ -409,6 +1187,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "        interaction.user.guild_permissions.administrator,\n"
             "    ):\n"
             "        return\n"
+            "    await persist_review_decision(interaction)\n"
             "    return True\n"
         )
         files["main.py"] = files["main.py"].replace(command_block, "")
@@ -456,6 +1235,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "        interaction.user.guild_permissions.administrator,\n"
             "    ):\n"
             "        return\n"
+            "    await persist_review_decision(interaction)\n"
             "    return True\n"
         )
         files["main.py"] = files["main.py"].replace(
@@ -550,11 +1330,40 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         errors = validate_generated_project(files, bot2=True, require_discord=True)
         self.assertTrue(any("зареєстрованому on_message()" in error for error in errors))
 
+    def test_bot2_rejects_authorization_guard_hidden_in_uninvoked_nested_function(self):
+        files = self.bot2_files("asyncpg")
+        original = (
+            "    if not is_authorized_moderator(\n"
+            "        interaction.user.id,\n"
+            "        [role.id for role in interaction.user.roles],\n"
+            "        MODERATOR_USER_IDS,\n"
+            "        MODERATOR_ROLE_IDS,\n"
+            "        interaction.user.guild_permissions.administrator,\n"
+            "    ):\n"
+            "        return\n"
+        )
+        hidden = (
+            "    async def hidden_guard():\n"
+            "        if not is_authorized_moderator(\n"
+            "            interaction.user.id,\n"
+            "            [role.id for role in interaction.user.roles],\n"
+            "            MODERATOR_USER_IDS,\n"
+            "            MODERATOR_ROLE_IDS,\n"
+            "            interaction.user.guild_permissions.administrator,\n"
+            "        ):\n"
+            "            return\n"
+        )
+        self.assertIn(original, files["main.py"])
+        files["main.py"] = files["main.py"].replace(original, hidden, 1)
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("slash-команда модерації" in error for error in errors))
+
     def test_bot2_rejects_moderator_guard_with_only_nested_return(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
             "    ):\n"
             "        return\n"
+            "    await persist_review_decision(interaction)\n"
             "    return True\n",
             "    ):\n"
             "        if interaction.user.bot:\n"
@@ -1656,6 +2465,204 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         )
         self.assertEqual(validate_generated_project(files, require_discord=True), [])
 
+
+
+    def test_rejects_lead_write_outside_transaction_even_if_function_opens_one(self):
+        files = self.bot2_files("asyncpg")
+        lines = files["main.py"].splitlines(keepends=True)
+        lead_line = next(line for line in lines if "INSERT INTO leads" in line)
+        lead_index = lines.index(lead_line)
+        lines[lead_index] = "                    pass" + chr(10)
+        processor_index = next(i for i, line in enumerate(lines) if line.startswith("async def process_checkpoint("))
+        return_index = next(
+            i for i in range(processor_index, len(lines))
+            if lines[i].strip() == "return checkpoint"
+        )
+        lines.insert(
+            return_index,
+            "        " + lead_line.lstrip().replace("connection.execute", "pool.execute"),
+        )
+        files["main.py"] = "".join(lines)
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("транзакції" in error for error in errors), msg=repr(errors))
+
+    def test_rejects_nested_uninvoked_storage_call_from_message_handler(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "    await persist_message_and_checkpoint(message)\n",
+            "    async def deferred_persistence():\n"
+            "        await persist_message_and_checkpoint(message)\n",
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("INSERT INTO leads" in error for error in errors))
+        self.assertTrue(any("processing_checkpoints" in error for error in errors))
+
+    def test_rejects_uninvoked_nested_transaction_helper(self):
+        files = self.bot2_files("asyncpg")
+        lines = files["main.py"].splitlines(keepends=True)
+        lead_line = next(line for line in lines if "INSERT INTO leads" in line)
+        lead_index = lines.index(lead_line)
+        lines[lead_index] = "                    pass" + chr(10)
+        processor_index = next(i for i, line in enumerate(lines) if line.startswith("async def process_checkpoint("))
+        transaction_index = next(
+            i for i in range(processor_index, len(lines))
+            if "async with connection.transaction():" in lines[i]
+        )
+        lines[transaction_index:transaction_index + 1] = [
+            "                async def deferred_writes():" + chr(10),
+            "                    " + lead_line.lstrip(),
+        ]
+        files["main.py"] = "".join(lines)
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("транзакції" in error for error in errors), msg=repr(errors))
+
+
+    def test_bot2_rejects_checkpoint_payload_persistence_hidden_in_dead_branch(self):
+        files = self.bot2_files("asyncpg")
+        lines = files["main.py"].splitlines(keepends=True)
+        index = next(
+            i for i, line in enumerate(lines)
+            if 'INSERT INTO processing_checkpoints' in line
+        )
+        lines[index] = "            if False:" + chr(10) + "    " + lines[index]
+        files["main.py"] = "".join(lines)
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(
+            any("реальний вміст події" in error for error in errors),
+            msg=repr(errors),
+        )
+
+
+
+    def test_bot2_rejects_dedupe_lookup_after_terminating_try_finally(self):
+        files = self.bot2_files("asyncpg")
+        original = "        duplicate = await is_duplicate_lead_in_database(dedupe_key)\n"
+        replacement = (
+            "        try:\n"
+            "            return None\n"
+            "        finally:\n"
+            "            return None\n"
+            + original
+        )
+        files["main.py"] = files["main.py"].replace(original, replacement)
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(
+            any("dedupe_key" in error for error in errors),
+            msg=repr(errors),
+        )
+
+
+    def test_bot2_rejects_dedupe_lookup_after_unconditional_if_return(self):
+        files = self.bot2_files("asyncpg")
+        original = "        duplicate = await is_duplicate_lead_in_database(dedupe_key)\n"
+        replacement = (
+            "        if True:\n"
+            "            return None\n"
+            + original
+        )
+        files["main.py"] = files["main.py"].replace(original, replacement)
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(
+            any("dedupe_key" in error for error in errors),
+            msg=repr(errors),
+        )
+
+
+    def test_bot2_rejects_dedupe_lookup_inside_empty_range(self):
+        files = self.bot2_files("asyncpg")
+        original = "        duplicate = await is_duplicate_lead_in_database(dedupe_key)\n"
+        replacement = (
+            "        for _ in range(0):\n"
+            "            duplicate = await is_duplicate_lead_in_database(dedupe_key)\n"
+        )
+        files["main.py"] = files["main.py"].replace(original, replacement)
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(
+            any("dedupe_key" in error for error in errors),
+            msg=repr(errors),
+        )
+
+    def test_bot2_rejects_dedupe_lookup_after_nonterminating_while(self):
+        files = self.bot2_files("asyncpg")
+        original = "        duplicate = await is_duplicate_lead_in_database(dedupe_key)\n"
+        replacement = (
+            "        while True:\n"
+            "            continue\n"
+            + original
+        )
+        files["main.py"] = files["main.py"].replace(original, replacement)
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(
+            any("dedupe_key" in error for error in errors),
+            msg=repr(errors),
+        )
+
+
+    def test_bot2_rejects_dedupe_lookup_after_while_with_dead_break(self):
+        files = self.bot2_files("asyncpg")
+        original = "        duplicate = await is_duplicate_lead_in_database(dedupe_key)\n"
+        replacement = (
+            "        while True:\n"
+            "            if False:\n"
+            "                break\n"
+            "            continue\n"
+            + original
+        )
+        files["main.py"] = files["main.py"].replace(original, replacement)
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(
+            any("dedupe_key" in error for error in errors),
+            msg=repr(errors),
+        )
+
+    def test_bot2_rejects_dedupe_lookup_after_while_with_nested_loop_break(self):
+        files = self.bot2_files("asyncpg")
+        original = "        duplicate = await is_duplicate_lead_in_database(dedupe_key)\n"
+        replacement = (
+            "        while True:\n"
+            "            for _ in range(1):\n"
+            "                break\n"
+            "            continue\n"
+            + original
+        )
+        files["main.py"] = files["main.py"].replace(original, replacement)
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(
+            any("dedupe_key" in error for error in errors),
+            msg=repr(errors),
+        )
+
+
+    def test_bot2_rejects_dedupe_lookup_in_for_else_after_guaranteed_break(self):
+        files = self.bot2_files("asyncpg")
+        original = "        duplicate = await is_duplicate_lead_in_database(dedupe_key)\n"
+        replacement = (
+            "        for _ in range(1):\n"
+            "            break\n"
+            "        else:\n"
+            + "            duplicate = await is_duplicate_lead_in_database(dedupe_key)\n"
+        )
+        files["main.py"] = files["main.py"].replace(original, replacement)
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(
+            any("dedupe_key" in error for error in errors),
+            msg=repr(errors),
+        )
+
+
+    def test_bot2_rejects_dedupe_lookup_inside_invalid_zero_step_range(self):
+        files = self.bot2_files("asyncpg")
+        original = "        duplicate = await is_duplicate_lead_in_database(dedupe_key)\n"
+        replacement = (
+            "        for _ in range(1, 2, 0):\n"
+            + "            duplicate = await is_duplicate_lead_in_database(dedupe_key)\n"
+        )
+        files["main.py"] = files["main.py"].replace(original, replacement)
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(
+            any("dedupe_key" in error for error in errors),
+            msg=repr(errors),
+        )
 
 
 if __name__ == "__main__":

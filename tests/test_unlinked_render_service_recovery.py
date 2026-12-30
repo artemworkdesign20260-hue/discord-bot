@@ -82,9 +82,16 @@ class FakeConnection:
         self.fetch_calls.append((query, args))
         pages = getattr(self, "pages", None)
         if pages is not None:
-            return pages.pop(0) if pages else []
-        self.default_fetch_count = getattr(self, "default_fetch_count", 0) + 1
-        return self.rows if self.default_fetch_count == 1 else []
+            rows = pages.pop(0) if pages else []
+        else:
+            self.default_fetch_count = getattr(self, "default_fetch_count", 0) + 1
+            rows = self.rows if self.default_fetch_count == 1 else []
+        for row in rows:
+            row.setdefault("claim_until_epoch", "12345.0")
+            payload = row.get("payload")
+            if isinstance(payload, dict):
+                payload.setdefault("project_commit_sha", "a" * 40)
+        return rows
 
     async def fetchval(self, query, *args):
         self.pending_query = query
@@ -105,7 +112,31 @@ class FakePool:
 
 
 class UnlinkedRenderReconciliationTests(unittest.IsolatedAsyncioTestCase):
+    def test_outer_order_handler_preserves_precise_inner_failure_stage(self):
+        source_path = Path(__file__).resolve().parents[1] / "main.py"
+        tree = ast.parse(source_path.read_text(encoding="utf-8"))
+        process_order = next(
+            node for node in tree.body
+            if isinstance(node, ast.AsyncFunctionDef) and node.name == "process_order"
+        )
+        source = ast.get_source_segment(
+            source_path.read_text(encoding="utf-8"), process_order
+        )
+        self.assertIn(
+            "order.error_stage = order.error_stage or current_stage",
+            source,
+        )
+        self.assertIn(
+            "order.error_type = order.error_type or type(error).__name__",
+            source,
+        )
+
     def make_recovery_namespace(self, rows, recovered=None, reconcile_error=None):
+        for row in rows:
+            row.setdefault("claim_until_epoch", "12345.0")
+            payload = row.get("payload")
+            if isinstance(payload, dict):
+                payload.setdefault("project_commit_sha", "a" * 40)
         pool = FakePool(rows)
         calls = []
 
@@ -114,6 +145,12 @@ class UnlinkedRenderReconciliationTests(unittest.IsolatedAsyncioTestCase):
             if reconcile_error is not None:
                 raise reconcile_error
             return recovered
+
+        triggered_commits = []
+
+        async def trigger_commit(service_id, commit_sha):
+            triggered_commits.append((service_id, commit_sha))
+            return {"status": "live", "commit": {"id": commit_sha}}
 
         async def quarantine_invalid_orders():
             return 0
@@ -136,6 +173,7 @@ class UnlinkedRenderReconciliationTests(unittest.IsolatedAsyncioTestCase):
             "GITHUB_REPO": "owner/projects",
             "aiohttp": FakeAiohttp(),
             "json": json,
+            "re": __import__("re"),
             "asyncio": asyncio,
             "validate_github_repo": lambda value: value,
             "render_owner_id_from_response": lambda body: "owner-id",
@@ -145,6 +183,8 @@ class UnlinkedRenderReconciliationTests(unittest.IsolatedAsyncioTestCase):
                 "root_dir": payload["project_repo_path"],
             },
             "reconcile_render_service": reconcile,
+            "trigger_render_commit_deploy": trigger_commit,
+            "triggered_commits": triggered_commits,
             "render_recovery_payload_updates": lambda service_id, url: {
                 "render_service_id": service_id,
                 "deployment_url": url,
@@ -315,11 +355,69 @@ class UnlinkedRenderReconciliationTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("updated_at = NOW()", release_query)
         self.assertEqual(release_args, (3011, "12345.0"))
         query, args = pool.connection.executed[0]
-        self.assertIn("AND status = 'INTERRUPTED'", query)
-        self.assertIn("COALESCE(payload->>'render_service_id', '') = ''", query)
-        self.assertIn("payload->>'render_service_id' = $3", query)
+        self.assertIn("AND (status = 'INTERRUPTED' OR", query)
+        self.assertIn("payload->>'render_recovery_claim_until_epoch' = $4", query)
+        self.assertIn("payload->>'render_service_name' = $5", query)
+        self.assertIn("payload->>'project_branch' = $6", query)
+        self.assertIn("payload->>'project_repo_path' = $7", query)
+        self.assertIn("> EXTRACT(EPOCH FROM NOW())", query)
         self.assertEqual(args[0], 3011)
         self.assertEqual(args[2], "")
+        self.assertEqual(args[3], "12345.0")
+
+    async def test_error_after_render_identity_persistence_is_reconciled(self):
+        row = {
+            "order_id": 3020,
+            "status": "ERROR",
+            "claim_until_epoch": "12346.0",
+            "payload": {
+                "error_stage": "persist_render_identity",
+                "render_service_name": "grox-order-3020-abcdef",
+                "project_branch": "generated-projects/order_3020_abcdef",
+                "project_repo_path": "generated_projects/order_3020_abcdef",
+                "render_service_id": "srv-3020",
+            },
+        }
+        function, namespace, pool, calls = self.make_recovery_namespace(
+            [row],
+            recovered={"id": "srv-3020", "url": "https://service.onrender.com"},
+        )
+
+        needs_retry = await function()
+
+        self.assertFalse(needs_retry)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(namespace["triggered_commits"], [("srv-3020", "a" * 40)])
+        recovery_query, _args = pool.connection.executed[0]
+        self.assertIn("status = 'ERROR'", recovery_query)
+        self.assertIn("persist_render_identity", recovery_query)
+        self.assertIn("SET status = 'DEPLOYMENT_RECOVERED'", recovery_query)
+
+    async def test_error_recovery_without_commit_sha_is_quarantined(self):
+        row = {
+            "order_id": 3021,
+            "status": "ERROR",
+            "claim_until_epoch": "12347.0",
+            "payload": {
+                "error_stage": "persist_render_identity",
+                "render_service_name": "grox-order-3021-abcdef",
+                "project_branch": "generated-projects/order_3021_abcdef",
+                "project_repo_path": "generated_projects/order_3021_abcdef",
+                "project_commit_sha": "",
+            },
+        }
+        function, namespace, pool, calls = self.make_recovery_namespace(
+            [row],
+            recovered={"id": "srv-3021", "url": "https://service.onrender.com"},
+        )
+
+        needs_retry = await function()
+
+        self.assertFalse(needs_retry)
+        self.assertEqual(calls, [])
+        self.assertEqual(namespace["triggered_commits"], [])
+        quarantine_query, _args = pool.connection.executed[0]
+        self.assertIn("missing_or_invalid_commit_sha", quarantine_query)
 
     async def test_recovery_reads_multiple_bounded_pages(self):
         def row(order_id):
@@ -406,8 +504,9 @@ class UnlinkedRenderReconciliationTests(unittest.IsolatedAsyncioTestCase):
             if "render_recovery_manual_review" in query
         ]
         self.assertEqual(len(manual_review_updates), 1)
-        self.assertEqual(manual_review_updates[0][1], (3015,))
+        self.assertEqual(manual_review_updates[0][1], (3015, "12345.0"))
         self.assertIn("invalid_render_identity", manual_review_updates[0][0])
+        self.assertIn("payload->>'render_recovery_claim_until_epoch' = $2", manual_review_updates[0][0])
 
     async def test_cancellation_releases_current_recovery_claim(self):
         row = {
@@ -480,7 +579,9 @@ class UnlinkedRenderReconciliationTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertTrue(needs_retry)
         self.assertEqual(len(calls), 1)
-        self.assertEqual(pool.connection.executed, [])
+        self.assertEqual(len(pool.connection.executed), 1)
+        self.assertIn("SET payload = payload - 'render_recovery_claim_until_epoch'",
+                      pool.connection.executed[0][0])
 
     async def test_mismatched_persisted_service_id_is_never_overwritten(self):
         row = {
@@ -505,8 +606,9 @@ class UnlinkedRenderReconciliationTests(unittest.IsolatedAsyncioTestCase):
             if "render_recovery_manual_review" in query
         ]
         self.assertEqual(len(manual_review_updates), 1)
-        self.assertEqual(manual_review_updates[0][1], (3013,))
+        self.assertEqual(manual_review_updates[0][1], (3013, "12345.0", "srv-original"))
         self.assertIn("render_service_id_mismatch", manual_review_updates[0][0])
+        self.assertIn("payload->>'render_recovery_claim_until_epoch' = $2", manual_review_updates[0][0])
 
     async def test_retry_worker_repeats_reconciliation_after_temporary_not_found(self):
         recovery_results = iter([True, False])
@@ -532,6 +634,7 @@ class UnlinkedRenderReconciliationTests(unittest.IsolatedAsyncioTestCase):
             "RECOVERED_ORDER_VERIFY_RETRY_DELAYS": (0, 0),
             "discord_ready": True,
             "db_pool": object(),
+            "recover_uncertain_github_publications": lambda: asyncio.sleep(0, result=False),
             "recover_interrupted_sandbox_checkpoints": lambda: asyncio.sleep(0, result=False),
             "recover_unlinked_render_services": recover,
             "verify_recovered_render_orders": verify,

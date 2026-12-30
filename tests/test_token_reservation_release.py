@@ -93,6 +93,11 @@ class TokenReservationReleaseTests(unittest.TestCase):
         self.assertTrue(released)
         query, fingerprint, order_id = connection.calls[0]
         self.assertIn("token_fingerprint = $1 AND order_id = $2", query)
+        self.assertIn("FROM grox_orders AS orders", query)
+        self.assertIn("COALESCE(orders.payload->>'render_service_id', '') = ''", query)
+        self.assertIn("COALESCE(orders.payload->>'project_commit_sha', '') = ''", query)
+        self.assertIn("orders.status = 'INTERRUPTED'", query)
+        self.assertIn("orders.payload->>'error_stage', '') = 'render_create'", query)
         self.assertEqual(fingerprint, hashlib.sha256(token.encode("utf-8")).hexdigest())
         self.assertNotEqual(fingerprint, token)
         self.assertEqual(order_id, 1234)

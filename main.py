@@ -595,7 +595,7 @@ async def mark_invalid_interrupted_render_orders_for_manual_review():
                            ELSE 'invalid_render_identity'
                        END AS review_reason
                 FROM grox_orders AS candidate
-                WHERE candidate.status = 'INTERRUPTED'
+                WHERE (candidate.status = 'INTERRUPTED' OR (candidate.status = 'ERROR' AND candidate.payload->>'error_stage' IN ('persist_render_identity', 'render_commit_deploy')))
                   AND COALESCE(
                       candidate.payload->'render_recovery_manual_review',
                       'false'::jsonb
@@ -671,7 +671,7 @@ async def mark_invalid_interrupted_render_orders_for_manual_review():
                 updated_at = NOW()
             FROM candidates
             WHERE orders.order_id = candidates.order_id
-              AND orders.status = 'INTERRUPTED'
+              AND (orders.status = 'INTERRUPTED' OR (orders.status = 'ERROR' AND orders.payload->>'error_stage' IN ('persist_render_identity', 'render_commit_deploy')))
             RETURNING orders.order_id, candidates.review_reason
             """,
             RENDER_RECOVERY_QUARANTINE_BATCH_SIZE,
@@ -729,7 +729,7 @@ async def recover_unlinked_render_services():
                         SELECT EXISTS (
                             SELECT 1
                             FROM grox_orders
-                            WHERE status = 'INTERRUPTED'
+                            WHERE (status = 'INTERRUPTED' OR (status = 'ERROR' AND payload->>'error_stage' IN ('persist_render_identity', 'render_commit_deploy')))
                               AND jsonb_typeof(payload) = 'object'
                               AND jsonb_typeof(payload->'render_service_name') = 'string'
                               AND jsonb_typeof(payload->'project_repo_path') = 'string'
@@ -756,7 +756,7 @@ async def recover_unlinked_render_services():
                     WITH candidates AS (
                         SELECT order_id
                         FROM grox_orders
-                        WHERE status = 'INTERRUPTED'
+                        WHERE (status = 'INTERRUPTED' OR (status = 'ERROR' AND payload->>'error_stage' IN ('persist_render_identity', 'render_commit_deploy')))
                           AND jsonb_typeof(payload) = 'object'
                           AND jsonb_typeof(payload->'render_service_name') = 'string'
                           AND jsonb_typeof(payload->'project_repo_path') = 'string'
@@ -800,7 +800,7 @@ async def recover_unlinked_render_services():
                         SELECT EXISTS (
                             SELECT 1
                             FROM grox_orders
-                            WHERE status = 'INTERRUPTED'
+                            WHERE (status = 'INTERRUPTED' OR (status = 'ERROR' AND payload->>'error_stage' IN ('persist_render_identity', 'render_commit_deploy')))
                               AND COALESCE(payload->>'render_service_name', '') <> ''
                               AND COALESCE(payload->>'project_repo_path', '') <> ''
                               AND COALESCE(payload->>'project_branch', '') <> ''
@@ -822,6 +822,15 @@ async def recover_unlinked_render_services():
 
             for row in rows:
                 try:
+                    claim_until_epoch = row.get("claim_until_epoch")
+                    if claim_until_epoch is None:
+                        retry_needed = True
+                        print(
+                            f"[RENDER RECOVERY] Order #{row['order_id']} has no recovery claim; "
+                            "stale result was discarded."
+                        )
+                        continue
+                    claim_until_epoch = str(claim_until_epoch)
                     payload = row["payload"]
                     if isinstance(payload, str):
                         try:
@@ -843,13 +852,50 @@ async def recover_unlinked_render_services():
                                         'render_recovery_manual_review_reason', 'invalid_render_identity'
                                     ),
                                     updated_at = NOW()
-                                WHERE order_id = $1 AND status = 'INTERRUPTED'
+                                WHERE order_id = $1
+                                  AND (status = 'INTERRUPTED' OR (status = 'ERROR' AND payload->>'error_stage' IN ('persist_render_identity', 'render_commit_deploy')))
+                                  AND payload->>'render_recovery_claim_until_epoch' = $2
+                                  AND CASE
+                                        WHEN jsonb_typeof(payload->'render_recovery_claim_until_epoch') = 'number'
+                                        THEN (payload->>'render_recovery_claim_until_epoch')::numeric
+                                        ELSE 0
+                                      END > EXTRACT(EPOCH FROM NOW())
                                 """,
-                                row["order_id"],
+                                row["order_id"], claim_until_epoch,
                             )
                         print(
                             f"[RENDER RECOVERY] Order #{row['order_id']} has incomplete or invalid "
                             "Render identity; excluded from automatic retries for manual review."
+                        )
+                        continue
+                    expected_commit_sha = payload.get("project_commit_sha")
+                    if (
+                        not isinstance(expected_commit_sha, str)
+                        or not re.fullmatch(r"[a-f0-9]{40}", expected_commit_sha)
+                    ):
+                        async with db_pool.acquire() as connection:
+                            await connection.execute(
+                                """
+                                UPDATE grox_orders
+                                SET payload = payload || jsonb_build_object(
+                                        'render_recovery_manual_review', TRUE,
+                                        'render_recovery_manual_review_reason', 'missing_or_invalid_commit_sha'
+                                    ),
+                                    updated_at = NOW()
+                                WHERE order_id = $1
+                                  AND (status = 'INTERRUPTED' OR (status = 'ERROR' AND payload->>'error_stage' IN ('persist_render_identity', 'render_commit_deploy')))
+                                  AND payload->>'render_recovery_claim_until_epoch' = $2
+                                  AND CASE
+                                        WHEN jsonb_typeof(payload->'render_recovery_claim_until_epoch') = 'number'
+                                        THEN (payload->>'render_recovery_claim_until_epoch')::numeric
+                                        ELSE 0
+                                      END > EXTRACT(EPOCH FROM NOW())
+                                """,
+                                row["order_id"], claim_until_epoch,
+                            )
+                        print(
+                            f"[RENDER RECOVERY] Order #{row['order_id']} has no valid published "
+                            "commit SHA; moved to manual review."
                         )
                         continue
                     try:
@@ -878,15 +924,27 @@ async def recover_unlinked_render_services():
                                             'render_recovery_manual_review_reason', 'render_service_id_mismatch'
                                         ),
                                         updated_at = NOW()
-                                    WHERE order_id = $1 AND status = 'INTERRUPTED'
+                                    WHERE order_id = $1
+                                      AND (status = 'INTERRUPTED' OR (status = 'ERROR' AND payload->>'error_stage' IN ('persist_render_identity', 'render_commit_deploy')))
+                                      AND payload->>'render_recovery_claim_until_epoch' = $2
+                                      AND COALESCE(payload->>'render_service_id', '') = $3
+                                      AND CASE
+                                            WHEN jsonb_typeof(payload->'render_recovery_claim_until_epoch') = 'number'
+                                            THEN (payload->>'render_recovery_claim_until_epoch')::numeric
+                                            ELSE 0
+                                          END > EXTRACT(EPOCH FROM NOW())
                                     """,
-                                    row["order_id"],
+                                    row["order_id"], claim_until_epoch, persisted_service_id,
                                 )
                             print(
                                 f"[RENDER RECOVERY] Order #{row['order_id']} identity mismatch; "
                                 "persisted service ID was not overwritten and automatic retries were stopped."
                             )
                             continue
+                        await trigger_render_commit_deploy(
+                            recovered_service_id,
+                            expected_commit_sha,
+                        )
                         async with db_pool.acquire() as connection:
                             result = await connection.execute(
                                 """
@@ -895,17 +953,27 @@ async def recover_unlinked_render_services():
                                     payload = payload || $2::jsonb,
                                     updated_at = NOW()
                                 WHERE order_id = $1
-                                  AND status = 'INTERRUPTED'
-                                  AND (
-                                        COALESCE(payload->>'render_service_id', '') = ''
-                                        OR payload->>'render_service_id' = $3
-                                  )
+                                  AND (status = 'INTERRUPTED' OR (status = 'ERROR' AND payload->>'error_stage' IN ('persist_render_identity', 'render_commit_deploy')))
+                                  AND COALESCE(payload->>'render_service_id', '') = $3
+                                  AND payload->>'render_recovery_claim_until_epoch' = $4
+                                  AND CASE
+                                        WHEN jsonb_typeof(payload->'render_recovery_claim_until_epoch') = 'number'
+                                        THEN (payload->>'render_recovery_claim_until_epoch')::numeric
+                                        ELSE 0
+                                      END > EXTRACT(EPOCH FROM NOW())
+                                  AND payload->>'render_service_name' = $5
+                                  AND payload->>'project_branch' = $6
+                                  AND payload->>'project_repo_path' = $7
                                 """,
                                 row["order_id"],
                                 json.dumps(render_recovery_payload_updates(
                                     recovered_service_id, recovered.get("url")
                                 )),
                                 persisted_service_id,
+                                claim_until_epoch,
+                                identity["service_name"],
+                                identity["branch"],
+                                payload.get("project_repo_path"),
                             )
                         if result.endswith(" 1"):
                             recovered_count += 1
@@ -986,6 +1054,8 @@ async def mark_invalid_recovered_render_orders_for_manual_review():
                                THEN 'invalid_render_service_id'
                            WHEN COALESCE(candidate.payload->>'deployment_url', '') NOT LIKE 'https://%'
                                THEN 'invalid_deployment_url'
+                           WHEN COALESCE(candidate.payload->>'project_commit_sha', '') !~ '^[a-f0-9]{40}$'
+                               THEN 'invalid_project_commit_sha'
                            WHEN reservation.reservation_count <> 1
                                THEN 'reservation_count_not_one'
                            WHEN COALESCE(reservation.bot_id, '') = ''
@@ -1021,6 +1091,7 @@ async def mark_invalid_recovered_render_orders_for_manual_review():
                       AND COALESCE(BTRIM(candidate.payload->>'render_service_id'), '') <> ''
                       AND candidate.payload->>'render_service_id' = BTRIM(candidate.payload->>'render_service_id')
                       AND COALESCE(candidate.payload->>'deployment_url', '') LIKE 'https://%'
+                      AND COALESCE(candidate.payload->>'project_commit_sha', '') ~ '^[a-f0-9]{40}$'
                       AND reservation.reservation_count = 1
                       AND COALESCE(reservation.bot_id, '') <> ''
                       AND reservation.bot_id !~ '[^0-9]'
@@ -1053,8 +1124,11 @@ async def mark_invalid_recovered_render_orders_for_manual_review():
     return len(rows)
 
 
-async def mark_recovered_order_for_manual_review(order_id: int, reason: str) -> None:
-    """Persist a permanent Discord identity failure without releasing its token reservation."""
+async def mark_recovered_order_for_manual_review(
+    order_id: int, reason: str, claim_until_epoch: str,
+    service_id: str, service_url: str,
+) -> None:
+    """Persist a Discord identity failure only while this worker owns the live claim."""
     if db_pool is None:
         return
     async with db_pool.acquire() as connection:
@@ -1073,8 +1147,16 @@ async def mark_recovered_order_for_manual_review(order_id: int, reason: str) -> 
                   payload->'recovered_verify_manual_review',
                   'false'::jsonb
               ) <> 'true'::jsonb
+              AND payload->>'recovered_verify_claim_until_epoch' = $3
+              AND CASE
+                    WHEN jsonb_typeof(payload->'recovered_verify_claim_until_epoch') = 'number'
+                    THEN (payload->>'recovered_verify_claim_until_epoch')::numeric
+                    ELSE 0
+                  END > EXTRACT(EPOCH FROM NOW())
+              AND payload->>'render_service_id' = $4
+              AND payload->>'deployment_url' = $5
             """,
-            order_id, reason,
+            order_id, reason, claim_until_epoch, service_id, service_url,
         )
 
 
@@ -1199,6 +1281,15 @@ async def verify_recovered_render_orders():
             for row in rows:
                 try:
                     order_id = row["order_id"]
+                    claim_until_epoch = row.get("claim_until_epoch")
+                    if claim_until_epoch is None:
+                        needs_retry = True
+                        print(
+                            f"[RENDER RECOVERY VERIFY] Order #{order_id} has no verification claim; "
+                            "stale result was discarded."
+                        )
+                        continue
+                    claim_until_epoch = str(claim_until_epoch)
                     try:
                         payload = row["payload"]
                         if isinstance(payload, str):
@@ -1259,7 +1350,9 @@ async def verify_recovered_render_orders():
                                 if isinstance(error, discord.NotFound)
                                 else "discord_thread_forbidden"
                             )
-                            await mark_recovered_order_for_manual_review(order_id, reason)
+                            await mark_recovered_order_for_manual_review(
+                                order_id, reason, claim_until_epoch, service_id, service_url
+                            )
                             print(
                                 f"[RENDER RECOVERY VERIFY] Order #{order_id} Discord "
                                 f"thread unavailable ({type(error).__name__}); moved to manual review."
@@ -1267,7 +1360,8 @@ async def verify_recovered_render_orders():
                             continue
                         if not isinstance(thread, discord.Thread):
                             await mark_recovered_order_for_manual_review(
-                                order_id, "discord_channel_not_thread"
+                                order_id, "discord_channel_not_thread",
+                                claim_until_epoch, service_id, service_url,
                             )
                             print(
                                 f"[RENDER RECOVERY VERIFY] Order #{order_id} channel "
@@ -1278,7 +1372,9 @@ async def verify_recovered_render_orders():
                             service_url, thread, service_id=service_id,
                             require_discord_ready=True,
                             health_path="/health" if is_bot2_project(order.task) else "/",
-                            expected_bot_id=bot_id, max_wait_seconds=120,
+                            expected_bot_id=bot_id,
+                            expected_commit_sha=order.project_commit_sha,
+                            max_wait_seconds=120,
                         )
                         if not ready:
                             needs_retry = True
@@ -1293,7 +1389,16 @@ async def verify_recovered_render_orders():
                                 UPDATE grox_orders
                                 SET status = 'COMPLETED',
                                     payload = jsonb_set(
-                                        payload, '{status}', to_jsonb('COMPLETED'::text), true
+                                        jsonb_set(
+                                            payload,
+                                            '{status}', to_jsonb('COMPLETED'::text), true
+                                        ),
+                                        '{completion_notification_status}',
+                                        to_jsonb('pending'::text), true
+                                    ) || jsonb_build_object(
+                                        'completion_notification_marker',
+                                        $5::text,
+                                        'completion_notification_queued_at', NOW()
                                     ),
                                     updated_at = NOW()
                                 WHERE order_id = $1
@@ -1302,12 +1407,21 @@ async def verify_recovered_render_orders():
                                       payload->'recovered_verify_manual_review',
                                       'false'::jsonb
                                   ) <> 'true'::jsonb
+                                  AND payload->>'recovered_verify_claim_until_epoch' = $2
+                                  AND CASE
+                                        WHEN jsonb_typeof(payload->'recovered_verify_claim_until_epoch') = 'number'
+                                        THEN (payload->>'recovered_verify_claim_until_epoch')::numeric
+                                        ELSE 0
+                                      END > EXTRACT(EPOCH FROM NOW())
+                                  AND payload->>'render_service_id' = $3
+                                  AND payload->>'deployment_url' = $4
                                 """,
-                                order_id,
+                                order_id, claim_until_epoch, service_id, service_url,
+                                COMPLETION_NOTIFICATION_MARKER.format(order_id=order_id),
                             )
                         if result.endswith(" 1"):
                             order.status = "COMPLETED"
-                            await notify_order_progress(thread, completed_message(order))
+                            await deliver_completion_notification(order, thread)
                             print(
                                 f"[RENDER RECOVERY VERIFY] Order #{order_id} completed "
                                 "after Render and Discord identity verification."
@@ -1558,10 +1672,10 @@ async def recover_uncertain_github_publications():
             SET payload = (payload - 'github_publication_verification_claim_until_epoch')
                 || jsonb_build_object(
                     'github_publication_verified', $4::boolean,
-                    'github_publication_verification_status', $5,
+                    'github_publication_verification_status', $5::text,
                     'github_publication_verified_at', NOW(),
                     'render_recovery_manual_review', TRUE,
-                    'render_recovery_manual_review_reason', $6,
+                    'render_recovery_manual_review_reason', $6::text,
                     'render_recovery_manual_review_at', NOW()
                 ),
                 updated_at = NOW()
@@ -2120,7 +2234,7 @@ async def release_orphaned_generated_discord_tokens() -> int:
 
 
 async def release_generated_discord_token(order_id: int, token: str) -> bool:
-    """Release a token reservation only when no Render service was created."""
+    """Release only when the order has no durable publication or deployment identity."""
     if db_pool is None:
         raise RuntimeError("Grox database is not initialized.")
     if not isinstance(token, str) or len(token) < 30:
@@ -2132,6 +2246,20 @@ async def release_generated_discord_token(order_id: int, token: str) -> bool:
             """
             DELETE FROM grox_discord_token_reservations
             WHERE token_fingerprint = $1 AND order_id = $2
+              AND EXISTS (
+                  SELECT 1
+                  FROM grox_orders AS orders
+                  WHERE orders.order_id = grox_discord_token_reservations.order_id
+                    AND orders.status NOT IN ('COMPLETED', 'DEPLOYMENT_RECOVERED')
+                    AND COALESCE(orders.payload->>'render_service_id', '') = ''
+                    AND COALESCE(orders.payload->>'deployment_url', '') = ''
+                    AND COALESCE(orders.payload->>'project_commit_sha', '') = ''
+                    AND NOT (
+                        orders.status = 'INTERRUPTED'
+                        AND COALESCE(orders.payload->>'error_stage', '') = 'render_create'
+                        AND COALESCE(orders.payload->>'render_service_name', '') <> ''
+                    )
+              )
             """,
             fingerprint,
             order_id,
@@ -2267,7 +2395,22 @@ async def save_order(order: Order):
                             'sandbox_recovery_manual_review_reason',
                                 grox_orders.payload->'sandbox_recovery_manual_review_reason',
                             'sandbox_recovery_manual_review_at',
-                                grox_orders.payload->'sandbox_recovery_manual_review_at'
+                                grox_orders.payload->'sandbox_recovery_manual_review_at',
+                            'completion_notification_status',
+                                CASE
+                                    WHEN EXCLUDED.status = 'COMPLETED'
+                                     AND grox_orders.payload->>'completion_notification_status' IS DISTINCT FROM 'sent'
+                                        THEN to_jsonb('pending'::text)
+                                    ELSE grox_orders.payload->'completion_notification_status'
+                                END,
+                            'completion_notification_marker',
+                                grox_orders.payload->'completion_notification_marker',
+                            'completion_notification_queued_at',
+                                grox_orders.payload->'completion_notification_queued_at',
+                            'completion_notification_message_id',
+                                grox_orders.payload->'completion_notification_message_id',
+                            'completion_notification_sent_at',
+                                grox_orders.payload->'completion_notification_sent_at'
                             )),
                             '{status}',
                             to_jsonb(CASE
@@ -2394,6 +2537,162 @@ async def notify_order_progress(channel, message: str):
             f"[PROGRESS NOTIFICATION ERROR] {type(error).__name__}; "
             "continuing the deployment workflow."
         )
+
+
+COMPLETION_NOTIFICATION_MARKER = "\u2063grox-completion:{order_id}\u2063"
+completion_notification_lock = asyncio.Lock()
+
+
+async def deliver_completion_notification(order: Order, thread) -> bool:
+    """Persist a completion outbox entry and deliver it idempotently."""
+    if db_pool is None:
+        raise RuntimeError("Grox database is not initialized.")
+
+    marker = COMPLETION_NOTIFICATION_MARKER.format(order_id=order.order_id)
+    message = completed_message(order)
+    async with completion_notification_lock:
+        async with db_pool.acquire() as connection:
+            queued = await connection.execute(
+                """
+                UPDATE grox_orders
+                SET payload = jsonb_set(
+                    COALESCE(payload, '{}'::jsonb),
+                    '{completion_notification_status}',
+                    to_jsonb('pending'::text), TRUE
+                ) || jsonb_build_object(
+                    'completion_notification_marker', $2::text,
+                    'completion_notification_queued_at', NOW()
+                ),
+                updated_at = NOW()
+                WHERE order_id = $1
+                  AND status = 'COMPLETED'
+                """,
+                order.order_id, marker,
+            )
+        if not queued.endswith(" 1"):
+            print(
+                f"[COMPLETION OUTBOX] Order #{order.order_id} is no longer completed; "
+                "notification was not sent."
+            )
+            return False
+
+        # A previous send may have succeeded immediately before a process crash.
+        # Search recent thread history before retrying to avoid duplicate delivery.
+        try:
+            already_delivered = False
+            async for existing in thread.history(limit=100):
+                if marker in (existing.content or ""):
+                    already_delivered = True
+                    delivered_message_id = existing.id
+                    break
+            else:
+                delivered_message_id = None
+
+            if not already_delivered:
+                sent = await retry_discord_request(
+                    thread.send, f"{message}\n\n{marker}"
+                )
+                delivered_message_id = getattr(sent, "id", None)
+
+            async with db_pool.acquire() as connection:
+                await connection.execute(
+                    """
+                    UPDATE grox_orders
+                    SET payload = payload || jsonb_build_object(
+                        'completion_notification_status', 'sent',
+                        'completion_notification_message_id', $2::text,
+                        'completion_notification_sent_at', NOW()
+                    ),
+                    updated_at = NOW()
+                    WHERE order_id = $1
+                      AND status = 'COMPLETED'
+                      AND payload->>'completion_notification_marker' = $3
+                    """,
+                    order.order_id,
+                    str(delivered_message_id) if delivered_message_id is not None else "",
+                    marker,
+                )
+            return True
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            print(
+                f"[COMPLETION OUTBOX] Order #{order.order_id} delivery remains pending "
+                f"({type(error).__name__}); it will be retried after startup."
+            )
+            return False
+
+
+async def retry_pending_completion_notifications() -> bool:
+    """Retry durable completion notifications after gateway/database recovery."""
+    if db_pool is None or not discord_ready:
+        return False
+    async with db_pool.acquire() as connection:
+        rows = await connection.fetch(
+            """
+            SELECT order_id, payload
+            FROM grox_orders
+            WHERE status = 'COMPLETED'
+              AND payload->>'completion_notification_status' = 'pending'
+            ORDER BY order_id ASC
+            LIMIT 25
+            """
+        )
+    pending = False
+    for row in rows:
+        try:
+            payload = row["payload"]
+            if isinstance(payload, str):
+                payload = json.loads(payload)
+            if not isinstance(payload, dict):
+                continue
+            order_data = {
+                key: value for key, value in payload.items()
+                if key in Order.__dataclass_fields__
+            }
+            order = Order(**order_data)
+            thread_id = order.thread_id
+            if isinstance(thread_id, bool) or not str(thread_id or "").isdigit():
+                print(
+                    f"[COMPLETION OUTBOX] Order #{order.order_id} has no valid thread ID; "
+                    "notification remains pending for manual repair."
+                )
+                pending = True
+                continue
+            thread = await bot.fetch_channel(int(thread_id))
+            if not isinstance(thread, discord.Thread):
+                pending = True
+                continue
+            if not await deliver_completion_notification(order, thread):
+                pending = True
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            pending = True
+            print(
+                f"[COMPLETION OUTBOX] Retry failed for order #{row['order_id']} "
+                f"({type(error).__name__}); pending state preserved."
+            )
+    return pending
+
+
+async def run_completion_notification_retry_loop():
+    """Retry pending completion notices with bounded backoff; never alter deployment state."""
+    delays = (5, 15, 30, 60, 120)
+    for attempt in range(len(delays) + 1):
+        try:
+            pending = await retry_pending_completion_notifications()
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            pending = True
+            print(
+                f"[COMPLETION OUTBOX] Retry pass failed ({type(error).__name__}); "
+                "pending notices remain durable."
+            )
+        if not pending or attempt >= len(delays):
+            return
+        await asyncio.sleep(delays[attempt])
 
 
 async def send_chunks(channel, text: str, limit: int = 1900):
@@ -4548,7 +4847,7 @@ MANDATORY REQUIREMENTS:
 5. Detect genuine requests for websites, Discord bots, applications, and
    software development. Extract the request, category, stated budget (if
    any), message link, guild/channel, timestamp, and lead status.
-6. Deduplicate repeated opportunities and filter unrelated chatter, ads,
+6. Deduplicate repeated opportunities using a stable normalized opportunity fingerprint (never merely the Discord message ID). Normalize opportunity text with Unicode NFKC, casefolding, and collapsed/trimmed whitespace before hashing; derive the fingerprint from the opportunity content rather than Discord transport identifiers. Store it in a UNIQUE dedupe_key/lead_fingerprint column on leads, and implement async is_duplicate_lead_in_database() as an awaited PostgreSQL SELECT against that key before inserting. The same opportunity with different casing, Unicode compatibility forms, or whitespace must produce the same key. Enforce the UNIQUE constraint as the final race-safe guard. Filter unrelated chatter, ads,
    scams, and already-reviewed leads. Do not invent budgets or claim a lead
    is confirmed when the message is ambiguous.
 7. Send candidate leads to configured moderators for human review. No cold
@@ -4557,10 +4856,34 @@ MANDATORY REQUIREMENTS:
 8. Support multiple moderator roles/users (including a large moderator team).
    Restrict approval/rejection/configuration commands to authorized moderators
    or guild administrators. Never treat every member as a moderator.
-9. Persist leads, review decisions, and processing checkpoints. Support
-   PostgreSQL through DATABASE_URL (or BOT2_DATABASE_URL) for production;
-   SQLite may be used for local development. Clearly warn if deployed without
-   durable database storage. Do not pretend ephemeral local files are durable.
+9. Persist leads, review decisions, and processing checkpoints as real
+   PostgreSQL data. Create a leads table with stable lead IDs and fields for
+   status, review decision, reviewer identity, and timestamps; create a
+   processing_checkpoints table with a stable event/message key and progress
+   state. Persist the original message content or a complete recoverable event payload (including guild/channel/message identifiers needed for replay) in each checkpoint; startup recovery must SELECT that payload and pass it to process_checkpoint, never only event_key. Insert leads and checkpoints from the Discord message-processing
+   path. Checkpoints must include lease_owner and lease_until fields. Claim each
+   event atomically with one conditional UPDATE that moves pending or expired
+   processing rows to processing, assigns a unique worker lease, and uses
+   RETURNING; only the worker holding that lease may mark the event complete.
+   Expired processing leases must be reclaimable after a crash. Never allow two
+   workers to process the same live lease concurrently.
+   Update lead status, review decision, reviewer identity, and timestamp
+   from moderator approval/rejection command paths only after authorization.
+   Do not put demo writes only in startup/schema initialization. Use database
+   transactions for coupled lead/checkpoint writes and make event handling
+   idempotent. While a checkpoint is processing, run a periodic lease-heartbeat
+   task that extends lease_until only when event_key, state, and lease_owner
+   still match. Start the heartbeat only after a successful atomic claim, stop
+   it in a finally block, and abort work if renewal fails or ownership is lost.
+   Never complete a checkpoint after losing its lease. Use a short heartbeat
+   interval relative to the lease TTL. On every startup, load unfinished
+   checkpoint records (such as pending or processing events) from PostgreSQL
+   and safely resume/replay them
+   before accepting new Discord message work. Never silently mark unfinished
+   events complete or discard them during recovery. Support PostgreSQL through
+   DATABASE_URL (or BOT2_DATABASE_URL) for production; SQLite may be used for
+   local development. Clearly warn if deployed without durable database
+   storage. Do not pretend ephemeral local files are durable.
 10. Handle reconnects, Discord rate limits, transient API failures, duplicate
     events, and graceful shutdown. Bound background tasks and log failures.
 11. Include a /health endpoint returning JSON with at least:
@@ -4571,7 +4894,7 @@ MANDATORY REQUIREMENTS:
     Portal intents, required bot permissions, server installation, moderator
     setup, database setup, and Render deployment.
 13. Implement these pure, deterministic helpers in main.py:
-    classify_lead(text), is_duplicate_lead(lead_key, existing_keys),
+    classify_lead(text), is_duplicate_lead_key(lead_key, existing_keys),
     meets_minimum_member_filter(member_count, minimum=None), and
     is_authorized_moderator(user_id, role_ids, moderator_user_ids,
     moderator_role_ids, is_guild_admin=False). Keep them independent of
@@ -4580,7 +4903,10 @@ MANDATORY REQUIREMENTS:
     test_lead_classification, test_deduplication,
     test_minimum_member_filter, test_moderator_authorization,
     and run_self_tests. Each test must use assert statements against the
-    corresponding real helper, and run_self_tests must call all four tests.
+    corresponding real helper with BOTH accepted and rejected cases:
+    positive and negative classification, duplicate and non-duplicate keys,
+    above-threshold and below-threshold guild sizes, and authorized and
+    unauthorized moderators. run_self_tests must call all four tests.
     Support "python main.py --self-test": run the self-tests and exit without
     connecting to Discord, Neon, or any external service. Normal startup
     must still use the required async main() and asyncio.run(main()) entrypoint.
@@ -7309,13 +7635,1697 @@ def validate_generated_project(
                     and node.func.id in postgres_callable_aliases
                 )
             )
-            and any(references_database_url(argument) for argument in node.args)
+            and (
+                any(references_database_url(argument) for argument in node.args)
+                or any(
+                    keyword.arg in {"dsn", "database", "url"}
+                    and references_database_url(keyword.value)
+                    for keyword in node.keywords
+                )
+            )
             for node in ast.walk(main_tree_for_storage)
         )
         if not uses_postgres_connection:
             errors.append(
                 "Bot 2 має відкривати з'єднання PostgreSQL саме з DATABASE_URL "
                 "або BOT2_DATABASE_URL, а не з жорстко заданою адресою чи іншим рядком."
+            )
+
+        # A pool connection alone is not durable lead storage. Require actual
+        # SQL writes to be issued through PostgreSQL execution methods, not
+        # merely SQL-looking strings or unused helper constants.
+        def static_sql(node):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                return node.value.strip().casefold()
+            if isinstance(node, ast.JoinedStr):
+                parts = [
+                    value.value for value in node.values
+                    if isinstance(value, ast.Constant) and isinstance(value.value, str)
+                ]
+                return " ".join(parts).strip().casefold()
+            if isinstance(node, ast.Name):
+                for candidate in ast.walk(main_tree_for_storage):
+                    if isinstance(candidate, (ast.Assign, ast.AnnAssign)):
+                        value = candidate.value
+                        targets = candidate.targets if isinstance(candidate, ast.Assign) else [candidate.target]
+                        if any(isinstance(target, ast.Name) and target.id == node.id for target in targets):
+                            resolved = static_sql(value) if value is not node else ""
+                            if resolved:
+                                return resolved
+            return ""
+
+        # Only count database writes in functions reachable from application
+        # entrypoints/event handlers. Unused sample SQL or dead helper functions
+        # must not satisfy the persistence contract.
+        # Only module-level functions are globally resolvable by a bare Name
+        # call. Nested functions can legally reuse names; including them in this
+        # map lets an unrelated nested definition shadow a real application
+        # helper and corrupt every reachability check below.
+        storage_functions = {
+            node.name: node
+            for node in main_tree_for_storage.body
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        }
+
+        def executable_nodes(function):
+            """Yield nodes executed in this function, excluding nested definitions."""
+            pending_nodes = list(function.body)
+            while pending_nodes:
+                node = pending_nodes.pop()
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                    continue
+                yield node
+                pending_nodes.extend(ast.iter_child_nodes(node))
+
+        def reachable_executable_nodes(function):
+            """Yield nodes on statically reachable paths; stop after definite exits."""
+            def constant_truth(expression):
+                if isinstance(expression, ast.Constant):
+                    return bool(expression.value)
+                if isinstance(expression, ast.UnaryOp) and isinstance(expression.op, ast.Not):
+                    value = constant_truth(expression.operand)
+                    return None if value is None else not value
+                if isinstance(expression, ast.BoolOp):
+                    values = [constant_truth(value) for value in expression.values]
+                    if any(value is None for value in values):
+                        return None
+                    if isinstance(expression.op, ast.And):
+                        return all(values)
+                    if isinstance(expression.op, ast.Or):
+                        return any(values)
+                if isinstance(expression, ast.Compare) and len(expression.ops) == 1 and len(expression.comparators) == 1:
+                    left, right = expression.left, expression.comparators[0]
+                    if isinstance(left, ast.Constant) and isinstance(right, ast.Constant):
+                        a, b = left.value, right.value
+                        op = expression.ops[0]
+                        try:
+                            if isinstance(op, ast.Eq): return a == b
+                            if isinstance(op, ast.NotEq): return a != b
+                            if isinstance(op, ast.Lt): return a < b
+                            if isinstance(op, ast.LtE): return a <= b
+                            if isinstance(op, ast.Gt): return a > b
+                            if isinstance(op, ast.GtE): return a >= b
+                            if isinstance(op, ast.Is): return a is b
+                            if isinstance(op, ast.IsNot): return a is not b
+                        except (TypeError, ValueError):
+                            return None
+                return None
+
+            def visit_block(statements):
+                definitely_exits = False
+                for statement in statements:
+                    if definitely_exits:
+                        break
+                    yield from visit(statement)
+                    definitely_exits = statement_exits(statement)
+
+            def loop_has_break(loop):
+                def node_has_break(node):
+                    if isinstance(node, ast.Break):
+                        return True
+                    if isinstance(
+                        node,
+                        (
+                            ast.FunctionDef,
+                            ast.AsyncFunctionDef,
+                            ast.ClassDef,
+                            ast.Lambda,
+                            ast.For,
+                            ast.AsyncFor,
+                            ast.While,
+                        ),
+                    ):
+                        return False
+                    if isinstance(node, ast.If):
+                        truth = constant_truth(node.test)
+                        if truth is True:
+                            return block_has_break(node.body)
+                        if truth is False:
+                            return block_has_break(node.orelse)
+                        return (
+                            block_has_break(node.body)
+                            or block_has_break(node.orelse)
+                        )
+                    if isinstance(node, (ast.Try, ast.TryStar)):
+                        return (
+                            block_has_break(node.body)
+                            or any(block_has_break(handler.body) for handler in node.handlers)
+                            or block_has_break(node.finalbody)
+                            or (
+                                not block_exits(node.body)
+                                and block_has_break(node.orelse)
+                            )
+                        )
+                    if isinstance(node, ast.While) and constant_truth(node.test) is False:
+                        return block_has_break(node.orelse)
+                    return any(node_has_break(child) for child in ast.iter_child_nodes(node))
+
+                def block_has_break(statements):
+                    return any(node_has_break(statement) for statement in statements)
+
+                return block_has_break(loop.body)
+
+            def block_always_break(statements):
+                for statement in statements:
+                    if isinstance(statement, (ast.Break, ast.Return, ast.Raise)):
+                        return True
+                    if isinstance(statement, ast.Continue):
+                        return False
+                    if isinstance(statement, ast.If):
+                        truth = constant_truth(statement.test)
+                        if truth is True:
+                            return block_always_break(statement.body)
+                        if truth is False:
+                            return block_always_break(statement.orelse)
+                        return bool(statement.orelse) and (
+                            block_always_break(statement.body)
+                            and block_always_break(statement.orelse)
+                        )
+                    if isinstance(
+                        statement,
+                        (
+                            ast.Expr,
+                            ast.Assign,
+                            ast.AnnAssign,
+                            ast.AugAssign,
+                            ast.Delete,
+                            ast.Pass,
+                            ast.Assert,
+                            ast.Import,
+                            ast.ImportFrom,
+                            ast.Global,
+                            ast.Nonlocal,
+                        ),
+                    ):
+                        continue
+                    return False
+                return False
+
+            def statement_exits(statement):
+                if isinstance(statement, (ast.Return, ast.Raise, ast.Break, ast.Continue)):
+                    return True
+                if (
+                    isinstance(statement, ast.While)
+                    and constant_truth(statement.test) is True
+                    and not loop_has_break(statement)
+                ):
+                    return True
+                if isinstance(statement, ast.If):
+                    truth = constant_truth(statement.test)
+                    if truth is True:
+                        return block_exits(statement.body)
+                    if truth is False:
+                        return block_exits(statement.orelse) if statement.orelse else False
+                    if statement.orelse:
+                        return block_exits(statement.body) and block_exits(statement.orelse)
+                    return False
+                if isinstance(statement, (ast.Try, ast.TryStar)):
+                    if statement.finalbody and block_exits(statement.finalbody):
+                        return True
+                    handlers_exit = all(
+                        block_exits(handler.body) for handler in statement.handlers
+                    )
+                    body_exits = block_exits(statement.body)
+                    if body_exits and handlers_exit:
+                        return True
+                    if (
+                        not body_exits
+                        and statement.orelse
+                        and block_exits(statement.orelse)
+                        and handlers_exit
+                    ):
+                        return True
+                return False
+
+            def block_exits(statements):
+                for statement in statements:
+                    if statement_exits(statement):
+                        return True
+                return False
+
+            def visit(node):
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                    return
+                yield node
+                if isinstance(node, ast.If):
+                    yield from visit(node.test)
+                    truth = constant_truth(node.test)
+                    if truth is True:
+                        yield from visit_block(node.body)
+                    elif truth is False:
+                        yield from visit_block(node.orelse)
+                    else:
+                        yield from visit_block(node.body)
+                        yield from visit_block(node.orelse)
+                    return
+                if isinstance(node, ast.While):
+                    yield from visit(node.test)
+                    truth = constant_truth(node.test)
+                    if truth is False:
+                        yield from visit_block(node.orelse)
+                    elif truth is True:
+                        yield from visit_block(node.body)
+                    else:
+                        yield from visit_block(node.body)
+                        yield from visit_block(node.orelse)
+                    return
+                if isinstance(node, ast.IfExp):
+                    yield from visit(node.test)
+                    truth = constant_truth(node.test)
+                    if truth is True:
+                        yield from visit(node.body)
+                    elif truth is False:
+                        yield from visit(node.orelse)
+                    else:
+                        yield from visit(node.body)
+                        yield from visit(node.orelse)
+                    return
+                if isinstance(node, ast.BoolOp):
+                    for value in node.values:
+                        yield from visit(value)
+                        truth = constant_truth(value)
+                        if isinstance(node.op, ast.And) and truth is False:
+                            break
+                        if isinstance(node.op, ast.Or) and truth is True:
+                            break
+                    return
+                if isinstance(node, (ast.Try, ast.TryStar)):
+                    # A try body is a real sequential block: definite exits
+                    # inside it must make later statements in that body unreachable.
+                    yield from visit_block(node.body)
+                    for handler in node.handlers:
+                        yield handler
+                        if handler.type is not None:
+                            yield from visit(handler.type)
+                        yield from visit_block(handler.body)
+                    if not block_exits(node.body):
+                        yield from visit_block(node.orelse)
+                    yield from visit_block(node.finalbody)
+                    return
+                if isinstance(node, (ast.For, ast.AsyncFor)):
+                    iterable = node.iter
+                    is_statically_invalid_range = False
+                    is_statically_empty = (
+                        isinstance(iterable, (ast.List, ast.Tuple, ast.Set))
+                        and not iterable.elts
+                    ) or (
+                        isinstance(iterable, ast.Dict)
+                        and not iterable.keys
+                    )
+                    if (
+                        isinstance(iterable, ast.Call)
+                        and isinstance(iterable.func, ast.Name)
+                        and iterable.func.id == "range"
+                        and not iterable.keywords
+                        and 1 <= len(iterable.args) <= 3
+                        and all(
+                            isinstance(argument, ast.Constant)
+                            and type(argument.value) is int
+                            for argument in iterable.args
+                        )
+                    ):
+                        range_values = [argument.value for argument in iterable.args]
+                        if len(range_values) == 1:
+                            range_start, range_stop, range_step = 0, range_values[0], 1
+                        elif len(range_values) == 2:
+                            range_start, range_stop = range_values
+                            range_step = 1
+                        else:
+                            range_start, range_stop, range_step = range_values
+                        is_statically_invalid_range = range_step == 0
+                        is_statically_empty = (
+                            range_step > 0 and range_start >= range_stop
+                        ) or (
+                            range_step < 0 and range_start <= range_stop
+                        )
+                    is_statically_nonempty = (
+                        isinstance(iterable, (ast.List, ast.Tuple, ast.Set))
+                        and bool(iterable.elts)
+                    ) or (
+                        isinstance(iterable, ast.Dict)
+                        and bool(iterable.keys)
+                    )
+                    if (
+                        isinstance(iterable, ast.Call)
+                        and isinstance(iterable.func, ast.Name)
+                        and iterable.func.id == "range"
+                        and not iterable.keywords
+                        and 1 <= len(iterable.args) <= 3
+                        and all(
+                            isinstance(argument, ast.Constant)
+                            and type(argument.value) is int
+                            for argument in iterable.args
+                        )
+                    ):
+                        range_values = [argument.value for argument in iterable.args]
+                        if len(range_values) == 1:
+                            range_start, range_stop, range_step = 0, range_values[0], 1
+                        elif len(range_values) == 2:
+                            range_start, range_stop = range_values
+                            range_step = 1
+                        else:
+                            range_start, range_stop, range_step = range_values
+                        is_statically_nonempty = (
+                            range_step > 0 and range_start < range_stop
+                        ) or (
+                            range_step < 0 and range_start > range_stop
+                        )
+                    yield from visit(iterable)
+                    if is_statically_invalid_range:
+                        return
+                    if is_statically_empty:
+                        yield from visit_block(node.orelse)
+                    else:
+                        yield from visit_block(node.body)
+                        if not (
+                            is_statically_nonempty
+                            and block_always_break(node.body)
+                        ):
+                            yield from visit_block(node.orelse)
+                    return
+                for child in ast.iter_child_nodes(node):
+                    yield from visit(child)
+
+            yield from visit_block(function.body)
+        roots = {
+            name for name in storage_functions
+            if name in {"main", "on_message"}
+        }
+        for function in storage_functions.values():
+            for decorator in function.decorator_list:
+                candidate = decorator.func if isinstance(decorator, ast.Call) else decorator
+                if isinstance(candidate, ast.Attribute) and candidate.attr in {"event", "command"}:
+                    roots.add(function.name)
+        reachable = set()
+        pending = list(roots)
+        while pending:
+            function_name = pending.pop()
+            if function_name in reachable:
+                continue
+            reachable.add(function_name)
+            function = storage_functions.get(function_name)
+            if function is None:
+                continue
+            for call in reachable_executable_nodes(function):
+                if (
+                    isinstance(call, ast.Call)
+                    and isinstance(call.func, ast.Name)
+                    and call.func.id in storage_functions
+                    and call.func.id not in reachable
+                ):
+                    pending.append(call.func.id)
+
+        def sql_for_reachable_functions(root_names):
+            reachable_names = set()
+            pending_names = list(root_names)
+            while pending_names:
+                current_name = pending_names.pop()
+                if current_name in reachable_names:
+                    continue
+                reachable_names.add(current_name)
+                function = storage_functions.get(current_name)
+                if function is None:
+                    continue
+                for call in reachable_executable_nodes(function):
+                    if (
+                        isinstance(call, ast.Call)
+                        and isinstance(call.func, ast.Name)
+                        and call.func.id in storage_functions
+                        and call.func.id not in reachable_names
+                    ):
+                        pending_names.append(call.func.id)
+            statements = []
+            for name in reachable_names:
+                function = storage_functions.get(name)
+                if function is None:
+                    continue
+                for candidate in reachable_executable_nodes(function):
+                    if not isinstance(candidate, ast.Call) or not isinstance(candidate.func, ast.Attribute):
+                        continue
+                    if candidate.func.attr not in {"execute", "executemany", "fetch", "fetchrow", "fetchval"}:
+                        continue
+                    sql_node = candidate.args[0] if candidate.args else next(
+                        (keyword.value for keyword in candidate.keywords if keyword.arg in {"query", "sql"}),
+                        None,
+                    )
+                    if sql_node is None:
+                        continue
+                    sql = static_sql(sql_node)
+                    if sql:
+                        statements.append(sql)
+            return statements
+
+        startup_sql = sql_for_reachable_functions({"main"})
+        message_sql = sql_for_reachable_functions({"on_message"})
+        moderator_roots = {
+            function.name
+            for function in storage_functions.values()
+            if any(
+                isinstance(call, ast.Call)
+                and isinstance(call.func, ast.Name)
+                and call.func.id == "is_authorized_moderator"
+                for call in reachable_executable_nodes(function)
+            )
+            and any(
+                isinstance(
+                    decorator.func if isinstance(decorator, ast.Call) else decorator,
+                    ast.Attribute,
+                )
+                and (decorator.func if isinstance(decorator, ast.Call) else decorator).attr == "command"
+                for decorator in function.decorator_list
+            )
+        }
+        moderator_sql = sql_for_reachable_functions(moderator_roots)
+
+        has_schema_creation = any(
+            re.search(r"\bcreate\s+table\b", sql) for sql in startup_sql
+        )
+        has_lead_insert = any(
+            re.search(r"\binsert\s+into\s+leads\b", sql) for sql in message_sql
+        )
+        has_checkpoint_table = any(
+            re.search(r"\bcreate\s+table\b[^;]*\bprocessing_checkpoints\b", sql)
+            for sql in startup_sql
+        )
+        has_checkpoint_write = any(
+            re.search(r"\b(?:insert\s+into|update)\s+processing_checkpoints\b", sql)
+            for sql in message_sql
+        )
+        has_pending_checkpoint_insert = any(
+            re.search(r"\binsert\s+into\s+processing_checkpoints\b", sql)
+            and re.search(r"""['"](?:pending|processing)['"]""", sql, re.IGNORECASE)
+            for sql in message_sql
+        )
+        has_startup_checkpoint_recovery = any(
+            re.search(r"\bselect\b", sql)
+            and re.search(r"\bfrom\s+processing_checkpoints\b", sql)
+            and re.search(r"\bwhere\b", sql)
+            and ("pending" in sql.casefold() or "processing" in sql.casefold())
+            for sql in startup_sql
+        )
+
+        checkpoint_payload_columns = {"content", "payload", "message_content", "event_payload"}
+        required_checkpoint_identity_columns = {"guild_id", "channel_id", "message_id"}
+        has_checkpoint_identity_columns = any(
+            re.search(r"\bcreate\s+table\b[^;]*\bprocessing_checkpoints\b", sql, re.IGNORECASE)
+            and all(re.search(rf"\b{column}\b", sql, re.IGNORECASE) for column in required_checkpoint_identity_columns)
+            for sql in startup_sql
+        )
+        has_checkpoint_payload_column = any(
+            re.search(r"\bcreate\s+table\b[^;]*\bprocessing_checkpoints\b", sql, re.IGNORECASE)
+            and any(re.search(rf"\b{column}\b", sql, re.IGNORECASE) for column in checkpoint_payload_columns)
+            for sql in startup_sql
+        )
+        has_checkpoint_payload_insert = any(
+            re.search(r"\binsert\s+into\s+processing_checkpoints\b", sql, re.IGNORECASE)
+            and re.search(r"\b(?:content|payload|message_content|event_payload)\b", sql, re.IGNORECASE)
+            for sql in message_sql
+        )
+        has_checkpoint_identity_insert = any(
+            re.search(r"\binsert\s+into\s+processing_checkpoints\b", sql, re.IGNORECASE)
+            and all(re.search(rf"\b{column}\b", sql, re.IGNORECASE) for column in required_checkpoint_identity_columns)
+            for sql in message_sql
+        )
+        has_recovery_payload = any(
+            re.search(r"\bselect\b[^;]*\b(?:content|payload|message_content|event_payload)\b", sql, re.IGNORECASE)
+            and re.search(r"\bfrom\s+processing_checkpoints\b", sql, re.IGNORECASE)
+            for sql in startup_sql
+        )
+        has_recovery_identity = any(
+            re.search(r"\bselect\b[^;]*\bguild_id\b", sql, re.IGNORECASE)
+            and re.search(r"\bchannel_id\b", sql, re.IGNORECASE)
+            and re.search(r"\bmessage_id\b", sql, re.IGNORECASE)
+            and re.search(r"\bfrom\s+processing_checkpoints\b", sql, re.IGNORECASE)
+            for sql in startup_sql
+        )
+        payload_message_reachable = set()
+        pending_payload_names = ["on_message"]
+        while pending_payload_names:
+            current_name = pending_payload_names.pop()
+            if current_name in payload_message_reachable:
+                continue
+            payload_message_reachable.add(current_name)
+            current_function = storage_functions.get(current_name)
+            if current_function is None:
+                continue
+            for nested_call in reachable_executable_nodes(current_function):
+                if (
+                    isinstance(nested_call, ast.Call)
+                    and isinstance(nested_call.func, ast.Name)
+                    and nested_call.func.id in storage_functions
+                    and nested_call.func.id not in payload_message_reachable
+                ):
+                    pending_payload_names.append(nested_call.func.id)
+
+        def contains_persisted_event_payload(node):
+            return any(
+                (
+                    isinstance(candidate, ast.Name)
+                    and candidate.id in {"content", "payload", "event_payload", "message_content"}
+                )
+                or (
+                    isinstance(candidate, ast.Attribute)
+                    and candidate.attr in {"content", "payload", "event_payload", "message_content"}
+                )
+                or (
+                    isinstance(candidate, ast.Subscript)
+                    and isinstance(candidate.slice, ast.Constant)
+                    and candidate.slice.value in {"content", "payload", "event_payload", "message_content"}
+                )
+                for candidate in ast.walk(node)
+            )
+
+        has_checkpoint_payload_value = False
+        for function_name in payload_message_reachable:
+            current_function = storage_functions.get(function_name)
+            if current_function is None:
+                continue
+            for candidate in reachable_executable_nodes(current_function):
+                if not (
+                    isinstance(candidate, ast.Call)
+                    and isinstance(candidate.func, ast.Attribute)
+                    and candidate.func.attr in {"execute", "executemany"}
+                    and candidate.args
+                ):
+                    continue
+                insert_sql = static_sql(candidate.args[0])
+                insert_match = re.search(
+                    r"\binsert\s+into\s+processing_checkpoints\s*\(([^)]*)\)\s*values\s*\(([^)]*)\)",
+                    insert_sql,
+                    re.IGNORECASE | re.DOTALL,
+                )
+                if insert_match is None:
+                    continue
+                columns = [column.strip().strip('"').casefold() for column in insert_match.group(1).split(",")]
+                if not any(column in checkpoint_payload_columns for column in columns):
+                    continue
+                payload_column_index = next(
+                    index for index, column in enumerate(columns)
+                    if column in checkpoint_payload_columns
+                )
+                values = [value.strip() for value in insert_match.group(2).split(",")]
+                if payload_column_index >= len(values):
+                    continue
+                parameter_match = re.fullmatch(r"\$(\d+)", values[payload_column_index])
+                if parameter_match is None:
+                    continue
+                argument_index = int(parameter_match.group(1))
+                if argument_index < 1 or argument_index >= len(candidate.args):
+                    continue
+                if contains_persisted_event_payload(candidate.args[argument_index]):
+                    has_checkpoint_payload_value = True
+                    break
+            if has_checkpoint_payload_value:
+                break
+
+        has_checkpoint_identity_values = False
+        for function_name in payload_message_reachable:
+            current_function = storage_functions.get(function_name)
+            if current_function is None:
+                continue
+            for candidate in reachable_executable_nodes(current_function):
+                if not (
+                    isinstance(candidate, ast.Call)
+                    and isinstance(candidate.func, ast.Attribute)
+                    and candidate.func.attr in {"execute", "executemany"}
+                    and candidate.args
+                ):
+                    continue
+                insert_match = re.search(
+                    r"\binsert\s+into\s+processing_checkpoints\s*\(([^)]*)\)\s*values\s*\(([^)]*)\)",
+                    static_sql(candidate.args[0]),
+                    re.IGNORECASE | re.DOTALL,
+                )
+                if insert_match is None:
+                    continue
+                columns = [column.strip().strip('"').casefold() for column in insert_match.group(1).split(",")]
+                values = [value.strip() for value in insert_match.group(2).split(",")]
+                if not required_checkpoint_identity_columns.issubset(set(columns)):
+                    continue
+                identity_paths = {}
+                for column in required_checkpoint_identity_columns:
+                    column_index = columns.index(column)
+                    if column_index >= len(values):
+                        continue
+                    parameter_match = re.fullmatch(r"\$(\d+)", values[column_index])
+                    if parameter_match is None:
+                        continue
+                    argument_index = int(parameter_match.group(1))
+                    if argument_index < 1 or argument_index >= len(candidate.args):
+                        continue
+                    identity_paths[column] = {
+                        attribute_path(node)
+                        for node in ast.walk(candidate.args[argument_index])
+                        if isinstance(node, (ast.Name, ast.Attribute))
+                    }
+                guild_paths = identity_paths.get("guild_id", set())
+                channel_paths = identity_paths.get("channel_id", set())
+                message_paths = identity_paths.get("message_id", set())
+                has_guild_id = any(path == "guild_id" or path.endswith(".guild.id") for path in guild_paths if path)
+                has_channel_id = any(path == "channel_id" or path.endswith(".channel.id") for path in channel_paths if path)
+                has_message_id = any(path == "message_id" or path.endswith(".message.id") or path == "message.id" for path in message_paths if path)
+                if has_guild_id and has_channel_id and has_message_id:
+                    has_checkpoint_identity_values = True
+                    break
+            if has_checkpoint_identity_values:
+                break
+
+        if not (has_checkpoint_payload_column and has_checkpoint_payload_insert and has_checkpoint_payload_value and has_recovery_payload and has_checkpoint_identity_columns and has_checkpoint_identity_insert and has_recovery_identity and has_checkpoint_identity_values):
+            errors.append(
+                "Bot 2 має зберігати в PostgreSQL реальний вміст події та guild_id/channel_id/message_id разом із checkpoint і читати їх під час startup recovery; одного event_key або сталого placeholder недостатньо."
+            )
+
+        startup_reachable_names = set()
+        pending_startup_names = ["main"]
+        while pending_startup_names:
+            current_name = pending_startup_names.pop()
+            if current_name in startup_reachable_names:
+                continue
+            startup_reachable_names.add(current_name)
+            startup_function = storage_functions.get(current_name)
+            if startup_function is None:
+                continue
+            for call in reachable_executable_nodes(startup_function):
+                if (
+                    isinstance(call, ast.Call)
+                    and isinstance(call.func, ast.Name)
+                    and call.func.id in storage_functions
+                    and call.func.id not in startup_reachable_names
+                ):
+                    pending_startup_names.append(call.func.id)
+        recovery_function_is_startup_reachable = (
+            "recover_incomplete_checkpoints" in startup_reachable_names
+        )
+        main_startup_function = storage_functions.get("main")
+        recovery_startup_line = min(
+            (
+                node.lineno
+                for node in reachable_executable_nodes(main_startup_function)
+                if isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id == "recover_incomplete_checkpoints"
+            ),
+            default=None,
+        ) if main_startup_function is not None else None
+        recovery_startup_is_awaited = (
+            main_startup_function is not None
+            and any(
+                isinstance(node, ast.Await)
+                and isinstance(node.value, ast.Call)
+                and isinstance(node.value.func, ast.Name)
+                and node.value.func.id == "recover_incomplete_checkpoints"
+                for node in reachable_executable_nodes(main_startup_function)
+            )
+        )
+        gateway_startup_line = min(
+            (
+                node.lineno
+                for node in reachable_executable_nodes(main_startup_function)
+                if isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "start"
+                and isinstance(node.func.value, ast.Name)
+                and node.func.value.id == "bot"
+            ),
+            default=None,
+        ) if main_startup_function is not None else None
+        recovery_runs_before_gateway = (
+            recovery_startup_line is not None
+            and recovery_startup_is_awaited
+            and gateway_startup_line is not None
+            and recovery_startup_line < gateway_startup_line
+        )
+        recovery_function = storage_functions.get("recover_incomplete_checkpoints")
+        checkpoint_processor = storage_functions.get("process_checkpoint")
+        checkpoint_processor_exists = checkpoint_processor is not None
+        classifier_call_lines = []
+        deduplicator_call_lines = []
+        checkpoint_completion_update_lines = []
+        checkpoint_claim_lines = []
+        checkpoint_completion_owner_parameters = []
+        checkpoint_claim_owner_parameters = []
+        checkpoint_claim_owner_values = []
+        checkpoint_completion_owner_values = []
+        checkpoint_claim_event_values = []
+        checkpoint_completion_event_values = []
+        checkpoint_claim_guard_lines = []
+        checkpoint_processor_calls_classifier = False
+        checkpoint_processor_calls_deduplicator = False
+        checkpoint_processor_marks_processed = False
+        checkpoint_processor_has_atomic_claim = False
+        checkpoint_claim_precedes_processing = False
+        if checkpoint_processor is not None:
+            processor_nodes = list(reachable_executable_nodes(checkpoint_processor))
+            for candidate in processor_nodes:
+                if isinstance(candidate, ast.If):
+                    test = candidate.test
+                    if (
+                        isinstance(test, ast.Compare)
+                        and isinstance(test.left, ast.Name)
+                        and test.left.id == "claim"
+                        and len(test.ops) == 1
+                        and isinstance(test.ops[0], ast.Is)
+                        and len(test.comparators) == 1
+                        and isinstance(test.comparators[0], ast.Constant)
+                        and test.comparators[0].value is None
+                    ):
+                        pending_guard_nodes = list(candidate.body)
+                        has_early_return = False
+                        while pending_guard_nodes:
+                            guard_node = pending_guard_nodes.pop()
+                            if isinstance(guard_node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                                continue
+                            if isinstance(guard_node, ast.Return):
+                                has_early_return = True
+                                break
+                            pending_guard_nodes.extend(ast.iter_child_nodes(guard_node))
+                        if has_early_return:
+                            checkpoint_claim_guard_lines.append(candidate.lineno)
+                if isinstance(candidate, ast.Call) and isinstance(candidate.func, ast.Name):
+                    if candidate.func.id == "classify_lead":
+                        classifier_call_lines.append(candidate.lineno)
+                    elif candidate.func.id == "is_duplicate_lead_in_database":
+                        deduplicator_call_lines.append(candidate.lineno)
+                if (
+                    isinstance(candidate, ast.Call)
+                    and isinstance(candidate.func, ast.Attribute)
+                    and candidate.func.attr in {"execute", "executemany", "fetchrow"}
+                ):
+                    sql_node = candidate.args[0] if candidate.args else next(
+                        (keyword.value for keyword in candidate.keywords if keyword.arg in {"query", "sql"}),
+                        None,
+                    )
+                    sql = static_sql(sql_node) if sql_node is not None else None
+                    claim_owner_match = re.search(r"\blease_owner\s*=\s*\$(\d+)", sql, re.IGNORECASE) if sql else None
+                    if (
+                        sql
+                        and claim_owner_match
+                        and re.search(r"\bupdate\s+processing_checkpoints\b", sql)
+                        and re.search(r"\bset\b[^;]*\bstate\s*=\s*'processing'", sql, re.IGNORECASE)
+                        and re.search(r"\bwhere\b[^;]*\bevent_key\b", sql)
+                        and re.search(r"\bstate\s+in\s*\(\s*'pending'\s*,\s*'processing'", sql, re.IGNORECASE)
+                        and re.search(r"\blease_owner\s*=\s*\$\d+", sql, re.IGNORECASE)
+                        and re.search(r"\blease_until\s+is\s+null\s+or\s+[^;]*\blease_until\s*<\s*clock_timestamp\s*\(\s*\)", sql, re.IGNORECASE)
+                        and re.search(r"\breturning\s+event_key\b", sql, re.IGNORECASE)
+                    ):
+                        checkpoint_claim_lines.append(candidate.lineno)
+                        checkpoint_claim_owner_parameters.append(int(claim_owner_match.group(1)))
+                        owner_index = int(claim_owner_match.group(1))
+                        checkpoint_claim_owner_values.append(
+                            candidate.args[owner_index] if len(candidate.args) > owner_index else None
+                        )
+                        claim_event_match = re.search(r"\bevent_key\s*=\s*\$(\d+)", sql, re.IGNORECASE)
+                        if claim_event_match is not None:
+                            event_index = int(claim_event_match.group(1))
+                            checkpoint_claim_event_values.append(
+                                candidate.args[event_index] if len(candidate.args) > event_index else None
+                            )
+                if not (
+                    isinstance(candidate, ast.Call)
+                    and isinstance(candidate.func, ast.Attribute)
+                    and candidate.func.attr in {"execute", "executemany", "fetchrow"}
+                ):
+                    continue
+                sql_node = candidate.args[0] if candidate.args else next(
+                    (keyword.value for keyword in candidate.keywords if keyword.arg in {"query", "sql"}),
+                    None,
+                )
+                sql = static_sql(sql_node) if sql_node is not None else None
+                completion_owner_match = re.search(r"\blease_owner\s*=\s*\$(\d+)", sql, re.IGNORECASE) if sql else None
+                if (
+                    sql
+                    and completion_owner_match
+                    and re.search(r"\bupdate\s+processing_checkpoints\b", sql)
+                    and re.search(r"\bset\b[^;]*\bstate\s*=", sql)
+                    and re.search(r"""['"](?:processed|completed|done)['"]""", sql, re.IGNORECASE)
+                    and re.search(r"\bwhere\b(?:(?!\breturning\b)[^;])*\b(?:event_key|message_id|checkpoint_id)\b", sql)
+                    and re.search(r"\blease_owner\s*=\s*\$\d+", sql, re.IGNORECASE)
+                ):
+                    checkpoint_completion_update_lines.append(candidate.lineno)
+                    checkpoint_completion_owner_parameters.append(int(completion_owner_match.group(1)))
+                    owner_index = int(completion_owner_match.group(1))
+                    checkpoint_completion_owner_values.append(
+                        candidate.args[owner_index] if len(candidate.args) > owner_index else None
+                    )
+                    completion_event_match = re.search(r"\bevent_key\s*=\s*\$(\d+)", sql, re.IGNORECASE)
+                    if completion_event_match is not None:
+                        event_index = int(completion_event_match.group(1))
+                        checkpoint_completion_event_values.append(
+                            candidate.args[event_index] if len(candidate.args) > event_index else None
+                        )
+            if checkpoint_claim_lines:
+                claim_line = min(checkpoint_claim_lines)
+                checkpoint_processor_has_atomic_claim = True
+                checkpoint_claim_precedes_processing = (
+                    bool(classifier_call_lines)
+                    and bool(deduplicator_call_lines)
+                    and claim_line < min(classifier_call_lines)
+                    and claim_line < min(deduplicator_call_lines)
+                )
+            if checkpoint_completion_update_lines:
+                completion_line = min(checkpoint_completion_update_lines)
+                checkpoint_processor_marks_processed = True
+                checkpoint_processor_calls_classifier = any(
+                    line < completion_line for line in classifier_call_lines
+                )
+                checkpoint_processor_calls_deduplicator = any(
+                    line < completion_line for line in deduplicator_call_lines
+                )
+        checkpoint_completion_is_atomic_with_lead = False
+        if checkpoint_processor is not None:
+            for context in processor_nodes:
+                if not isinstance(context, (ast.With, ast.AsyncWith)):
+                    continue
+                is_transaction = any(
+                    isinstance(item.context_expr, ast.Call)
+                    and isinstance(item.context_expr.func, ast.Attribute)
+                    and item.context_expr.func.attr == "transaction"
+                    for item in context.items
+                )
+                if not is_transaction:
+                    continue
+                transaction_sql = []
+                transaction_calls = []
+                pending_transaction_nodes = list(context.body)
+                while pending_transaction_nodes:
+                    child = pending_transaction_nodes.pop()
+                    if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                        continue
+                    if isinstance(child, ast.Call) and isinstance(child.func, ast.Attribute):
+                        if child.func.attr in {"execute", "executemany", "fetchrow"} and child.args:
+                            query = static_sql(child.args[0])
+                            if query:
+                                transaction_sql.append(query)
+                                transaction_calls.append((query, child))
+                    pending_transaction_nodes.extend(ast.iter_child_nodes(child))
+                expected_owner_value = checkpoint_claim_owner_values[0] if checkpoint_claim_owner_values else None
+                def is_checkpoint_event_key_argument(argument):
+                    return (
+                        isinstance(argument, ast.Subscript)
+                        and isinstance(argument.value, ast.Name)
+                        and argument.value.id == "checkpoint"
+                        and isinstance(argument.slice, ast.Constant)
+                        and argument.slice.value == "event_key"
+                    )
+                guarded_lead_insert = any(
+                    re.search(r"\binsert\s+into\s+leads\b", query, re.IGNORECASE)
+                    and re.search(r"\bwhere\s+exists\s*\(\s*select\s+1\s+from\s+processing_checkpoints\b", query, re.IGNORECASE)
+                    and re.search(r"\bwhere\b(?:(?!\breturning\b)[^;])*\b(?:event_key|message_id|checkpoint_id)\b", query, re.IGNORECASE)
+                    and (owner_match := re.search(r"\blease_owner\s*=\s*\$(\d+)", query, re.IGNORECASE)) is not None
+                    and expected_owner_value is not None
+                    and len(call.args) > int(owner_match.group(1))
+                    and ast.dump(call.args[int(owner_match.group(1))]) == ast.dump(expected_owner_value)
+                    and (event_match := re.search(r"\bevent_key\s*=\s*\$(\d+)", query, re.IGNORECASE)) is not None
+                    and len(call.args) > int(event_match.group(1))
+                    and is_checkpoint_event_key_argument(call.args[int(event_match.group(1))])
+                    and re.search(r"\blease_until\s*>\s*clock_timestamp\s*\(\s*\)", query, re.IGNORECASE)
+                    for query, call in transaction_calls
+                )
+                fenced_completion = any(
+                    re.search(r"\bupdate\s+processing_checkpoints\b", query, re.IGNORECASE)
+                    and re.search(r"\bset\b[^;]*\bstate\s*=", query, re.IGNORECASE)
+                    and any(value in query.lower() for value in ("'processed'", "'completed'", "'done'"))
+                    and re.search(r"\bwhere\b(?:(?!\breturning\b)[^;])*\bevent_key\b", query, re.IGNORECASE)
+                    and (completion_event_match := re.search(r"\bevent_key\s*=\s*\$(\d+)", query, re.IGNORECASE)) is not None
+                    and len(call.args) > int(completion_event_match.group(1))
+                    and is_checkpoint_event_key_argument(call.args[int(completion_event_match.group(1))])
+                    and (completion_owner_match := re.search(r"\blease_owner\s*=\s*\$(\d+)", query, re.IGNORECASE)) is not None
+                    and expected_owner_value is not None
+                    and len(call.args) > int(completion_owner_match.group(1))
+                    and ast.dump(call.args[int(completion_owner_match.group(1))]) == ast.dump(expected_owner_value)
+                    and re.search(r"\blease_until\s*>\s*clock_timestamp\s*\(\s*\)", query, re.IGNORECASE)
+                    and re.search(r"\breturning\s+event_key\b", query, re.IGNORECASE)
+                    for query, call in transaction_calls
+                )
+                if guarded_lead_insert and fenced_completion:
+                    checkpoint_completion_is_atomic_with_lead = True
+                    break
+        completion_without_live_lease = any(
+            isinstance(candidate, ast.Call)
+            and isinstance(candidate.func, ast.Attribute)
+            and candidate.func.attr in {"execute", "executemany", "fetchrow"}
+            and candidate.args
+            and (sql := static_sql(candidate.args[0]))
+            and re.search(r"\bupdate\s+processing_checkpoints\b", sql, re.IGNORECASE)
+            and re.search(r"""\bset\b[^;]*\bstate\s*=\s*['"](?:processed|completed|done)['"]""", sql, re.IGNORECASE)
+            and re.search(r"\blease_owner\s*=\s*\$\d+", sql, re.IGNORECASE)
+            and not re.search(r"\blease_until\s*>\s*clock_timestamp\s*\(\s*\)", sql, re.IGNORECASE)
+            for candidate in processor_nodes
+        ) if checkpoint_processor is not None else False
+        if checkpoint_processor_exists and not checkpoint_completion_is_atomic_with_lead:
+            errors.append(
+                "Запис ліда та завершення контрольної точки мають бути в одній транзакції, із перевіркою чинного lease перед записом і fenced UPDATE ... RETURNING."
+            )
+        if checkpoint_processor_exists and completion_without_live_lease:
+            errors.append(
+                "Завершення контрольної точки має вимагати lease_until > clock_timestamp(), щоб прострочений worker не міг позначити подію обробленою."
+            )
+        replays_each_checkpoint = False
+        if recovery_function is not None:
+            for loop in reachable_executable_nodes(recovery_function):
+                if not isinstance(loop, (ast.For, ast.AsyncFor)):
+                    continue
+                loop_target_names = {
+                    node.id for node in ast.walk(loop.target)
+                    if isinstance(node, ast.Name)
+                }
+                if not loop_target_names:
+                    continue
+                for candidate in reachable_executable_nodes(loop):
+                    if (
+                        isinstance(candidate, ast.Call)
+                        and isinstance(candidate.func, ast.Name)
+                        and candidate.func.id == "process_checkpoint"
+                        and any(
+                            isinstance(argument, ast.Name)
+                            and argument.id in loop_target_names
+                            for argument in candidate.args
+                        )
+                    ):
+                        replays_each_checkpoint = True
+                        break
+                if replays_each_checkpoint:
+                    break
+        has_lead_idempotency = any(
+            re.search(r"\bcreate\s+table\b[^;]*\bleads\b", sql)
+            and ("primary key" in sql or "unique" in sql)
+            for sql in startup_sql
+        )
+        has_checkpoint_idempotency = any(
+            re.search(r"\bcreate\s+table\b[^;]*\bprocessing_checkpoints\b", sql)
+            and ("primary key" in sql or "unique" in sql)
+            for sql in startup_sql
+        )
+        has_idempotent_lead_insert = any(
+            re.search(r"\binsert\s+into\s+leads\b", sql)
+            and "on conflict" in sql
+            for sql in message_sql
+        )
+        has_idempotent_checkpoint_write = any(
+            re.search(r"\binsert\s+into\s+processing_checkpoints\b", sql)
+            and "on conflict" in sql
+            for sql in message_sql
+        )
+        message_reachable_names = set()
+        pending_message_names = ["on_message"]
+        while pending_message_names:
+            current_name = pending_message_names.pop()
+            if current_name in message_reachable_names:
+                continue
+            message_reachable_names.add(current_name)
+            function = storage_functions.get(current_name)
+            if function is None:
+                continue
+            for call in reachable_executable_nodes(function):
+                if (
+                    isinstance(call, ast.Call)
+                    and isinstance(call.func, ast.Name)
+                    and call.func.id in storage_functions
+                    and call.func.id not in message_reachable_names
+                ):
+                    pending_message_names.append(call.func.id)
+        atomic_message_persistence = False
+        for function_name in message_reachable_names:
+            function = storage_functions.get(function_name)
+            if function is None:
+                continue
+            # The original event payload and pending checkpoint must be
+            # committed together before processing starts. Lead insertion is
+            # checked separately with the fenced checkpoint completion below.
+            pending_scope = list(function.body)
+            while pending_scope:
+                context = pending_scope.pop()
+                if isinstance(context, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                    continue
+                if isinstance(context, (ast.With, ast.AsyncWith)):
+                    transaction_context = any(
+                        isinstance(item.context_expr, ast.Call)
+                        and isinstance(item.context_expr.func, ast.Attribute)
+                        and item.context_expr.func.attr == "transaction"
+                        for item in context.items
+                    )
+                    if transaction_context:
+                        transaction_sql = []
+                        pending_nodes = list(context.body)
+                        while pending_nodes:
+                            node = pending_nodes.pop()
+                            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                                continue
+                            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+                                if node.func.attr in {"execute", "executemany"}:
+                                    sql_node = node.args[0] if node.args else next(
+                                        (keyword.value for keyword in node.keywords if keyword.arg in {"query", "sql"}),
+                                        None,
+                                    )
+                                    if sql_node is not None:
+                                        sql = static_sql(sql_node)
+                                        if sql:
+                                            transaction_sql.append(sql)
+                            pending_nodes.extend(ast.iter_child_nodes(node))
+                        if any(
+                            re.search(r"\binsert\s+into\s+processing_checkpoints\b", sql, re.IGNORECASE)
+                            and re.search(r"\b(?:content|payload|message_content|event_payload)\b", sql, re.IGNORECASE)
+                            for sql in transaction_sql
+                        ):
+                            atomic_message_persistence = True
+                            break
+                pending_scope.extend(ast.iter_child_nodes(context))
+            if atomic_message_persistence:
+                break
+        dedupe_function = storage_functions.get("is_duplicate_lead_in_database")
+        dedupe_has_database_lookup = False
+        dedupe_lookup_parameter = (
+            dedupe_function.args.args[0].arg
+            if dedupe_function is not None and dedupe_function.args.args
+            else None
+        )
+        if dedupe_function is not None and dedupe_lookup_parameter is not None:
+            for candidate in reachable_executable_nodes(dedupe_function):
+                if not (isinstance(candidate, ast.Call) and isinstance(candidate.func, ast.Attribute)):
+                    continue
+                if candidate.func.attr not in {"fetch", "fetchrow", "fetchval"}:
+                    continue
+                sql_node = candidate.args[0] if candidate.args else next(
+                    (keyword.value for keyword in candidate.keywords if keyword.arg in {"query", "sql"}),
+                    None,
+                )
+                sql = static_sql(sql_node) if sql_node is not None else ""
+                lookup_match = re.search(
+                    r"\b(?:dedupe_key|lead_fingerprint)\s*=\s*\$(\d+)",
+                    sql,
+                    re.IGNORECASE,
+                )
+                if (
+                    re.search(r"\bselect\b", sql, re.IGNORECASE)
+                    and re.search(r"\bfrom\s+leads\b", sql, re.IGNORECASE)
+                    and lookup_match is not None
+                ):
+                    argument_index = int(lookup_match.group(1))
+                    if (
+                        argument_index >= 1
+                        and argument_index < len(candidate.args)
+                        and isinstance(candidate.args[argument_index], ast.Name)
+                        and candidate.args[argument_index].id == dedupe_lookup_parameter
+                    ):
+                        dedupe_has_database_lookup = True
+                        break
+        processor_awaits_database_dedupe = False
+        processor_database_dedupe_line = None
+        processor_derives_dedupe_key_from_content = False
+        processor_dedupe_key_line = None
+        processor_inserts_same_dedupe_key = False
+        processor_lead_insert_line = None
+        processor_completion_line = None
+        if checkpoint_processor is not None:
+            processor_nodes_for_dedupe = list(reachable_executable_nodes(checkpoint_processor))
+            processor_completion_line = min(
+                (
+                    candidate.lineno
+                    for candidate in processor_nodes_for_dedupe
+                    if isinstance(candidate, ast.Call)
+                    and isinstance(candidate.func, ast.Attribute)
+                    and candidate.func.attr in {"execute", "executemany", "fetchrow"}
+                    and candidate.args
+                    and (completion_sql := static_sql(candidate.args[0]))
+                    and re.search(r"\bupdate\s+processing_checkpoints\b", completion_sql, re.IGNORECASE)
+                    and re.search(r"""\bset\b[^;]*\bstate\s*=\s*['"](?:processed|completed|done)['"]""", completion_sql, re.IGNORECASE)
+                ),
+                default=None,
+            )
+            for candidate in processor_nodes_for_dedupe:
+                if not isinstance(candidate, ast.Await) or not isinstance(candidate.value, ast.Call):
+                    continue
+                call = candidate.value
+                if (
+                    isinstance(call.func, ast.Name)
+                    and call.func.id == "is_duplicate_lead_in_database"
+                    and call.args
+                    and isinstance(call.args[0], ast.Name)
+                    and call.args[0].id == "dedupe_key"
+                ):
+                    processor_awaits_database_dedupe = True
+                    processor_database_dedupe_line = candidate.lineno
+                    break
+
+            dedupe_key_assignment_count = 0
+            valid_dedupe_key_assignment = False
+            for candidate in processor_nodes_for_dedupe:
+                value = None
+                targets = []
+                if isinstance(candidate, ast.Assign):
+                    value = candidate.value
+                    for target in candidate.targets:
+                        targets.extend(
+                            node.id for node in ast.walk(target)
+                            if isinstance(node, ast.Name)
+                        )
+                elif isinstance(candidate, ast.AnnAssign):
+                    value = candidate.value
+                    targets.extend(
+                        node.id for node in ast.walk(candidate.target)
+                        if isinstance(node, ast.Name)
+                    )
+                elif isinstance(candidate, ast.AugAssign):
+                    if isinstance(candidate.target, ast.Name):
+                        targets.append(candidate.target.id)
+                if "dedupe_key" not in targets:
+                    continue
+                dedupe_key_assignment_count += 1
+                if isinstance(candidate, (ast.Assign, ast.AnnAssign)):
+                    processor_dedupe_key_line = candidate.lineno
+                if (
+                    not isinstance(value, ast.Call)
+                    or not isinstance(value.func, ast.Name)
+                    or value.func.id != "build_dedupe_key"
+                    or not value.args
+                ):
+                    continue
+                content_argument = value.args[0]
+                if any(
+                    isinstance(node, ast.Subscript)
+                    and isinstance(node.value, ast.Name)
+                    and node.value.id == "checkpoint"
+                    and isinstance(node.slice, ast.Constant)
+                    and node.slice.value == "content"
+                    for node in ast.walk(content_argument)
+                ):
+                    valid_dedupe_key_assignment = True
+            processor_derives_dedupe_key_from_content = (
+                dedupe_key_assignment_count == 1
+                and valid_dedupe_key_assignment
+            )
+
+            for candidate in processor_nodes_for_dedupe:
+                if not (
+                    isinstance(candidate, ast.Call)
+                    and isinstance(candidate.func, ast.Attribute)
+                    and candidate.func.attr in {"execute", "executemany"}
+                    and candidate.args
+                ):
+                    continue
+                sql = static_sql(candidate.args[0])
+                if not sql:
+                    continue
+                insert_match = re.search(
+                    r"\binsert\s+into\s+leads\s*\(([^)]*)\)\s*select\s+(.*?)(?:\s+where\b|\s+on\s+conflict\b|$)",
+                    sql,
+                    re.IGNORECASE | re.DOTALL,
+                )
+                if insert_match is None:
+                    continue
+                columns = [column.strip().strip('"').casefold() for column in insert_match.group(1).split(",")]
+                key_column = next(
+                    (name for name in ("dedupe_key", "lead_fingerprint") if name in columns),
+                    None,
+                )
+                if key_column is None:
+                    continue
+                values = [value.strip() for value in insert_match.group(2).split(",")]
+                key_value_index = columns.index(key_column)
+                if key_value_index >= len(values):
+                    continue
+                parameter_match = re.fullmatch(r"\$(\d+)", values[key_value_index])
+                if parameter_match is None:
+                    continue
+                argument_index = int(parameter_match.group(1))
+                if (
+                    argument_index >= 1
+                    and argument_index < len(candidate.args)
+                    and isinstance(candidate.args[argument_index], ast.Name)
+                    and candidate.args[argument_index].id == "dedupe_key"
+                ):
+                    processor_inserts_same_dedupe_key = True
+                    processor_lead_insert_line = candidate.lineno
+                    break
+
+        processor_dedupe_operations_in_order = (
+            processor_dedupe_key_line is not None
+            and processor_database_dedupe_line is not None
+            and processor_lead_insert_line is not None
+            and processor_completion_line is not None
+            and processor_dedupe_key_line < processor_database_dedupe_line
+            < processor_lead_insert_line < processor_completion_line
+        )
+        dedupe_builder_is_normalized_content_hash = False
+        dedupe_builder = storage_functions.get("build_dedupe_key")
+        if dedupe_builder is not None:
+            builder_arguments = [
+                argument.arg for argument in dedupe_builder.args.args
+            ]
+            content_parameter = builder_arguments[0] if builder_arguments else None
+            normalized_names = set()
+            for candidate in reachable_executable_nodes(dedupe_builder):
+                value = None
+                targets = []
+                if isinstance(candidate, ast.Assign):
+                    value = candidate.value
+                    for target in candidate.targets:
+                        targets.extend(
+                            node.id for node in ast.walk(target)
+                            if isinstance(node, ast.Name)
+                        )
+                elif isinstance(candidate, ast.AnnAssign):
+                    value = candidate.value
+                    targets.extend(
+                        node.id for node in ast.walk(candidate.target)
+                        if isinstance(node, ast.Name)
+                    )
+                if not isinstance(value, ast.Call) or not isinstance(value.func, ast.Attribute):
+                    continue
+                if value.func.attr != "normalize" or len(value.args) < 2:
+                    continue
+                if not (
+                    isinstance(value.args[0], ast.Constant)
+                    and value.args[0].value == "NFKC"
+                ):
+                    continue
+                normalized_expression = value.args[1]
+                normalized_nodes = list(ast.walk(normalized_expression))
+                has_casefold = any(
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "casefold"
+                    for node in normalized_nodes
+                )
+                has_split = any(
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "split"
+                    for node in normalized_nodes
+                )
+                has_join = any(
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "join"
+                    for node in normalized_nodes
+                )
+                has_content_input = content_parameter is not None and any(
+                    isinstance(node, ast.Name) and node.id == content_parameter
+                    for node in normalized_nodes
+                )
+                if has_casefold and has_split and has_join and has_content_input:
+                    normalized_names.update(targets)
+            normalized_assignment_counts = {name: 0 for name in normalized_names}
+            for candidate in reachable_executable_nodes(dedupe_builder):
+                assigned_names = []
+                if isinstance(candidate, ast.Assign):
+                    for target in candidate.targets:
+                        assigned_names.extend(
+                            node.id for node in ast.walk(target)
+                            if isinstance(node, ast.Name)
+                        )
+                elif isinstance(candidate, (ast.AnnAssign, ast.AugAssign)):
+                    assigned_names.extend(
+                        node.id for node in ast.walk(candidate.target)
+                        if isinstance(node, ast.Name)
+                    )
+                for name in normalized_names:
+                    if name in assigned_names:
+                        normalized_assignment_counts[name] += 1
+            normalized_values_are_not_reassigned = (
+                bool(normalized_names)
+                and all(count == 1 for count in normalized_assignment_counts.values())
+            )
+            for candidate in reachable_executable_nodes(dedupe_builder):
+                if not isinstance(candidate, ast.Return) or candidate.value is None:
+                    continue
+                return_nodes = list(ast.walk(candidate.value))
+                has_hash = any(
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr in {"sha256", "sha3_256", "blake2b", "blake2s"}
+                    for node in return_nodes
+                )
+                has_hex_digest = any(
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "hexdigest"
+                    for node in return_nodes
+                )
+                uses_normalized_value = any(
+                    isinstance(node, ast.Name) and node.id in normalized_names
+                    for node in return_nodes
+                )
+                if (
+                    has_hash
+                    and has_hex_digest
+                    and uses_normalized_value
+                    and normalized_values_are_not_reassigned
+                ):
+                    dedupe_builder_is_normalized_content_hash = True
+                    break
+        has_unique_lead_dedupe_key = any(
+            re.search(r"\bcreate\s+table\b[^;]*\bleads\b", sql, re.IGNORECASE)
+            and re.search(r"\b(?:dedupe_key|lead_fingerprint)\b[^,;]*\bunique\b|\bunique\s*\(\s*(?:dedupe_key|lead_fingerprint)\s*\)", sql, re.IGNORECASE)
+            for sql in startup_sql
+        )
+        if not (
+            dedupe_has_database_lookup
+            and processor_awaits_database_dedupe
+            and processor_derives_dedupe_key_from_content
+            and processor_inserts_same_dedupe_key
+            and processor_dedupe_operations_in_order
+            and dedupe_builder_is_normalized_content_hash
+            and has_unique_lead_dedupe_key
+        ):
+            errors.append(
+                "Bot 2 має будувати dedupe_key як нормалізований хеш вмісту checkpoint['content'] (NFKC, casefold і згортання пробілів), передавати саме цей ключ у PostgreSQL SELECT та INSERT і забезпечувати UNIQUE-обмеження; event_key/message_id не є ключем дедуплікації."
+            )
+        has_review_update = any(
+            re.search(r"\bupdate\s+leads\s+set\b", sql)
+            and ("review_decision" in sql or "review" in sql)
+            and ("reviewed_by" in sql or "moderator" in sql or "reviewer" in sql)
+            for sql in moderator_sql
+        )
+        if not has_schema_creation:
+            errors.append(
+                "Bot 2 має створювати схему PostgreSQL під час ініціалізації."
+            )
+        if not has_lead_insert:
+            errors.append(
+                "Обробник Discord-повідомлень має викликати реальне збереження лідів через INSERT INTO leads."
+            )
+        if not has_checkpoint_table or not has_checkpoint_write:
+            errors.append(
+                "Bot 2 має створювати processing_checkpoints і записувати контрольні точки з обробника повідомлень."
+            )
+        if not has_pending_checkpoint_insert:
+            errors.append(
+                "Bot 2 має створювати кожну нову контрольну точку в незавершеному стані pending/processing, а не одразу позначати її завершеною."
+            )
+        if not has_startup_checkpoint_recovery:
+            errors.append(
+                "Bot 2 має під час запуску знаходити незавершені processing_checkpoints для безпечного відновлення після перезапуску."
+            )
+        if not recovery_function_is_startup_reachable:
+            errors.append(
+                "main() має викликати recover_incomplete_checkpoints() до запуску приймання нових повідомлень."
+            )
+        elif not recovery_runs_before_gateway:
+            errors.append(
+                "main() має await-ити recover_incomplete_checkpoints() і завершити відновлення до bot.start(), щоб нові повідомлення не оброблялися паралельно зі startup recovery."
+            )
+        if not checkpoint_processor_exists:
+            errors.append(
+                "Bot 2 має реалізувати process_checkpoint(checkpoint) для відновлення незавершених подій."
+            )
+        if checkpoint_processor_exists and not checkpoint_processor_marks_processed:
+            errors.append(
+                "process_checkpoint(checkpoint) має після успішної обробки позначати контрольну точку як processed/completed у PostgreSQL."
+            )
+        if checkpoint_processor_exists and not checkpoint_processor_has_atomic_claim:
+            errors.append(
+                "process_checkpoint(checkpoint) має атомарно захоплювати pending або прострочену processing-контрольну точку через умовний UPDATE ... RETURNING із lease_until."
+            )
+        if checkpoint_processor_exists and checkpoint_processor_has_atomic_claim and not checkpoint_claim_precedes_processing:
+            errors.append(
+                "process_checkpoint(checkpoint) має захопити контрольну точку з lease_owner до класифікації та перевірки дублікатів."
+            )
+        if checkpoint_processor_exists and checkpoint_processor_has_atomic_claim and (
+            not checkpoint_claim_guard_lines
+            or min(checkpoint_claim_guard_lines) >= min(classifier_call_lines or [float("inf")])
+        ):
+            errors.append(
+                "process_checkpoint(checkpoint) має припиняти обробку через return, якщо атомарне захоплення повернуло None."
+            )
+        if checkpoint_processor_exists and checkpoint_completion_update_lines and (
+            not checkpoint_claim_owner_parameters
+            or not checkpoint_completion_owner_parameters
+            or checkpoint_claim_owner_parameters[0] != checkpoint_completion_owner_parameters[0]
+        ):
+            errors.append(
+                "process_checkpoint(checkpoint) має використовувати той самий параметр lease_owner під час захоплення та завершення контрольної точки."
+            )
+        heartbeat_function = storage_functions.get("renew_checkpoint_lease")
+        heartbeat_nodes = list(reachable_executable_nodes(heartbeat_function)) if heartbeat_function is not None else []
+        heartbeat_has_loop = any(isinstance(node, (ast.While, ast.AsyncFor, ast.For)) for node in heartbeat_nodes)
+        heartbeat_has_sleep = any(
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "sleep"
+            for node in heartbeat_nodes
+        )
+        heartbeat_signals_loss = any(
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "set"
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id == "lease_lost"
+            for node in heartbeat_nodes
+        )
+        heartbeat_handles_errors = any(
+            isinstance(node, ast.Try)
+            and any(
+                any(
+                    isinstance(child, ast.Call)
+                    and isinstance(child.func, ast.Attribute)
+                    and child.func.attr == "set"
+                    and isinstance(child.func.value, ast.Name)
+                    and child.func.value.id == "lease_lost"
+                    for child in ast.walk(statement)
+                )
+                for statement in handler.body
+            )
+            for node in heartbeat_nodes
+            if isinstance(node, ast.Try)
+            for handler in node.handlers
+        )
+        heartbeat_checks_lost_lease = any(
+            isinstance(node, ast.If)
+            and isinstance(node.test, ast.Compare)
+            and isinstance(node.test.left, ast.Name)
+            and node.test.left.id == "renewed"
+            and len(node.test.ops) == 1
+            and isinstance(node.test.ops[0], ast.Is)
+            and len(node.test.comparators) == 1
+            and isinstance(node.test.comparators[0], ast.Constant)
+            and node.test.comparators[0].value is None
+            and any(
+                isinstance(child, ast.Call)
+                and isinstance(child.func, ast.Attribute)
+                and child.func.attr == "set"
+                and isinstance(child.func.value, ast.Name)
+                and child.func.value.id == "lease_lost"
+                for statement in node.body
+                for child in ast.walk(statement)
+            )
+            for node in heartbeat_nodes
+        )
+        heartbeat_has_fenced_update = False
+        heartbeat_sql_binds_event_and_owner = False
+        if heartbeat_function is not None:
+            heartbeat_parameters = [
+                argument.arg for argument in heartbeat_function.args.args
+            ]
+            heartbeat_event_parameter = heartbeat_parameters[0] if heartbeat_parameters else None
+            heartbeat_owner_parameter = heartbeat_parameters[1] if len(heartbeat_parameters) > 1 else None
+            for node in heartbeat_nodes:
+                if not (
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "fetchrow"
+                ):
+                    continue
+                sql_node = node.args[0] if node.args else None
+                heartbeat_sql = static_sql(sql_node) if sql_node is not None else ""
+                event_match = re.search(
+                    r"\bevent_key\s*=\s*\$(\d+)", heartbeat_sql, re.IGNORECASE
+                )
+                owner_match = re.search(
+                    r"\blease_owner\s*=\s*\$(\d+)", heartbeat_sql, re.IGNORECASE
+                )
+                event_argument = (
+                    node.args[int(event_match.group(1))]
+                    if event_match is not None and len(node.args) > int(event_match.group(1))
+                    else None
+                )
+                owner_argument = (
+                    node.args[int(owner_match.group(1))]
+                    if owner_match is not None and len(node.args) > int(owner_match.group(1))
+                    else None
+                )
+                if (
+                    heartbeat_sql
+                    and re.search(r"\bupdate\s+processing_checkpoints\b", heartbeat_sql, re.IGNORECASE)
+                    and re.search(r"\bset\b[^;]*\blease_until\s*=", heartbeat_sql, re.IGNORECASE)
+                    and event_match is not None
+                    and owner_match is not None
+                    and re.search(r"\bstate\s*=\s*'processing'", heartbeat_sql, re.IGNORECASE)
+                    and re.search(r"\blease_until\s*>\s*clock_timestamp\s*\(\s*\)", heartbeat_sql, re.IGNORECASE)
+                    and re.search(r"\breturning\s+event_key\b", heartbeat_sql, re.IGNORECASE)
+                ):
+                    heartbeat_has_fenced_update = True
+                    heartbeat_sql_binds_event_and_owner = (
+                        heartbeat_event_parameter is not None
+                        and heartbeat_owner_parameter is not None
+                        and isinstance(event_argument, ast.Name)
+                        and event_argument.id == heartbeat_event_parameter
+                        and isinstance(owner_argument, ast.Name)
+                        and owner_argument.id == heartbeat_owner_parameter
+                    )
+                    if heartbeat_sql_binds_event_and_owner:
+                        break
+        processor_starts_heartbeat = False
+        processor_starts_heartbeat_for_claimed_event = False
+        if checkpoint_processor is not None:
+            expected_claim_owner = (
+                checkpoint_claim_owner_values[0].id
+                if checkpoint_claim_owner_values
+                and isinstance(checkpoint_claim_owner_values[0], ast.Name)
+                else None
+            )
+            for node in reachable_executable_nodes(checkpoint_processor):
+                if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute) or node.func.attr != "create_task":
+                    continue
+                for child in ast.walk(node):
+                    if not (
+                        isinstance(child, ast.Call)
+                        and isinstance(child.func, ast.Name)
+                        and child.func.id == "renew_checkpoint_lease"
+                    ):
+                        continue
+                    processor_starts_heartbeat = True
+                    event_argument = child.args[0] if len(child.args) > 0 else None
+                    owner_argument = child.args[1] if len(child.args) > 1 else None
+                    lost_argument = child.args[2] if len(child.args) > 2 else None
+                    if (
+                        isinstance(event_argument, ast.Subscript)
+                        and isinstance(event_argument.value, ast.Name)
+                        and event_argument.value.id == "checkpoint"
+                        and isinstance(event_argument.slice, ast.Constant)
+                        and event_argument.slice.value == "event_key"
+                        and expected_claim_owner is not None
+                        and isinstance(owner_argument, ast.Name)
+                        and owner_argument.id == expected_claim_owner
+                        and isinstance(lost_argument, ast.Name)
+                        and lost_argument.id == "lease_lost"
+                    ):
+                        processor_starts_heartbeat_for_claimed_event = True
+                        break
+                if processor_starts_heartbeat_for_claimed_event:
+                    break
+        processor_stops_heartbeat = False
+        processor_awaits_heartbeat_cleanup = False
+        if checkpoint_processor is not None:
+            for node in reachable_executable_nodes(checkpoint_processor):
+                if not isinstance(node, ast.Try):
+                    continue
+                has_cancel = any(
+                    isinstance(child, ast.Call)
+                    and isinstance(child.func, ast.Attribute)
+                    and child.func.attr == "cancel"
+                    and isinstance(child.func.value, ast.Name)
+                    and child.func.value.id == "heartbeat"
+                    for statement in node.finalbody
+                    for child in ast.walk(statement)
+                )
+                awaits_task = any(
+                    isinstance(child, ast.Await)
+                    and isinstance(child.value, ast.Name)
+                    and child.value.id == "heartbeat"
+                    for statement in node.finalbody
+                    for child in ast.walk(statement)
+                )
+                if has_cancel and awaits_task:
+                    processor_awaits_heartbeat_cleanup = True
+                    break
+        if checkpoint_processor is not None:
+            for node in reachable_executable_nodes(checkpoint_processor):
+                if not isinstance(node, ast.Try):
+                    continue
+                if any(
+                    isinstance(child, ast.Call)
+                    and isinstance(child.func, ast.Attribute)
+                    and child.func.attr == "cancel"
+                    for statement in node.finalbody
+                    for child in ast.walk(statement)
+                ):
+                    processor_stops_heartbeat = True
+                    break
+        if checkpoint_processor_exists and not (
+            heartbeat_function is not None
+            and heartbeat_has_loop
+            and heartbeat_has_sleep
+            and heartbeat_has_fenced_update
+            and heartbeat_sql_binds_event_and_owner
+            and heartbeat_checks_lost_lease
+            and processor_starts_heartbeat_for_claimed_event
+            and heartbeat_handles_errors
+            and heartbeat_signals_loss
+            and processor_starts_heartbeat
+            and processor_stops_heartbeat
+            and processor_awaits_heartbeat_cleanup
+        ):
+            errors.append(
+                "Bot 2 має запускати періодичне поновлення lease через renew_checkpoint_lease(): heartbeat повинен циклічно поновлювати lease, перевіряти RETURNING і сигналізувати про втрату lease також при помилках БД, запускатися після захоплення та скасовуватися та очікувати завершення у finally."
+            )
+        expected_event_key = ast.Subscript(
+            value=ast.Name(id="checkpoint", ctx=ast.Load()),
+            slice=ast.Constant(value="event_key"),
+            ctx=ast.Load(),
+        )
+        expected_event_key_dump = ast.dump(expected_event_key)
+        if checkpoint_processor_exists and checkpoint_claim_lines and (
+            not checkpoint_claim_event_values
+            or not checkpoint_completion_event_values
+            or ast.dump(checkpoint_claim_event_values[0]) != expected_event_key_dump
+            or ast.dump(checkpoint_completion_event_values[0]) != expected_event_key_dump
+        ):
+            errors.append(
+                "Захоплення та завершення контрольної точки мають використовувати саме checkpoint['event_key'], а не інший ідентифікатор."
+            )
+        if checkpoint_processor_exists and checkpoint_claim_lines and (
+            not checkpoint_claim_owner_values
+            or not checkpoint_completion_owner_values
+            or not isinstance(checkpoint_claim_owner_values[0], ast.Name)
+            or not isinstance(checkpoint_completion_owner_values[0], ast.Name)
+            or checkpoint_claim_owner_values[0].id != checkpoint_completion_owner_values[0].id
+        ):
+            errors.append(
+                "process_checkpoint(checkpoint) має передавати один і той самий динамічний worker_id під час захоплення та завершення контрольної точки."
+            )
+        elif checkpoint_processor_exists and checkpoint_claim_owner_values:
+            owner_name = checkpoint_claim_owner_values[0].id
+            creates_unique_owner = any(
+                isinstance(node, ast.Assign)
+                and any(isinstance(target, ast.Name) and target.id == owner_name for target in node.targets)
+                and isinstance(node.value, ast.Attribute)
+                and node.value.attr == "hex"
+                and isinstance(node.value.value, ast.Call)
+                and isinstance(node.value.value.func, ast.Attribute)
+                and node.value.value.func.attr == "uuid4"
+                for node in reachable_executable_nodes(checkpoint_processor)
+            )
+            if not creates_unique_owner:
+                errors.append(
+                    "process_checkpoint(checkpoint) має створювати унікальний worker_id для кожного захоплення, а не використовувати спільний сталий ідентифікатор."
+                )
+        if checkpoint_processor_exists and (
+            not checkpoint_processor_calls_classifier
+            or not checkpoint_processor_calls_deduplicator
+        ):
+            errors.append(
+                "process_checkpoint(checkpoint) має реально класифікувати подію через classify_lead() і перевіряти дублікати через is_duplicate_lead_in_database() до її завершення."
+            )
+        if not replays_each_checkpoint:
+            errors.append(
+                "recover_incomplete_checkpoints() має повторно обробляти кожну незавершену подію через process_checkpoint(checkpoint)."
+            )
+        if not has_lead_idempotency or not has_checkpoint_idempotency:
+            errors.append(
+                "Таблиці leads і processing_checkpoints мають мати PRIMARY KEY або UNIQUE для захисту від дублікатів."
+            )
+        if not has_idempotent_lead_insert or not has_idempotent_checkpoint_write:
+            errors.append(
+                "Записи лідів і контрольних точок мають бути ідемпотентними через ON CONFLICT."
+            )
+        if not atomic_message_persistence:
+            errors.append(
+                "Збереження payload повідомлення й pending checkpoint має виконуватися разом в одній транзакції обробника Discord-повідомлення; запис ліда та fenced completion перевіряються окремою транзакцією."
+            )
+        if not has_review_update:
+            errors.append(
+                "Команди модераторів мають після перевірки прав зберігати review_decision та reviewer identity через UPDATE leads."
             )
 
     if main_tree_for_storage is not None:
@@ -7326,13 +9336,13 @@ def validate_generated_project(
         }
         self_test_helpers = {
             "test_lead_classification": "classify_lead",
-            "test_deduplication": "is_duplicate_lead",
+            "test_deduplication": "is_duplicate_lead_key",
             "test_minimum_member_filter": "meets_minimum_member_filter",
             "test_moderator_authorization": "is_authorized_moderator",
         }
         for helper_name in (
             "classify_lead",
-            "is_duplicate_lead",
+            "is_duplicate_lead_key",
             "meets_minimum_member_filter",
             "is_authorized_moderator",
         ):
@@ -7354,7 +9364,7 @@ def validate_generated_project(
         def guarded_helper_calls(function_node, helper_name):
             """Accept only a negative policy check whose failure branch returns."""
             guarded = []
-            for statement in ast.walk(function_node):
+            for statement in reachable_executable_nodes(function_node):
                 if not isinstance(statement, ast.If):
                     continue
                 condition = statement.test
@@ -7368,7 +9378,9 @@ def validate_generated_project(
                     continue
                 # A nested return may belong to another conditional or nested
                 # function and does not prove that the command is blocked.
-                if any(isinstance(child, ast.Return) for child in statement.body):
+                if statement.body and isinstance(
+                    statement.body[0], (ast.Return, ast.Raise)
+                ):
                     guarded.append(condition.operand)
             return guarded
 
@@ -7526,14 +9538,59 @@ def validate_generated_project(
                 errors.append(
                     f"Self-test {test_name}() має містити assert-перевірки."
                 )
-            if not any(
-                isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Name)
-                and node.func.id == helper_name
-                for node in ast.walk(test_node)
-            ):
+            def assertion_calls_helper(expression, expected_helper):
+                for candidate in ast.walk(expression):
+                    if isinstance(candidate, ast.Call) and isinstance(candidate.func, ast.Name) and candidate.func.id == expected_helper:
+                        return True
+                    if isinstance(candidate, ast.Await) and isinstance(candidate.value, ast.Call) and isinstance(candidate.value.func, ast.Name) and candidate.value.func.id == expected_helper:
+                        return True
+                return False
+
+            helper_assertions = [
+                assertion for assertion in ast.walk(test_node)
+                if isinstance(assertion, ast.Assert)
+                and assertion_calls_helper(assertion.test, helper_name)
+            ]
+            if not helper_assertions:
                 errors.append(
                     f"Self-test {test_name}() має перевіряти реальну функцію {helper_name}()."
+                )
+            positive_assertion = any(
+                (
+                    isinstance(assertion.test, ast.Call)
+                    and isinstance(assertion.test.func, ast.Name)
+                    and assertion.test.func.id == helper_name
+                )
+                or (
+                    isinstance(assertion.test, ast.Await)
+                    and isinstance(assertion.test.value, ast.Call)
+                    and isinstance(assertion.test.value.func, ast.Name)
+                    and assertion.test.value.func.id == helper_name
+                )
+                for assertion in helper_assertions
+            )
+            negative_assertion = any(
+                isinstance(assertion.test, ast.UnaryOp)
+                and isinstance(assertion.test.op, ast.Not)
+                and (
+                    (
+                        isinstance(assertion.test.operand, ast.Call)
+                        and isinstance(assertion.test.operand.func, ast.Name)
+                        and assertion.test.operand.func.id == helper_name
+                    )
+                    or (
+                        isinstance(assertion.test.operand, ast.Await)
+                        and isinstance(assertion.test.operand.value, ast.Call)
+                        and isinstance(assertion.test.operand.value.func, ast.Name)
+                        and assertion.test.operand.value.func.id == helper_name
+                    )
+                )
+                for assertion in helper_assertions
+            )
+            if not positive_assertion or not negative_assertion:
+                errors.append(
+                    f"Self-test {test_name}() має перевіряти і позитивний, і негативний випадок "
+                    f"для {helper_name}()."
                 )
 
         runner_node = function_nodes.get("run_self_tests")
@@ -7658,9 +9715,20 @@ async def wait_for_generated_service_ready(
     health_path: str = "/",
     invite_permissions: int = 68608,
     expected_bot_id: str | int | None = None,
+    expected_commit_sha: str | None = None,
     max_wait_seconds: int | None = None,
 ) -> bool:
-    """Require a live Render deploy and a healthy application endpoint."""
+    """Require the exact published Git commit to be live and healthy."""
+    if (
+        not isinstance(expected_commit_sha, str)
+        or not re.fullmatch(r"[a-f0-9]{40}", expected_commit_sha)
+    ):
+        await notify_order_progress(
+            thread,
+            "❌ Не вдалося перевірити точну версію GitHub-коміту. "
+            "Готовність Render не підтверджена."
+        )
+        return False
     if health_path not in {"/", "/health"}:
         raise ValueError("Unsupported generated-service health path.")
     if not service_url or not service_id or not RENDER_API_KEY:
@@ -7704,6 +9772,20 @@ async def wait_for_generated_service_ready(
                     else:
                         deploy = {}
                     deploy_status = deploy.get("status") if isinstance(deploy, dict) else None
+                    deploy_commit = deploy.get("commit") if isinstance(deploy, dict) else None
+                    deployed_sha = (
+                        deploy_commit.get("id")
+                        if isinstance(deploy_commit, dict)
+                        else None
+                    )
+                    if deployed_sha != expected_commit_sha:
+                        last_problem = (
+                            "Render ще не запустив опублікований коміт "
+                            f"{expected_commit_sha}; поточний коміт: "
+                            f"{deployed_sha if isinstance(deployed_sha, str) else 'невідомий'}."
+                        )
+                        await asyncio.sleep(max(3, BOT2_HEALTH_POLL_INTERVAL))
+                        continue
                     if deploy_status in terminal_failures:
                         await notify_order_progress(thread,
                             "❌ **Render повідомив про невдалий деплой.**\n\n"
@@ -8177,6 +10259,254 @@ async def reconcile_render_service(
         raise RuntimeError("Render reconciliation candidate did not match the complete deployment identity.")
 
     return normalize_render_service_response(service, service_name)
+
+
+RENDER_DEPLOY_LOCK = asyncio.Lock()
+
+
+async def trigger_render_commit_deploy(
+    service_id: str,
+    expected_commit_sha: str,
+) -> dict:
+    """Serialize pinned deploy reconciliation across Grox processes via PostgreSQL."""
+    if not isinstance(service_id, str) or not service_id.strip():
+        raise ValueError("Render service ID is required for a pinned deployment.")
+    if db_pool is None:
+        raise RuntimeError(
+            "PostgreSQL is required to coordinate Render deployments safely."
+        )
+
+    # Keep the process-local mutex, then acquire a transaction-scoped
+    # cross-process lock. Try-lock avoids an unbounded wait behind a stalled
+    # deploy; a busy service fails closed and can be retried by recovery.
+    async with RENDER_DEPLOY_LOCK:
+        lock_key = "grox:render-deploy:" + service_id
+        async with db_pool.acquire() as connection:
+            async with connection.transaction():
+                acquired = await connection.fetchval(
+                    "SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0))",
+                    lock_key,
+                )
+                if acquired is not True:
+                    raise RuntimeError(
+                        "Another Grox instance is already reconciling a deployment "
+                        "for this Render service; retry after it finishes."
+                    )
+                return await _trigger_render_commit_deploy_unlocked(
+                    service_id,
+                    expected_commit_sha,
+                )
+
+
+async def _trigger_render_commit_deploy_unlocked(
+    service_id: str,
+    expected_commit_sha: str,
+) -> dict:
+    """Trigger the exact published commit; reconcile ambiguous POST outcomes read-only."""
+    if not isinstance(service_id, str) or not service_id.strip():
+        raise ValueError("Render service ID is required for a pinned deployment.")
+    if not isinstance(expected_commit_sha, str) or not re.fullmatch(
+        r"[a-f0-9]{40}", expected_commit_sha
+    ):
+        raise ValueError("A full immutable Git commit SHA is required for Render deployment.")
+    if not RENDER_API_KEY:
+        raise RuntimeError("RENDER_API_KEY is unavailable for pinned deployment.")
+
+    headers = {
+        "Authorization": f"Bearer {RENDER_API_KEY}",
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+    }
+    service_url = (
+        "https://api.render.com/v1/services/"
+        + quote(service_id, safe="")
+    )
+    api_url = service_url + "/deploys"
+    timeout = aiohttp.ClientTimeout(total=45)
+
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        async def ensure_autodeploy_disabled():
+            async with session.get(service_url, headers=headers) as response:
+                if response.status != 200:
+                    raise RuntimeError(
+                        f"Render service configuration lookup returned HTTP {response.status}."
+                    )
+                service_data = await response.json(content_type=None)
+            service = (
+                service_data.get("service", service_data)
+                if isinstance(service_data, dict)
+                else {}
+            )
+            if not isinstance(service, dict):
+                raise RuntimeError("Render service configuration response is invalid.")
+            if service.get("autoDeployTrigger") == "off" or service.get("autoDeploy") == "no":
+                return
+
+            async with session.patch(
+                service_url,
+                headers=headers,
+                json={"autoDeployTrigger": "off"},
+            ) as response:
+                if response.status != 200:
+                    raise RuntimeError(
+                        f"Could not disable Render autodeploys (HTTP {response.status})."
+                    )
+                updated_data = await response.json(content_type=None)
+            updated_service = (
+                updated_data.get("service", updated_data)
+                if isinstance(updated_data, dict)
+                else {}
+            )
+            if not isinstance(updated_service, dict) or not (
+                updated_service.get("autoDeployTrigger") == "off"
+                or updated_service.get("autoDeploy") == "no"
+            ):
+                # A successful PATCH response is not enough unless the setting
+                # is explicitly reflected; verify the persisted service config.
+                async with session.get(service_url, headers=headers) as response:
+                    if response.status != 200:
+                        raise RuntimeError(
+                            "Render autodeploy setting could not be verified after update."
+                        )
+                    verified_data = await response.json(content_type=None)
+                verified_service = (
+                    verified_data.get("service", verified_data)
+                    if isinstance(verified_data, dict)
+                    else {}
+                )
+                if not isinstance(verified_service, dict) or not (
+                    verified_service.get("autoDeployTrigger") == "off"
+                    or verified_service.get("autoDeploy") == "no"
+                ):
+                    raise RuntimeError(
+                        "Render autodeploy remains enabled; pinned deployment was blocked."
+                    )
+
+        await ensure_autodeploy_disabled()
+
+        known_statuses = {
+            "created",
+            "queued",
+            "build_in_progress",
+            "pre_deploy_in_progress",
+            "update_in_progress",
+            "live",
+            "deactivated",
+            "build_failed",
+            "pre_deploy_failed",
+            "update_failed",
+            "canceled",
+        }
+
+        async def latest_matching_deploy():
+            # Render returns newest deploys first, with a cursor on each item.
+            # Scan a bounded history so a prior accepted request is not missed
+            # merely because a later deploy became the newest entry.
+            cursor = None
+            seen_cursors = set()
+            max_pages = 5
+            for _page in range(max_pages):
+                params = {"limit": 100}
+                if cursor is not None:
+                    params["cursor"] = cursor
+                async with session.get(
+                    api_url,
+                    headers=headers,
+                    params=params,
+                ) as response:
+                    if response.status != 200:
+                        raise RuntimeError(
+                            f"Render deploy lookup returned HTTP {response.status}; "
+                            "a new deployment was blocked to avoid a duplicate."
+                        )
+                    data = await response.json(content_type=None)
+                if not isinstance(data, list):
+                    raise RuntimeError("Render deploy lookup returned an invalid payload.")
+                if not data:
+                    return None
+
+                page_cursor = None
+                for item in data:
+                    if not isinstance(item, dict):
+                        raise RuntimeError("Render deploy lookup returned an invalid list item.")
+                    deploy = item.get("deploy")
+                    item_cursor = item.get("cursor")
+                    if (
+                        not isinstance(deploy, dict)
+                        or deploy.get("status") not in known_statuses
+                        or not isinstance(deploy.get("commit"), dict)
+                    ):
+                        raise RuntimeError(
+                            "Render deploy lookup omitted a valid deployment status or commit object."
+                        )
+                    if not isinstance(item_cursor, str) or not item_cursor:
+                        raise RuntimeError("Render deploy lookup omitted a valid pagination cursor.")
+                    page_cursor = item_cursor
+                    if deploy["commit"].get("id") == expected_commit_sha:
+                        return deploy
+
+                if len(data) < 100:
+                    return None
+                if page_cursor in seen_cursors:
+                    raise RuntimeError("Render deploy lookup repeated a pagination cursor.")
+                seen_cursors.add(page_cursor)
+                cursor = page_cursor
+
+            raise RuntimeError(
+                "Render deploy history exceeded the bounded reconciliation window; "
+                "a new deployment was blocked because the prior request may already exist."
+            )
+
+        existing = await latest_matching_deploy()
+        if existing is not None and existing.get("status") not in {
+            "build_failed", "update_failed", "pre_deploy_failed", "canceled", "deactivated"
+        }:
+            return existing
+
+        post_error = None
+        try:
+            async with session.post(
+                api_url,
+                headers=headers,
+                json={"commitId": expected_commit_sha},
+            ) as response:
+                body = await response.text()
+                if response.status not in (200, 201, 202):
+                    post_error = RuntimeError(
+                        f"Render pinned deploy request returned HTTP {response.status}."
+                    )
+                else:
+                    try:
+                        data = json.loads(body) if body else {}
+                    except json.JSONDecodeError:
+                        data = {}
+                    deploy = data.get("deploy", data) if isinstance(data, dict) else {}
+                    if isinstance(deploy, dict):
+                        commit = deploy.get("commit")
+                        if isinstance(commit, dict) and commit.get("id") == expected_commit_sha:
+                            return deploy
+        except asyncio.CancelledError:
+            raise
+        except (aiohttp.ClientError, asyncio.TimeoutError) as error:
+            post_error = error
+
+        # A timeout/5xx may mean Render accepted the request. Never blindly
+        # POST again: inspect the latest deploy for the exact commit first.
+        for _attempt in range(8):
+            await asyncio.sleep(2)
+            reconciled = await latest_matching_deploy()
+            if reconciled is not None and reconciled.get("status") not in {
+                "build_failed", "update_failed", "pre_deploy_failed", "canceled", "deactivated"
+            }:
+                return reconciled
+
+        if post_error is not None:
+            raise RuntimeError(
+                "Render did not confirm the requested immutable commit deployment."
+            ) from post_error
+        raise RuntimeError(
+            "Render accepted no verifiable deployment for the requested commit."
+        )
 
 
 async def deploy_project_to_render(
@@ -8803,6 +11133,16 @@ async def build_and_deploy_software_bot(
         order.error_stage = "persist_render_identity"
         raise
 
+    try:
+        await trigger_render_commit_deploy(
+            order.render_service_id,
+            order.project_commit_sha,
+        )
+    except Exception as error:
+        order.error_type = type(error).__name__
+        order.error_stage = "render_commit_deploy"
+        raise
+
     if bot2:
         # Use the same Render deploy-state check as every other generated bot;
         # Bot 2 exposes its health payload at /health rather than /.
@@ -8814,6 +11154,7 @@ async def build_and_deploy_software_bot(
             health_path="/health",
             invite_permissions=infer_invite_permissions(files),
             expected_bot_id=generated_bot_id,
+            expected_commit_sha=order.project_commit_sha,
         )
         if not ready:
             # Keep the already-created service linked to this order. A
@@ -8842,6 +11183,7 @@ async def build_and_deploy_software_bot(
         require_discord_ready=(generated_platform == "Discord"),
         invite_permissions=infer_invite_permissions(files),
         expected_bot_id=generated_bot_id,
+        expected_commit_sha=order.project_commit_sha,
     )
     if not ready:
         # Keep the already-created regular Discord service linked to this
@@ -9155,16 +11497,27 @@ async def process_order(
                     "========================================"
                 )
 
-                await retry_discord_request(thread.send,
-                    "❌ **Не вдалося завершити створення "
-                    "програмного бота.**\n\n"
-                    "🔒 Фінальна передача заблокована.\n\n"
-                    f"**Технічна причина:** `{safe_error}`"
-                )
+                if order.status == "INTERRUPTED":
+                    failure_message = (
+                        "⚠️ **Render не підтвердив результат створення сервісу однозначно.**\n\n"
+                        "Grox перевірить, чи сервіс уже створено, і не створюватиме дублікат. "
+                        "Не запускай це замовлення повторно, доки перевірка не завершиться."
+                    )
+                else:
+                    failure_message = (
+                        "❌ **Не вдалося завершити створення програмного бота.**\n\n"
+                        "🔒 Фінальна передача заблокована.\n\n"
+                        f"**Технічна причина:** `{safe_error}`"
+                    )
+                await retry_discord_request(thread.send, failure_message)
 
-                order.status = "ERROR"
-                order.error_type = type(error).__name__
-                order.error_stage = current_stage
+                # An ambiguous Render create outcome must remain INTERRUPTED so
+                # startup reconciliation can find the already-created service.
+                if order.status != "INTERRUPTED":
+                    order.status = "ERROR"
+                # Preserve the precise inner stage so startup recovery can select it.
+                order.error_type = order.error_type or type(error).__name__
+                order.error_stage = order.error_stage or current_stage
                 return
 
             if not success:
@@ -9204,6 +11557,10 @@ async def process_order(
         order.status = "COMPLETED"
         await save_order(order)
 
+        # Queue and deliver the completion notice through the durable outbox.
+        # A Discord send failure must never turn a deployed project into ERROR.
+        await deliver_completion_notification(order, thread)
+
         # ====================================================
         # SITE PREVIEW
         # ====================================================
@@ -9226,12 +11583,6 @@ async def process_order(
 
         order.status = "COMPLETED"
         await save_order(order)
-
-        await retry_discord_request(thread.send,
-            completed_message(
-                order
-            )
-        )
 
         if order.site_url:
             await retry_discord_request(thread.send,
@@ -9284,15 +11635,17 @@ async def process_order(
             "========================================"
         )
 
-        try:
-            await retry_discord_request(message.channel.send,
-                f"{message.author.mention}, "
-                f"під час обробки замовлення сталася технічна помилка.\n"
-                f"Безпечна причина: `{safe_error}`"
-            )
-
-        except Exception:
-            pass
+        # Once the project is completed, a notification failure belongs to
+        # the durable outbox; never send a contradictory "technical failure".
+        if not ("order" in locals() and order.status == "COMPLETED"):
+            try:
+                await retry_discord_request(message.channel.send,
+                    f"{message.author.mention}, "
+                    f"під час обробки замовлення сталася технічна помилка.\n"
+                    f"Безпечна причина: `{safe_error}`"
+                )
+            except Exception:
+                pass
 
     finally:
         if "order" in locals() and order is not None:
@@ -9341,6 +11694,12 @@ async def on_ready():
     # If a verification task is still unwinding from a disconnect, make sure
     # it schedules one fresh pass after the gateway is ready again.
     schedule_recovered_order_verification(force_followup=True)
+    completion_retry_task = asyncio.create_task(
+        run_completion_notification_retry_loop(),
+        name="retry-completion-notification-outbox",
+    )
+    order_tasks.add(completion_retry_task)
+    completion_retry_task.add_done_callback(order_tasks.discard)
     print(
         "========================================"
     )

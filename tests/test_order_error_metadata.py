@@ -83,8 +83,8 @@ class OrderErrorMetadataTests(unittest.TestCase):
             source_path.read_text(encoding="utf-8"),
             recovery,
         )
-        self.assertIn("WHERE status = 'INTERRUPTED'", body)
-        self.assertIn("AND status = 'INTERRUPTED'", body)
+        self.assertIn("WHERE (status = 'INTERRUPTED' OR", body)
+        self.assertIn("AND (status = 'INTERRUPTED' OR", body)
 
     def test_project_pipeline_has_distinct_failure_stages(self):
         source_path = Path(__file__).resolve().parents[1] / "main.py"
@@ -98,6 +98,20 @@ class OrderErrorMetadataTests(unittest.TestCase):
         ):
             with self.subTest(stage=stage):
                 self.assertIn(f'order.error_stage = "{stage}"', source)
+
+    def test_ambiguous_render_create_keeps_interrupted_status_for_recovery(self):
+        source_path = Path(__file__).resolve().parents[1] / "main.py"
+        process_order = next(
+            node for node in self.tree.body
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "process_order"
+        )
+        body = ast.get_source_segment(source_path.read_text(encoding="utf-8"), process_order)
+        self.assertIn('if order.status != "INTERRUPTED":', body)
+        self.assertIn('if order.status == "INTERRUPTED":', body)
+        self.assertIn("не створюватиме дублікат", body)
+        self.assertIn('order.status = "INTERRUPTED"', source_path.read_text(encoding="utf-8"))
+        self.assertIn("status = 'INTERRUPTED'", source_path.read_text(encoding="utf-8"))
 
     def test_outer_error_handler_preserves_specific_pipeline_stage(self):
         process_order = next(

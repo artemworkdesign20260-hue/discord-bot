@@ -128,6 +128,10 @@ def load_build_function(state, *, readiness=True, publish_error=None,
             raise render_error
         return {"id": "srv-generated-test", "url": "https://generated.example"}
 
+    async def trigger_commit(service_id, commit_sha):
+        state["events"].append(("trigger_commit", service_id, commit_sha))
+        return {"status": "created", "commit": {"id": commit_sha}}
+
     async def wait_ready(*args, **kwargs):
         state["events"].append(("readiness", kwargs))
         return readiness
@@ -170,6 +174,7 @@ def load_build_function(state, *, readiness=True, publish_error=None,
         "publish_files_atomically": publish,
         "run_generated_project_self_test": sandbox,
         "deploy_project_to_render": deploy,
+        "trigger_render_commit_deploy": trigger_commit,
         "wait_for_generated_service_ready": wait_ready,
         "requires_groq_api_key": lambda _files: False,
         "requires_database_url": lambda _files: database_required,
@@ -216,10 +221,12 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
             [
                 "generate", "request_token", "reserve_token", "save", "publish",
                 "save", "save", "sandbox", "save", "notify_render_start",
-                "save", "deploy", "save", "readiness",
+                "save", "deploy", "save", "trigger_commit", "readiness",
             ],
         )
         self.assertEqual(state["events"][-1][1]["require_discord_ready"], True)
+        self.assertEqual(state["events"][-1][1]["expected_commit_sha"], "a" * 40)
+        self.assertEqual(state["events"][-2][2], "a" * 40)
         self.assertEqual(state["render_env"]["DISCORD_TOKEN"], "separate-discord-token")
         self.assertNotIn("DISCORD_TOKEN", state["events"][0])
         self.assertNotIn("separate-discord-token", repr(state["events"]))

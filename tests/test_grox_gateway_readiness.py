@@ -23,6 +23,11 @@ class FakeBot:
         return function
 
 
+def _record_github_recovery(namespace):
+    namespace["github_recovery_calls"].append(True)
+    return asyncio.sleep(0, result=False)
+
+
 def load_gateway_handlers(sync_error=None):
     source_path = Path(__file__).resolve().parents[1] / "main.py"
     tree = ast.parse(source_path.read_text(encoding="utf-8"))
@@ -49,6 +54,9 @@ def load_gateway_handlers(sync_error=None):
         "recovered_order_verification_task": None,
         "recovered_order_verification_requested": False,
         "order_tasks": set(),
+        "github_recovery_calls": [],
+        "run_completion_notification_retry_loop": lambda: asyncio.sleep(0),
+        "recover_uncertain_github_publications": lambda: _record_github_recovery(namespace),
         "recover_interrupted_sandbox_checkpoints": lambda: asyncio.sleep(0, result=False),
         "recover_unlinked_render_services": lambda: asyncio.sleep(0, result=False),
         "verify_recovered_render_orders": lambda: asyncio.sleep(0),
@@ -70,6 +78,7 @@ class GroxGatewayReadinessTests(unittest.TestCase):
             await task
 
         asyncio.run(run())
+        self.assertEqual(namespace["github_recovery_calls"], [True])
         self.assertTrue(namespace["application_commands_synced"])
         self.assertTrue(namespace["discord_ready"])
 

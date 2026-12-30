@@ -221,7 +221,7 @@ def _readme(requirements, *, bot2=False, source=""):
 
     return (
         "# Discord Bot\n\n## Запуск\n\n"
-        "1. Встановіть Python 3.12 або новіший.\n"
+        "1. Встановіть Python 3.12.16 (версія закріплена у .python-version).\n"
         "2. Виконайте pip install -r requirements.txt.\n"
         "3. Задайте змінну середовища DISCORD_TOKEN.\n"
         "4. Запустіть python main.py.\n\n"
@@ -585,6 +585,7 @@ os.getenv("DISCORD_TOKEN").
         files["README.md"] = _readme(files["requirements.txt"], bot2=bot2, source=source)
         # Generated repositories are public by default; keep local credentials
         # and development artifacts out of accidental commits.
+        files[".python-version"] = "3.12.16\n"
         files[".gitignore"] = (
             ".env\n.env.*\n!.env.example\n"
             "*.pem\n*.key\n*.p12\n*.pfx\n"

@@ -132,7 +132,11 @@ def build_render_service_payload(
         validate_bot2_storage(True, database_url)
         supplied["DATABASE_URL"] = database_url.strip()
 
-    env_vars = [{"key": "PORT", "value": "10000"}]
+    env_vars = [
+        {"key": "PORT", "value": "10000"},
+        # Match the isolated Sandbox runtime and generated dependency lock.
+        {"key": "PYTHON_VERSION", "value": "3.12.16"},
+    ]
     env_vars.extend(
         {"key": key, "value": value}
         for key, value in sorted(supplied.items())
@@ -145,6 +149,9 @@ def build_render_service_payload(
         "ownerId": owner_id,
         "repo": f"https://github.com/{repo}.git",
         "branch": branch,
+        # Generated services must never silently drift to a newer branch HEAD.
+        # Grox explicitly triggers the immutable published commit after creation.
+        "autoDeployTrigger": "off",
         "rootDir": root_dir,
         "envVars": env_vars,
         "serviceDetails": {
