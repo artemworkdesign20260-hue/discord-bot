@@ -8309,7 +8309,12 @@ def validate_generated_project(
                 break
         dedupe_function = storage_functions.get("is_duplicate_lead_in_database")
         dedupe_has_database_lookup = False
-        if dedupe_function is not None:
+        dedupe_lookup_parameter = (
+            dedupe_function.args.args[0].arg
+            if dedupe_function is not None and dedupe_function.args.args
+            else None
+        )
+        if dedupe_function is not None and dedupe_lookup_parameter is not None:
             for candidate in executable_nodes(dedupe_function):
                 if not (isinstance(candidate, ast.Call) and isinstance(candidate.func, ast.Attribute)):
                     continue
@@ -8320,14 +8325,25 @@ def validate_generated_project(
                     None,
                 )
                 sql = static_sql(sql_node) if sql_node is not None else ""
+                lookup_match = re.search(
+                    r"\b(?:dedupe_key|lead_fingerprint)\s*=\s*\$(\d+)",
+                    sql,
+                    re.IGNORECASE,
+                )
                 if (
                     re.search(r"\bselect\b", sql, re.IGNORECASE)
                     and re.search(r"\bfrom\s+leads\b", sql, re.IGNORECASE)
-                    and re.search(r"\bwhere\b", sql, re.IGNORECASE)
-                    and re.search(r"\b(?:dedupe_key|lead_fingerprint)\b", sql, re.IGNORECASE)
+                    and lookup_match is not None
                 ):
-                    dedupe_has_database_lookup = True
-                    break
+                    argument_index = int(lookup_match.group(1))
+                    if (
+                        argument_index >= 1
+                        and argument_index < len(candidate.args)
+                        and isinstance(candidate.args[argument_index], ast.Name)
+                        and candidate.args[argument_index].id == dedupe_lookup_parameter
+                    ):
+                        dedupe_has_database_lookup = True
+                        break
         processor_awaits_database_dedupe = False
         processor_derives_dedupe_key_from_content = False
         processor_inserts_same_dedupe_key = False
