@@ -6,6 +6,25 @@ updated only after GitHub has accepted the complete commit.
 from pathlib import PurePosixPath
 from urllib.parse import quote
 import re
+import unicodedata
+
+
+MAX_GITHUB_TREE_FILE_COUNT = 64
+MAX_GITHUB_TREE_FILE_BYTES = 2 * 1024 * 1024
+MAX_GITHUB_TREE_TOTAL_BYTES = 5 * 1024 * 1024
+
+_SENSITIVE_GENERATED_BASENAMES = {
+    ".env",
+    ".env.local",
+    ".env.production",
+    ".env.development",
+    ".env.staging",
+    "credentials.json",
+    "secrets.json",
+    "service-account.json",
+    "id_rsa",
+    "id_ed25519",
+}
 
 
 class GitHubPublicationOutcomeUncertain(RuntimeError):
@@ -19,7 +38,7 @@ class GitHubPublicationOutcomeUncertain(RuntimeError):
 
 
 def build_github_tree_entries(root_dir: str, files: dict[str, str]) -> list[dict[str, str]]:
-    """Validate generated paths and produce Git tree entries under root_dir."""
+    """Validate generated paths, secrets filenames, and size limits before GitHub writes."""
     if not isinstance(root_dir, str) or not root_dir.strip():
         raise ValueError("Каталог проєкту GitHub порожній.")
 
@@ -30,14 +49,19 @@ def build_github_tree_entries(root_dir: str, files: dict[str, str]) -> list[dict
         or root.is_absolute()
         or any(part in {"", ".", ".."} for part in root_parts)
         or "\\" in root_dir
+        or any(unicodedata.category(char) in {"Cc", "Cs"} for char in root_dir)
     ):
         raise ValueError("Некоректний кореневий каталог проєкту.")
 
     if not isinstance(files, dict) or not files:
         raise ValueError("Немає файлів для публікації в GitHub.")
+    if len(files) > MAX_GITHUB_TREE_FILE_COUNT:
+        raise ValueError("Проєкт містить забагато файлів для безпечної публікації.")
 
     entries = []
     seen = set()
+    normalized_seen = set()
+    total_bytes = 0
     for filename, content in sorted(files.items()):
         if not isinstance(filename, str) or not filename.strip():
             raise ValueError("Назва файлу проєкту порожня або некоректна.")
@@ -48,14 +72,38 @@ def build_github_tree_entries(root_dir: str, files: dict[str, str]) -> list[dict
             or relative.is_absolute()
             or "\\" in filename
             or any(part in {"", ".", ".."} for part in raw_parts)
+            or any(unicodedata.category(char) in {"Cc", "Cs"} for char in filename)
         ):
             raise ValueError(f"Некоректний шлях файлу проєкту: {filename!r}.")
-        full_path = str(root / relative)
-        if full_path in seen:
-            raise ValueError(f"Повторний шлях файлу проєкту: {full_path}.")
         if not isinstance(content, str):
             raise ValueError(f"Вміст файлу {filename!r} має бути текстом.")
+
+        basename = relative.name.casefold()
+        if (
+            basename in _SENSITIVE_GENERATED_BASENAMES
+            or (basename.startswith(".env.") and basename != ".env.example")
+            or basename.endswith((".pem", ".key", ".p12", ".pfx"))
+        ):
+            raise ValueError(
+                f"Публікацію заблоковано: файл {filename!r} може містити секрети."
+            )
+
+        full_path = str(root / relative)
+        normalized_path = unicodedata.normalize("NFC", full_path).casefold()
+        if full_path in seen or normalized_path in normalized_seen:
+            raise ValueError(
+                f"Повторний або неоднозначний шлях файлу проєкту: {full_path}."
+            )
+
+        file_bytes = len(content.encode("utf-8"))
+        if file_bytes > MAX_GITHUB_TREE_FILE_BYTES:
+            raise ValueError(f"Файл {filename!r} перевищує дозволений розмір.")
+        total_bytes += file_bytes
+        if total_bytes > MAX_GITHUB_TREE_TOTAL_BYTES:
+            raise ValueError("Загальний розмір проєкту перевищує ліміт публікації.")
+
         seen.add(full_path)
+        normalized_seen.add(normalized_path)
         entries.append({
             "path": full_path,
             "mode": "100644",
@@ -75,7 +123,6 @@ def build_github_tree_entries(root_dir: str, files: dict[str, str]) -> list[dict
                 )
 
     return entries
-
 
 
 def validate_git_branch_name(branch: str) -> str:
