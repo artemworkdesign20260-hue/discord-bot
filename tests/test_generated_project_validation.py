@@ -704,7 +704,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_bot2_rejects_checkpoint_claim_without_extending_lease(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
-            "lease_until = clock_timestamp() + INTERVAL '2 minutes', ",
+            ", lease_until = clock_timestamp() + INTERVAL '2 minutes'",
             "",
             1,
         )
