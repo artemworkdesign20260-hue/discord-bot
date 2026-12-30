@@ -92,6 +92,22 @@ async def main():
     await start_health_server()
     await bot.start(os.getenv("DISCORD_TOKEN"))
 
+    def test_bot2_rejects_checkpoint_payload_persistence_hidden_in_dead_branch(self):
+        files = self.bot2_files("asyncpg")
+        lines = files["main.py"].splitlines(keepends=True)
+        index = next(
+            i for i, line in enumerate(lines)
+            if 'INSERT INTO processing_checkpoints' in line
+        )
+        lines[index] = "                if False:" + chr(10) + "    " + lines[index]
+        files["main.py"] = "".join(lines)
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(
+            any("реальний вміст події" in error for error in errors),
+            msg=repr(errors),
+        )
+
+
 if __name__ == "__main__":
     if "--self-test" in sys.argv:
         run_self_tests()
