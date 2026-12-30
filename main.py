@@ -9456,9 +9456,9 @@ def validate_generated_project(
                 and node.func.attr in {"fetchrow", "fetch"}
                 and node.args
                 and (claim_sql := static_sql(node.args[0]))
-                and re.search(r"\\bupdate\\s+processing_checkpoints\\b", claim_sql, re.IGNORECASE)
-                and re.search(r"\\bset\\b[^;]*\\bstate\\s*=\\s*['\\"]processing['\\"]", claim_sql, re.IGNORECASE)
-                and re.search(r"\\breturning\\s+event_key\\b", claim_sql, re.IGNORECASE)
+                and re.search(r"\bupdate\s+processing_checkpoints\b", claim_sql, re.IGNORECASE)
+                and re.search(r"\bset\b[^;]*\bstate\s*=\s*['\"]processing['\"]", claim_sql, re.IGNORECASE)
+                and re.search(r"\breturning\s+event_key\b", claim_sql, re.IGNORECASE)
             ]
             claim_guard_lines_for_heartbeat = [
                 line for line in checkpoint_claim_guard_lines
