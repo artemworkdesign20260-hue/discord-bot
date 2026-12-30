@@ -2223,7 +2223,10 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         )
         lines.insert(transaction_index + 1, "                pass" + chr(10))
         persistence_index = next(i for i, line in enumerate(lines) if line.startswith("async def persist_review_decision("))
-        lines[persistence_index:persistence_index] = [lead_line[12:], checkpoint_line[12:]]
+        lines[persistence_index + 1:persistence_index + 1] = [
+            "    " + lead_line.lstrip(),
+            "    " + checkpoint_line.lstrip(),
+        ]
         files["main.py"] = "".join(lines)
         errors = validate_generated_project(files, bot2=True, require_discord=True)
         self.assertTrue(any("транзакції" in error for error in errors))
