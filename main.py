@@ -4879,8 +4879,11 @@ MANDATORY REQUIREMENTS:
    interval relative to the lease TTL. On every startup, load unfinished
    checkpoint records (such as pending or processing events) from PostgreSQL
    and safely resume/replay them
-   before accepting new Discord message work. Never silently mark unfinished
-   events complete or discard them during recovery. Support PostgreSQL through
+   before accepting new Discord message work. Fetch the unfinished checkpoint
+   rows and release the pool connection before calling process_checkpoint for
+   replay; never hold a pool.acquire() context across checkpoint processing,
+   because each worker needs its own database connection. Never silently mark
+   unfinished events complete or discard them during recovery. Support PostgreSQL through
    DATABASE_URL (or BOT2_DATABASE_URL) for production; SQLite may be used for
    local development. Clearly warn if deployed without durable database
    storage. Do not pretend ephemeral local files are durable.
