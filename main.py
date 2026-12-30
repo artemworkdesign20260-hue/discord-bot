@@ -8565,6 +8565,7 @@ def validate_generated_project(
                     line < completion_line for line in deduplicator_call_lines
                 )
         checkpoint_completion_is_atomic_with_lead = False
+        checkpoint_completion_result_checked_in_transaction = False
         if checkpoint_processor is not None:
             for context in processor_nodes:
                 if not isinstance(context, (ast.With, ast.AsyncWith)):
@@ -8630,6 +8631,60 @@ def validate_generated_project(
                      and re.search(r"\breturning\s+event_key\b", query, re.IGNORECASE)
                     for query, call in transaction_calls
                 )
+                transaction_completion_result_names = set()
+                for candidate in pending_transaction_nodes if False else []:
+                    pass
+                transaction_nodes = []
+                pending_result_nodes = list(context.body)
+                while pending_result_nodes:
+                    result_node = pending_result_nodes.pop()
+                    if isinstance(result_node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                        continue
+                    transaction_nodes.append(result_node)
+                    pending_result_nodes.extend(ast.iter_child_nodes(result_node))
+                for candidate in transaction_nodes:
+                    if not isinstance(candidate, (ast.Assign, ast.AnnAssign)):
+                        continue
+                    value = candidate.value
+                    awaited_calls = [
+                        node for node in ast.walk(value)
+                        if isinstance(node, ast.Await)
+                        and isinstance(node.value, ast.Call)
+                        and isinstance(node.value.func, ast.Attribute)
+                        and node.value.func.attr == "fetchrow"
+                        and node.value.args
+                    ]
+                    if not any(
+                        (result_sql := static_sql(call.value.args[0]))
+                        and re.search(r"\\bupdate\\s+processing_checkpoints\\b", result_sql, re.IGNORECASE)
+                        and re.search(r"\\breturning\\s+event_key\\b", result_sql, re.IGNORECASE)
+                        and re.search(r"""\\bset\\b[^;]*\\bstate\\s*=\\s*['"](?:processed|completed|done)['"]""", result_sql, re.IGNORECASE)
+                        for call in awaited_calls
+                    ):
+                        continue
+                    targets = candidate.targets if isinstance(candidate, ast.Assign) else [candidate.target]
+                    for target in targets:
+                        transaction_completion_result_names.update(
+                            node.id for node in ast.walk(target)
+                            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)
+                        )
+                checkpoint_completion_result_checked_in_transaction = checkpoint_completion_result_checked_in_transaction or any(
+                    isinstance(candidate, ast.If)
+                    and isinstance(candidate.test, ast.Compare)
+                    and isinstance(candidate.test.left, ast.Name)
+                    and candidate.test.left.id in transaction_completion_result_names
+                    and len(candidate.test.ops) == 1
+                    and isinstance(candidate.test.ops[0], ast.Is)
+                    and len(candidate.test.comparators) == 1
+                    and isinstance(candidate.test.comparators[0], ast.Constant)
+                    and candidate.test.comparators[0].value is None
+                    and any(
+                        isinstance(node, ast.Raise)
+                        for statement in candidate.body
+                        for node in ast.walk(statement)
+                    )
+                    for candidate in transaction_nodes
+                )
                 if guarded_lead_insert and fenced_completion:
                     checkpoint_completion_is_atomic_with_lead = True
                     break
@@ -8649,9 +8704,9 @@ def validate_generated_project(
             errors.append(
                 "Запис ліда та завершення контрольної точки мають бути в одній транзакції, із перевіркою чинного lease перед записом і fenced UPDATE ... RETURNING."
             )
-        if checkpoint_processor_exists and checkpoint_completion_update_lines and not completion_result_is_checked:
+        if checkpoint_processor_exists and checkpoint_completion_update_lines and not checkpoint_completion_result_checked_in_transaction:
             errors.append(
-                "process_checkpoint(checkpoint) має перевіряти результат fenced UPDATE; якщо RETURNING не повернув рядок, потрібно підняти виняток, щоб транзакція відкотила вставку ліда."
+                "process_checkpoint(checkpoint) має перевіряти результат fenced UPDATE всередині тієї самої транзакції; якщо RETURNING не повернув рядок, потрібно підняти виняток до виходу з транзакції, щоб відкотити вставку ліда."
             )
         if checkpoint_processor_exists and completion_without_live_lease:
             errors.append(
