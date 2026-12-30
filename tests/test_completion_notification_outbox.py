@@ -54,7 +54,7 @@ class FakeConnection:
 
     async def execute(self, query, *args):
         self.executed.append((query, args))
-        return "UPDATE 1"
+        return "UPDATE 0" if getattr(self, "no_update", False) else "UPDATE 1"
 
     async def fetch(self, query, *args):
         self.fetch_query = query
@@ -116,6 +116,18 @@ class CompletionNotificationOutboxTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("to_jsonb('pending'::text)", pool.connection.executed[0][0])
         self.assertEqual(len(pool.connection.executed), 1)
         self.assertEqual(thread.sent, [])
+
+    async def test_cancelled_or_changed_order_is_not_reopened_for_notification(self):
+        thread = FakeThread()
+        deliver, pool = self.make_delivery(thread)
+        pool.connection.no_update = True
+
+        result = await deliver(FakeOrder(), thread)
+
+        self.assertFalse(result)
+        self.assertEqual(thread.sent, [])
+        self.assertIn("AND status = 'COMPLETED'", pool.connection.executed[0][0])
+        self.assertEqual(len(pool.connection.executed), 1)
 
     async def test_successful_send_marks_outbox_sent(self):
         thread = FakeThread()
