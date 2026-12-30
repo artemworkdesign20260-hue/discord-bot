@@ -8666,38 +8666,97 @@ def validate_generated_project(
             for node in heartbeat_nodes
         )
         heartbeat_has_fenced_update = False
+        heartbeat_sql_binds_event_and_owner = False
         if heartbeat_function is not None:
+            heartbeat_parameters = [
+                argument.arg for argument in heartbeat_function.args.args
+            ]
+            heartbeat_event_parameter = heartbeat_parameters[0] if heartbeat_parameters else None
+            heartbeat_owner_parameter = heartbeat_parameters[1] if len(heartbeat_parameters) > 1 else None
             for node in heartbeat_nodes:
                 if not (
                     isinstance(node, ast.Call)
                     and isinstance(node.func, ast.Attribute)
-                    and node.func.attr in {"execute", "fetchrow"}
+                    and node.func.attr == "fetchrow"
                 ):
                     continue
                 sql_node = node.args[0] if node.args else None
                 heartbeat_sql = static_sql(sql_node) if sql_node is not None else ""
+                event_match = re.search(
+                    r"\bevent_key\s*=\s*\$(\d+)", heartbeat_sql, re.IGNORECASE
+                )
+                owner_match = re.search(
+                    r"\blease_owner\s*=\s*\$(\d+)", heartbeat_sql, re.IGNORECASE
+                )
+                event_argument = (
+                    node.args[int(event_match.group(1))]
+                    if event_match is not None and len(node.args) > int(event_match.group(1))
+                    else None
+                )
+                owner_argument = (
+                    node.args[int(owner_match.group(1))]
+                    if owner_match is not None and len(node.args) > int(owner_match.group(1))
+                    else None
+                )
                 if (
                     heartbeat_sql
                     and re.search(r"\bupdate\s+processing_checkpoints\b", heartbeat_sql, re.IGNORECASE)
                     and re.search(r"\bset\b[^;]*\blease_until\s*=", heartbeat_sql, re.IGNORECASE)
-                    and re.search(r"\bwhere\b(?:(?!\breturning\b)[^;])*\bevent_key\b", heartbeat_sql, re.IGNORECASE)
-                    and re.search(r"\blease_owner\s*=", heartbeat_sql, re.IGNORECASE)
+                    and event_match is not None
+                    and owner_match is not None
                     and re.search(r"\bstate\s*=\s*'processing'", heartbeat_sql, re.IGNORECASE)
                     and re.search(r"\blease_until\s*>\s*clock_timestamp\s*\(\s*\)", heartbeat_sql, re.IGNORECASE)
+                    and re.search(r"\breturning\s+event_key\b", heartbeat_sql, re.IGNORECASE)
                 ):
                     heartbeat_has_fenced_update = True
+                    heartbeat_sql_binds_event_and_owner = (
+                        heartbeat_event_parameter is not None
+                        and heartbeat_owner_parameter is not None
+                        and isinstance(event_argument, ast.Name)
+                        and event_argument.id == heartbeat_event_parameter
+                        and isinstance(owner_argument, ast.Name)
+                        and owner_argument.id == heartbeat_owner_parameter
+                    )
+                    if heartbeat_sql_binds_event_and_owner:
+                        break
         processor_starts_heartbeat = False
+        processor_starts_heartbeat_for_claimed_event = False
         if checkpoint_processor is not None:
+            expected_claim_owner = (
+                checkpoint_claim_owner_values[0].id
+                if checkpoint_claim_owner_values
+                and isinstance(checkpoint_claim_owner_values[0], ast.Name)
+                else None
+            )
             for node in executable_nodes(checkpoint_processor):
                 if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute) or node.func.attr != "create_task":
                     continue
-                if any(
-                    isinstance(child, ast.Call)
-                    and isinstance(child.func, ast.Name)
-                    and child.func.id == "renew_checkpoint_lease"
-                    for child in ast.walk(node)
-                ):
+                for child in ast.walk(node):
+                    if not (
+                        isinstance(child, ast.Call)
+                        and isinstance(child.func, ast.Name)
+                        and child.func.id == "renew_checkpoint_lease"
+                    ):
+                        continue
                     processor_starts_heartbeat = True
+                    event_argument = child.args[0] if len(child.args) > 0 else None
+                    owner_argument = child.args[1] if len(child.args) > 1 else None
+                    lost_argument = child.args[2] if len(child.args) > 2 else None
+                    if (
+                        isinstance(event_argument, ast.Subscript)
+                        and isinstance(event_argument.value, ast.Name)
+                        and event_argument.value.id == "checkpoint"
+                        and isinstance(event_argument.slice, ast.Constant)
+                        and event_argument.slice.value == "event_key"
+                        and expected_claim_owner is not None
+                        and isinstance(owner_argument, ast.Name)
+                        and owner_argument.id == expected_claim_owner
+                        and isinstance(lost_argument, ast.Name)
+                        and lost_argument.id == "lease_lost"
+                    ):
+                        processor_starts_heartbeat_for_claimed_event = True
+                        break
+                if processor_starts_heartbeat_for_claimed_event:
                     break
         processor_stops_heartbeat = False
         processor_awaits_heartbeat_cleanup = False
@@ -8742,7 +8801,9 @@ def validate_generated_project(
             and heartbeat_has_loop
             and heartbeat_has_sleep
             and heartbeat_has_fenced_update
+            and heartbeat_sql_binds_event_and_owner
             and heartbeat_checks_lost_lease
+            and processor_starts_heartbeat_for_claimed_event
             and heartbeat_handles_errors
             and heartbeat_signals_loss
             and processor_starts_heartbeat
