@@ -2912,8 +2912,8 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_bot2_rejects_unchecked_checkpoint_completion_result(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
-            "                if completed is None:\\n"
-            "                    raise RuntimeError('checkpoint lease lost before commit')\\n",
+            "                if completed is None:\n"
+            "                    raise RuntimeError('checkpoint lease lost before commit')\n",
             "",
             1,
         )
