@@ -61,6 +61,34 @@ class FakeSession:
         return self.post_response
 
 
+class FakeConnection:
+    def __init__(self):
+        self.execute_calls = []
+
+    async def execute(self, query, *args):
+        self.execute_calls.append((query, args))
+        return "SELECT 1"
+
+
+class FakeAcquire:
+    def __init__(self, connection):
+        self.connection = connection
+
+    async def __aenter__(self):
+        return self.connection
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+
+class FakePool:
+    def __init__(self):
+        self.connection = FakeConnection()
+
+    def acquire(self):
+        return FakeAcquire(self.connection)
+
+
 class FakeAiohttp:
     class ClientTimeout:
         def __init__(self, total=None):
@@ -73,7 +101,7 @@ class FakeAiohttp:
         return self.session
 
 
-def load_trigger(session):
+def load_trigger(session, pool=None):
     source_path = Path(__file__).resolve().parents[1] / "main.py"
     tree = ast.parse(source_path.read_text(encoding="utf-8"))
     functions = [
@@ -99,6 +127,7 @@ def load_trigger(session):
         "aiohttp": FakeAiohttp(session),
         "asyncio": asyncio,
         "RENDER_DEPLOY_LOCK": asyncio.Lock(),
+        "db_pool": pool or FakePool(),
         "json": json,
         "re": re,
         "quote": __import__("urllib.parse", fromlist=["quote"]).quote,
@@ -113,6 +142,35 @@ def deploy(commit_sha, status="live"):
 
 
 class RenderCommitPinningTests(unittest.IsolatedAsyncioTestCase):
+    async def test_postgres_advisory_lock_is_acquired_and_released(self):
+        session = FakeSession([
+            FakeResponse(payload={"autoDeployTrigger": "off"}),
+            FakeResponse(payload=[deploy(SHA)]),
+        ])
+        pool = FakePool()
+        trigger = load_trigger(session, pool)
+
+        await trigger("srv-test", SHA)
+
+        self.assertEqual(len(pool.connection.execute_calls), 2)
+        self.assertIn("pg_advisory_lock", pool.connection.execute_calls[0][0])
+        self.assertIn("pg_advisory_unlock", pool.connection.execute_calls[1][0])
+        self.assertEqual(
+            pool.connection.execute_calls[0][1],
+            ("grox:render-deploy:srv-test",),
+        )
+
+    async def test_missing_database_blocks_render_deploy(self):
+        session = FakeSession([])
+        trigger = load_trigger(session, pool=None)
+        trigger.__globals__["db_pool"] = None
+
+        with self.assertRaisesRegex(RuntimeError, "PostgreSQL is required"):
+            await trigger("srv-test", SHA)
+
+        self.assertEqual(session.get_calls, [])
+        self.assertEqual(session.post_calls, [])
+
     async def test_existing_exact_commit_is_reused_without_duplicate_deploy(self):
         session = FakeSession([
             FakeResponse(payload={"autoDeployTrigger": "off"}),
