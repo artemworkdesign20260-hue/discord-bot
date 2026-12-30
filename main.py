@@ -1609,7 +1609,6 @@ async def recover_uncertain_github_publications():
         try:
             await release_claim()
         except Exception:
-            pass
         raise
     except ValueError as error:
         async with db_pool.acquire() as connection:
@@ -1919,7 +1918,6 @@ async def recover_interrupted_sandbox_checkpoints():
         try:
             await release_claim()
         except Exception:
-            pass
         raise
     except ValueError:
         async with db_pool.acquire() as connection:
@@ -8632,8 +8630,6 @@ def validate_generated_project(
                     for query, call in transaction_calls
                 )
                 transaction_completion_result_names = set()
-                for candidate in pending_transaction_nodes if False else []:
-                    pass
                 transaction_nodes = []
                 pending_result_nodes = list(context.body)
                 while pending_result_nodes:
@@ -8656,9 +8652,9 @@ def validate_generated_project(
                     ]
                     if not any(
                         (result_sql := static_sql(call.value.args[0]))
-                        and re.search(r"\\bupdate\\s+processing_checkpoints\\b", result_sql, re.IGNORECASE)
-                        and re.search(r"\\breturning\\s+event_key\\b", result_sql, re.IGNORECASE)
-                        and re.search(r"""\\bset\\b[^;]*\\bstate\\s*=\\s*['"](?:processed|completed|done)['"]""", result_sql, re.IGNORECASE)
+                        and re.search(r"\bupdate\s+processing_checkpoints\b", result_sql, re.IGNORECASE)
+                        and re.search(r"\breturning\s+event_key\b", result_sql, re.IGNORECASE)
+                        and re.search(r"""\bset\b[^;]*\bstate\s*=\s*['"](?:processed|completed|done)['"]""", result_sql, re.IGNORECASE)
                         for call in awaited_calls
                     ):
                         continue
@@ -11816,7 +11812,6 @@ async def process_order(
                     f"Безпечна причина: `{safe_error}`"
                 )
             except Exception:
-                pass
 
     finally:
         if "order" in locals() and order is not None:
@@ -11993,7 +11988,6 @@ async def on_message(
                 "Не надсилай його повторно — це створить дублікати."
             )
         except Exception:
-            pass
         return
 
     # Reserve synchronously before scheduling process_order. This helper
@@ -12016,7 +12010,6 @@ async def on_message(
                 f"дочекайтеся закінчення поточних і спробуйте ще раз."
             )
         except Exception:
-            pass
         return
 
     recent_order_prompts[prompt_key] = (now, message.id)
@@ -12154,7 +12147,6 @@ async def main():
                 request_shutdown,
             )
         except (NotImplementedError, RuntimeError):
-            pass
 
         # Neon may be waking from autosuspend or briefly unavailable during
         # maintenance. Retry startup instead of exiting on the first failure.
