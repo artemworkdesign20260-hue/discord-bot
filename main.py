@@ -7835,6 +7835,7 @@ def validate_generated_project(
                     and re.search(r"\bupdate\s+processing_checkpoints\b", sql)
                     and re.search(r"\bset\b[^;]*\bstate\s*=", sql)
                     and re.search(r"""['"](?:processed|completed|done)['"]""", sql, re.IGNORECASE)
+                    and re.search(r"\bwhere\b[^;]*\b(?:event_key|message_id|checkpoint_id)\b", sql)
                 ):
                     checkpoint_processor_marks_processed = True
                     break
