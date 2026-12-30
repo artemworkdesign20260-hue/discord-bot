@@ -232,7 +232,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
                 "        duplicate = is_duplicate_lead(checkpoint['event_key'], set())\n"
                 "        if classified and not duplicate:\n"
                 "            await pool.execute(\"INSERT INTO leads (lead_id, status) VALUES ($1, $2) ON CONFLICT DO NOTHING\", checkpoint['event_key'], 'new')\n"
-                "        await pool.execute(\"UPDATE processing_checkpoints SET state = 'processed' WHERE event_key = $1 AND state = 'processing' AND lease_owner = $2\", checkpoint['event_key'], worker_id)\n"
+                "        await pool.execute(\"UPDATE processing_checkpoints SET state = 'processed' WHERE event_key = $1 AND state = 'processing' AND lease_owner = $2 AND lease_until > NOW()\", checkpoint['event_key'], worker_id)\n"
                 "        return checkpoint\n"
                 "    finally:\n"
                 "        heartbeat.cancel()\n"
@@ -513,6 +513,16 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
         self.assertTrue(any("унікальний worker_id" in error for error in errors))
+
+    def test_bot2_rejects_checkpoint_completion_without_live_lease_fence(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            " AND lease_until > NOW()",
+            "",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("lease_until > NOW()" in error for error in errors))
 
     def test_bot2_rejects_checkpoint_completion_with_different_lease_parameter(self):
         files = self.bot2_files("asyncpg")
