@@ -671,6 +671,36 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         errors = validate_generated_project(files, bot2=True, require_discord=True)
         self.assertTrue(any("вміст події" in error for error in errors))
 
+    def test_bot2_rejects_deduplication_without_database_lookup(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "return await pool.fetchval('SELECT EXISTS(SELECT 1 FROM leads WHERE dedupe_key = $1)', dedupe_key)",
+            "return False",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("перевіряти дублікати через асинхронний SELECT" in error for error in errors))
+
+    def test_bot2_rejects_leads_without_unique_dedupe_key(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "dedupe_key TEXT NOT NULL UNIQUE",
+            "dedupe_key TEXT NOT NULL",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("перевіряти дублікати через асинхронний SELECT" in error for error in errors))
+
+    def test_bot2_rejects_non_awaited_database_deduplication(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "duplicate = await is_duplicate_lead(dedupe_key)",
+            "duplicate = is_duplicate_lead(dedupe_key)",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("перевіряти дублікати через асинхронний SELECT" in error for error in errors))
+
     def test_bot2_rejects_database_connection_without_persistent_writes(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
