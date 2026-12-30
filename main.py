@@ -822,6 +822,15 @@ async def recover_unlinked_render_services():
 
             for row in rows:
                 try:
+                    claim_until_epoch = row.get("claim_until_epoch")
+                    if claim_until_epoch is None:
+                        retry_needed = True
+                        print(
+                            f"[RENDER RECOVERY] Order #{row['order_id']} has no recovery claim; "
+                            "stale result was discarded."
+                        )
+                        continue
+                    claim_until_epoch = str(claim_until_epoch)
                     payload = row["payload"]
                     if isinstance(payload, str):
                         try:
@@ -843,9 +852,16 @@ async def recover_unlinked_render_services():
                                         'render_recovery_manual_review_reason', 'invalid_render_identity'
                                     ),
                                     updated_at = NOW()
-                                WHERE order_id = $1 AND status = 'INTERRUPTED'
+                                WHERE order_id = $1
+                                  AND status = 'INTERRUPTED'
+                                  AND payload->>'render_recovery_claim_until_epoch' = $2
+                                  AND CASE
+                                        WHEN jsonb_typeof(payload->'render_recovery_claim_until_epoch') = 'number'
+                                        THEN (payload->>'render_recovery_claim_until_epoch')::numeric
+                                        ELSE 0
+                                      END > EXTRACT(EPOCH FROM NOW())
                                 """,
-                                row["order_id"],
+                                row["order_id"], claim_until_epoch,
                             )
                         print(
                             f"[RENDER RECOVERY] Order #{row['order_id']} has incomplete or invalid "
@@ -878,12 +894,20 @@ async def recover_unlinked_render_services():
                                             'render_recovery_manual_review_reason', 'render_service_id_mismatch'
                                         ),
                                         updated_at = NOW()
-                                    WHERE order_id = $1 AND status = 'INTERRUPTED'
+                                    WHERE order_id = $1
+                                      AND status = 'INTERRUPTED'
+                                      AND payload->>'render_recovery_claim_until_epoch' = $2
+                                      AND COALESCE(payload->>'render_service_id', '') = $3
+                                      AND CASE
+                                            WHEN jsonb_typeof(payload->'render_recovery_claim_until_epoch') = 'number'
+                                            THEN (payload->>'render_recovery_claim_until_epoch')::numeric
+                                            ELSE 0
+                                          END > EXTRACT(EPOCH FROM NOW())
                                     """,
-                                    row["order_id"],
+                                    row["order_id"], claim_until_epoch, persisted_service_id,
                                 )
                             print(
-                                f"[RENDER RECOVERY] Order #{row['order_id']} identity mismatch; "
+                                f"[RENDER RECOVERY] Order #{row['order_id']} identity mismatch; 
                                 "persisted service ID was not overwritten and automatic retries were stopped."
                             )
                             continue
@@ -896,16 +920,26 @@ async def recover_unlinked_render_services():
                                     updated_at = NOW()
                                 WHERE order_id = $1
                                   AND status = 'INTERRUPTED'
-                                  AND (
-                                        COALESCE(payload->>'render_service_id', '') = ''
-                                        OR payload->>'render_service_id' = $3
-                                  )
+                                  AND COALESCE(payload->>'render_service_id', '') = $3
+                                  AND payload->>'render_recovery_claim_until_epoch' = $4
+                                  AND CASE
+                                        WHEN jsonb_typeof(payload->'render_recovery_claim_until_epoch') = 'number'
+                                        THEN (payload->>'render_recovery_claim_until_epoch')::numeric
+                                        ELSE 0
+                                      END > EXTRACT(EPOCH FROM NOW())
+                                  AND payload->>'render_service_name' = $5
+                                  AND payload->>'project_branch' = $6
+                                  AND payload->>'project_repo_path' = $7
                                 """,
                                 row["order_id"],
                                 json.dumps(render_recovery_payload_updates(
                                     recovered_service_id, recovered.get("url")
                                 )),
                                 persisted_service_id,
+                                claim_until_epoch,
+                                identity["service_name"],
+                                identity["branch"],
+                                payload.get("project_repo_path"),
                             )
                         if result.endswith(" 1"):
                             recovered_count += 1
@@ -1053,8 +1087,11 @@ async def mark_invalid_recovered_render_orders_for_manual_review():
     return len(rows)
 
 
-async def mark_recovered_order_for_manual_review(order_id: int, reason: str) -> None:
-    """Persist a permanent Discord identity failure without releasing its token reservation."""
+async def mark_recovered_order_for_manual_review(
+    order_id: int, reason: str, claim_until_epoch: str,
+    service_id: str, service_url: str,
+) -> None:
+    """Persist a Discord identity failure only while this worker owns the live claim."""
     if db_pool is None:
         return
     async with db_pool.acquire() as connection:
@@ -1073,8 +1110,16 @@ async def mark_recovered_order_for_manual_review(order_id: int, reason: str) -> 
                   payload->'recovered_verify_manual_review',
                   'false'::jsonb
               ) <> 'true'::jsonb
+              AND payload->>'recovered_verify_claim_until_epoch' = $3
+              AND CASE
+                    WHEN jsonb_typeof(payload->'recovered_verify_claim_until_epoch') = 'number'
+                    THEN (payload->>'recovered_verify_claim_until_epoch')::numeric
+                    ELSE 0
+                  END > EXTRACT(EPOCH FROM NOW())
+              AND payload->>'render_service_id' = $4
+              AND payload->>'deployment_url' = $5
             """,
-            order_id, reason,
+            order_id, reason, claim_until_epoch, service_id, service_url,
         )
 
 
@@ -1199,6 +1244,15 @@ async def verify_recovered_render_orders():
             for row in rows:
                 try:
                     order_id = row["order_id"]
+                    claim_until_epoch = row.get("claim_until_epoch")
+                    if claim_until_epoch is None:
+                        needs_retry = True
+                        print(
+                            f"[RENDER RECOVERY VERIFY] Order #{order_id} has no verification claim; "
+                            "stale result was discarded."
+                        )
+                        continue
+                    claim_until_epoch = str(claim_until_epoch)
                     try:
                         payload = row["payload"]
                         if isinstance(payload, str):
@@ -1259,7 +1313,9 @@ async def verify_recovered_render_orders():
                                 if isinstance(error, discord.NotFound)
                                 else "discord_thread_forbidden"
                             )
-                            await mark_recovered_order_for_manual_review(order_id, reason)
+                            await mark_recovered_order_for_manual_review(
+                                order_id, reason, claim_until_epoch, service_id, service_url
+                            )
                             print(
                                 f"[RENDER RECOVERY VERIFY] Order #{order_id} Discord "
                                 f"thread unavailable ({type(error).__name__}); moved to manual review."
@@ -1267,7 +1323,8 @@ async def verify_recovered_render_orders():
                             continue
                         if not isinstance(thread, discord.Thread):
                             await mark_recovered_order_for_manual_review(
-                                order_id, "discord_channel_not_thread"
+                                order_id, "discord_channel_not_thread",
+                                claim_until_epoch, service_id, service_url,
                             )
                             print(
                                 f"[RENDER RECOVERY VERIFY] Order #{order_id} channel "
@@ -1302,8 +1359,16 @@ async def verify_recovered_render_orders():
                                       payload->'recovered_verify_manual_review',
                                       'false'::jsonb
                                   ) <> 'true'::jsonb
+                                  AND payload->>'recovered_verify_claim_until_epoch' = $2
+                                  AND CASE
+                                        WHEN jsonb_typeof(payload->'recovered_verify_claim_until_epoch') = 'number'
+                                        THEN (payload->>'recovered_verify_claim_until_epoch')::numeric
+                                        ELSE 0
+                                      END > EXTRACT(EPOCH FROM NOW())
+                                  AND payload->>'render_service_id' = $3
+                                  AND payload->>'deployment_url' = $4
                                 """,
-                                order_id,
+                                order_id, claim_until_epoch, service_id, service_url,
                             )
                         if result.endswith(" 1"):
                             order.status = "COMPLETED"
