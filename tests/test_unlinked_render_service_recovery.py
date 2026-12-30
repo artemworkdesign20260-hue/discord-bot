@@ -106,6 +106,8 @@ class FakePool:
 
 class UnlinkedRenderReconciliationTests(unittest.IsolatedAsyncioTestCase):
     def make_recovery_namespace(self, rows, recovered=None, reconcile_error=None):
+        for row in rows:
+            row.setdefault("claim_until_epoch", "12345.0")
         pool = FakePool(rows)
         calls = []
 
@@ -316,10 +318,14 @@ class UnlinkedRenderReconciliationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(release_args, (3011, "12345.0"))
         query, args = pool.connection.executed[0]
         self.assertIn("AND status = 'INTERRUPTED'", query)
-        self.assertIn("COALESCE(payload->>'render_service_id', '') = ''", query)
-        self.assertIn("payload->>'render_service_id' = $3", query)
+        self.assertIn("payload->>'render_recovery_claim_until_epoch' = $4", query)
+        self.assertIn("payload->>'render_service_name' = $5", query)
+        self.assertIn("payload->>'project_branch' = $6", query)
+        self.assertIn("payload->>'project_repo_path' = $7", query)
+        self.assertIn("> EXTRACT(EPOCH FROM NOW())", query)
         self.assertEqual(args[0], 3011)
         self.assertEqual(args[2], "")
+        self.assertEqual(args[3], "12345.0")
 
     async def test_recovery_reads_multiple_bounded_pages(self):
         def row(order_id):
@@ -406,8 +412,9 @@ class UnlinkedRenderReconciliationTests(unittest.IsolatedAsyncioTestCase):
             if "render_recovery_manual_review" in query
         ]
         self.assertEqual(len(manual_review_updates), 1)
-        self.assertEqual(manual_review_updates[0][1], (3015,))
+        self.assertEqual(manual_review_updates[0][1], (3015, "12345.0"))
         self.assertIn("invalid_render_identity", manual_review_updates[0][0])
+        self.assertIn("payload->>'render_recovery_claim_until_epoch' = $2", manual_review_updates[0][0])
 
     async def test_cancellation_releases_current_recovery_claim(self):
         row = {
@@ -505,8 +512,9 @@ class UnlinkedRenderReconciliationTests(unittest.IsolatedAsyncioTestCase):
             if "render_recovery_manual_review" in query
         ]
         self.assertEqual(len(manual_review_updates), 1)
-        self.assertEqual(manual_review_updates[0][1], (3013,))
+        self.assertEqual(manual_review_updates[0][1], (3013, "12345.0", "srv-original"))
         self.assertIn("render_service_id_mismatch", manual_review_updates[0][0])
+        self.assertIn("payload->>'render_recovery_claim_until_epoch' = $2", manual_review_updates[0][0])
 
     async def test_retry_worker_repeats_reconciliation_after_temporary_not_found(self):
         recovery_results = iter([True, False])
