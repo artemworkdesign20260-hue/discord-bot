@@ -250,10 +250,6 @@ class RenderCommitPinningTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(session.get_calls), 2)
 
     async def test_existing_exact_commit_on_second_page_is_reused(self):
-        first_page = [
-            deploy((hex(index + 1)[2:] * 40)[:40])
-            for index in range(100)
-        ]
         # Make every first-page commit a valid, distinct 40-character SHA.
         first_page = [
             {"deploy": {"status": "live", "commit": {"id": f"{index:040x}"}},
