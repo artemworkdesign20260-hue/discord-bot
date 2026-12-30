@@ -8667,18 +8667,66 @@ async def _trigger_render_commit_deploy_unlocked(
                 "update_failed",
                 "canceled",
             }
-            if (
-                not isinstance(deploy, dict)
-                or deploy.get("status") not in known_statuses
-                or not isinstance(deploy.get("commit"), dict)
-            ):
-                raise RuntimeError(
-                    "Render deploy lookup omitted a valid deployment status or commit object."
-                )
-            commit = deploy.get("commit")
-            if not isinstance(commit, dict) or commit.get("id") != expected_commit_sha:
-                return None
-            return deploy
+        async def latest_matching_deploy():
+            # Render returns newest deploys first, with a cursor on each item.
+            # Scan a bounded history so a prior accepted request is not missed
+            # merely because a later deploy became the newest entry.
+            cursor = None
+            seen_cursors = set()
+            max_pages = 5
+            for page in range(max_pages):
+                params = {"limit": 100}
+                if cursor is not None:
+                    params["cursor"] = cursor
+                async with session.get(
+                    api_url,
+                    headers=headers,
+                    params=params,
+                ) as response:
+                    if response.status != 200:
+                        raise RuntimeError(
+                            f"Render deploy lookup returned HTTP {response.status}; "
+                            "a new deployment was blocked to avoid a duplicate."
+                        )
+                    data = await response.json(content_type=None)
+                if not isinstance(data, list):
+                    raise RuntimeError("Render deploy lookup returned an invalid payload.")
+                if not data:
+                    return None
+
+                page_cursor = None
+                for index, item in enumerate(data):
+                    if not isinstance(item, dict):
+                        raise RuntimeError("Render deploy lookup returned an invalid list item.")
+                    deploy = item.get("deploy")
+                    item_cursor = item.get("cursor")
+                    if (
+                        not isinstance(deploy, dict)
+                        or deploy.get("status") not in known_statuses
+                        or not isinstance(deploy.get("commit"), dict)
+                    ):
+                        raise RuntimeError(
+                            "Render deploy lookup omitted a valid deployment status or commit object."
+                        )
+                    if not isinstance(item_cursor, str) or not item_cursor:
+                        raise RuntimeError("Render deploy lookup omitted a valid pagination cursor.")
+                    page_cursor = item_cursor
+                    if deploy["commit"].get("id") == expected_commit_sha:
+                        return deploy
+
+                if len(data) < 100:
+                    return None
+                if page_cursor in seen_cursors:
+                    raise RuntimeError("Render deploy lookup repeated a pagination cursor.")
+                seen_cursors.add(page_cursor)
+                cursor = page_cursor
+
+            # If another page exists, the expected commit might be older than
+            # the bounded scan. Do not mistake an incomplete search for absence.
+            raise RuntimeError(
+                "Render deploy history exceeded the bounded reconciliation window; "
+                "a new deployment was blocked because the prior request may already exist."
+            )
 
         existing = await latest_matching_deploy()
         if existing is not None and existing.get("status") not in {
