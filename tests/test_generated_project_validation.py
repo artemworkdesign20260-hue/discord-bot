@@ -860,6 +860,21 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         errors = validate_generated_project(files, bot2=True, require_discord=True)
         self.assertTrue(any("нормалізований хеш вмісту" in error for error in errors))
 
+    def test_bot2_rejects_database_deduplication_after_lead_insert(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "        duplicate = await is_duplicate_lead_in_database(dedupe_key)\\n",
+            "",
+            1,
+        ).replace(
+            "                completed = await connection.fetchrow(",
+            "                duplicate = await is_duplicate_lead_in_database(dedupe_key)\\n"
+            "                completed = await connection.fetchrow(",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("нормалізований хеш вмісту" in error for error in errors))
+
     def test_bot2_rejects_lead_insert_with_event_id_as_dedupe_key(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
