@@ -8272,6 +8272,69 @@ async def deploy_project_to_render(
     api_url = "https://api.render.com/v1"
     timeout = aiohttp.ClientTimeout(total=120)
 
+    async def ensure_commit_pinned_deploy(request_session, service):
+        service_id = service.get("id") if isinstance(service, dict) else None
+        if not isinstance(service_id, str) or not service_id.strip():
+            raise RenderServiceCreationError(
+                "Render service ID is required before a commit-pinned deploy.",
+                creation_uncertain=True,
+            )
+        deploys_url = (
+            f"{api_url}/services/{quote(service_id, safe='')}/deploys?limit=20"
+        )
+        try:
+            async with request_session.get(deploys_url, headers=headers) as response:
+                if response.status != 200:
+                    raise RenderServiceCreationError(
+                        f"Render deploy history lookup failed HTTP {response.status}.",
+                        creation_uncertain=True,
+                    )
+                deploys_body = await response.text()
+            deploys_data = json.loads(deploys_body)
+            if isinstance(deploys_data, list) and deploys_data:
+                first = deploys_data[0]
+                current_deploy = first.get("deploy", first) if isinstance(first, dict) else {}
+            elif isinstance(deploys_data, dict):
+                current_deploy = deploys_data.get("deploy", deploys_data)
+            else:
+                current_deploy = {}
+            current_commit = current_deploy.get("commit") if isinstance(current_deploy, dict) else None
+            if isinstance(current_commit, dict) and current_commit.get("id") == project_commit_sha:
+                return
+            async with request_session.post(
+                f"{api_url}/services/{quote(service_id, safe='')}/deploys",
+                headers=headers,
+                json={"commitId": project_commit_sha},
+            ) as response:
+                deploy_body = await response.text()
+                if response.status not in (200, 201):
+                    raise RenderServiceCreationError(
+                        f"Render commit-pinned deploy failed HTTP {response.status}; response body omitted.",
+                        creation_uncertain=True,
+                    )
+            deploy_data = json.loads(deploy_body)
+            if not isinstance(deploy_data, dict) or not isinstance(deploy_data.get("id"), str):
+                raise RenderServiceCreationError(
+                    "Render commit-pinned deploy omitted its deployment ID.",
+                    creation_uncertain=True,
+                )
+            returned_commit = deploy_data.get("commit")
+            returned_sha = returned_commit.get("id") if isinstance(returned_commit, dict) else None
+            if returned_sha is not None and returned_sha != project_commit_sha:
+                raise RenderServiceCreationError(
+                    "Render accepted a deploy for a different commit; readiness remains blocked.",
+                    creation_uncertain=True,
+                )
+        except RenderServiceCreationError:
+            raise
+        except asyncio.CancelledError:
+            raise
+        except (aiohttp.ClientError, asyncio.TimeoutError, json.JSONDecodeError) as error:
+            raise RenderServiceCreationError(
+                "Render could not confirm or trigger the Sandbox-verified commit deploy.",
+                creation_uncertain=True,
+            ) from error
+
     async with aiohttp.ClientSession(timeout=timeout) as session:
         # Reconfirm the exact branch SHA after Sandbox and immediately before
         # Render creation. Render must never be pointed at an unverified HEAD.
@@ -8389,6 +8452,7 @@ async def deploy_project_to_render(
                         root_dir=root_dir,
                     )
                     if recovered is not None:
+                        await ensure_commit_pinned_deploy(session, recovered)
                         print(
                             f"[RENDER RECONCILED] Recovered existing service "
                             f"{recovered['id']} after an ambiguous create response."
@@ -8417,6 +8481,7 @@ async def deploy_project_to_render(
                     root_dir=root_dir,
                 )
                 if recovered is not None:
+                    await ensure_commit_pinned_deploy(session, recovered)
                     print(
                         f"[RENDER RECONCILED] Recovered existing service "
                         f"{recovered['id']} after a timed-out create request."
@@ -8452,6 +8517,7 @@ async def deploy_project_to_render(
                     root_dir=root_dir,
                 )
                 if recovered is not None:
+                    await ensure_commit_pinned_deploy(reconciliation_session, recovered)
                     print(
                         f"[RENDER RECONCILED] Recovered existing service "
                         f"{recovered['id']} after an unusable create response."
@@ -8468,51 +8534,8 @@ async def deploy_project_to_render(
             str(error), creation_uncertain=True
         ) from error
 
-    initial_deploy_id = data.get("deployId") if isinstance(data, dict) else None
-    if not isinstance(initial_deploy_id, str) or not initial_deploy_id.strip():
-        # With autodeploy disabled, explicitly request the exact commit that
-        # passed Sandbox. A failed/ambiguous trigger never creates a second service.
-        try:
-            async with aiohttp.ClientSession(timeout=timeout) as deploy_session:
-                async with deploy_session.post(
-                    f"{api_url}/services/{quote(normalized_service['id'], safe='')}/deploys",
-                    headers=headers,
-                    json={"commitId": project_commit_sha},
-                ) as response:
-                    deploy_body = await response.text()
-                    if response.status not in (200, 201):
-                        raise RenderServiceCreationError(
-                            f"Render commit-pinned deploy failed HTTP {response.status}; response body omitted.",
-                            creation_uncertain=True,
-                        )
-                    try:
-                        deploy_data = json.loads(deploy_body)
-                    except json.JSONDecodeError as error:
-                        raise RenderServiceCreationError(
-                            "Render commit-pinned deploy returned invalid JSON.",
-                            creation_uncertain=True,
-                        ) from error
-                    if not isinstance(deploy_data, dict) or not isinstance(deploy_data.get("id"), str):
-                        raise RenderServiceCreationError(
-                            "Render commit-pinned deploy omitted its deployment ID.",
-                            creation_uncertain=True,
-                        )
-                    returned_commit = deploy_data.get("commit")
-                    returned_sha = returned_commit.get("id") if isinstance(returned_commit, dict) else None
-                    if returned_sha is not None and returned_sha != project_commit_sha:
-                        raise RenderServiceCreationError(
-                            "Render accepted a deploy for a different commit; readiness remains blocked.",
-                            creation_uncertain=True,
-                        )
-        except RenderServiceCreationError:
-            raise
-        except asyncio.CancelledError:
-            raise
-        except (aiohttp.ClientError, asyncio.TimeoutError) as error:
-            raise RenderServiceCreationError(
-                "Render commit-pinned deploy request ended without a definitive response.",
-                creation_uncertain=True,
-            ) from error
+    async with aiohttp.ClientSession(timeout=timeout) as deploy_session:
+        await ensure_commit_pinned_deploy(deploy_session, normalized_service)
 
     return normalized_service
 
