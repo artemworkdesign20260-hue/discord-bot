@@ -8518,20 +8518,22 @@ async def trigger_render_commit_deploy(
             "PostgreSQL is required to coordinate Render deployments safely."
         )
 
-    # Keep the process-local mutex to avoid needless database lock contention,
-    # then take a session advisory lock so another Grox instance cannot race
-    # the Render GET/POST reconciliation for this service.
+    # Keep the process-local mutex, then acquire a transaction-scoped
+    # cross-process lock. Try-lock avoids an unbounded wait behind a stalled
+    # deploy; a busy service fails closed and can be retried by recovery.
     async with RENDER_DEPLOY_LOCK:
         lock_key = "grox:render-deploy:" + service_id
         async with db_pool.acquire() as connection:
-            # Transaction-scoped advisory locks are released by PostgreSQL on
-            # commit/rollback, even if the client is cancelled or the socket
-            # fails while the Render API request is in flight.
             async with connection.transaction():
-                await connection.execute(
-                    "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+                acquired = await connection.fetchval(
+                    "SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0))",
                     lock_key,
                 )
+                if acquired is not True:
+                    raise RuntimeError(
+                        "Another Grox instance is already reconciling a deployment "
+                        "for this Render service; retry after it finishes."
+                    )
                 return await _trigger_render_commit_deploy_unlocked(
                     service_id,
                     expected_commit_sha,
