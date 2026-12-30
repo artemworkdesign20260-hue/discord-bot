@@ -569,7 +569,7 @@ GITHUB_PUBLICATION_RECOVERY_CLAIM_SECONDS = 180
 
 
 async def mark_invalid_interrupted_render_orders_for_manual_review():
-    """Quarantine malformed interrupted Render identities instead of silently skipping them."""
+    """Quarantine malformed interrupted and Render-identity-persistence error rows."""
     if db_pool is None:
         return 0
     async with db_pool.acquire() as connection:
@@ -595,7 +595,13 @@ async def mark_invalid_interrupted_render_orders_for_manual_review():
                            ELSE 'invalid_render_identity'
                        END AS review_reason
                 FROM grox_orders AS candidate
-                WHERE candidate.status = 'INTERRUPTED'
+                WHERE (
+                    candidate.status = 'INTERRUPTED'
+                    OR (
+                        candidate.status = 'ERROR'
+                        AND candidate.payload->>'error_stage' = 'persist_render_identity'
+                    )
+                  )
                   AND COALESCE(
                       candidate.payload->'render_recovery_manual_review',
                       'false'::jsonb
@@ -616,7 +622,8 @@ async def mark_invalid_interrupted_render_orders_for_manual_review():
                           -- A Sandbox-only checkpoint has project path/branch fields but no
                           -- Render identity; keep it for the observe-only Sandbox worker.
                           AND NOT (
-                              candidate.payload->>'sandbox_status' IN ('RUNNING', 'UNKNOWN')
+                              candidate.status = 'INTERRUPTED'
+                              AND candidate.payload->>'sandbox_status' IN ('RUNNING', 'UNKNOWN')
                               AND COALESCE(candidate.payload->>'sandbox_request_id', '') ~ '^[a-f0-9]{32}$'
                               AND COALESCE(candidate.payload->>'project_commit_sha', '') ~ '^[a-f0-9]{40}$'
                               AND jsonb_typeof(candidate.payload->'project_repo_path') = 'string'
@@ -642,7 +649,8 @@ async def mark_invalid_interrupted_render_orders_for_manual_review():
                   -- A well-formed persisted Sandbox checkpoint is handled by the
                   -- observe-only worker; do not quarantine it as a missing Render identity.
                   AND NOT (
-                      jsonb_typeof(candidate.payload) = 'object'
+                      candidate.status = 'INTERRUPTED'
+                      AND jsonb_typeof(candidate.payload) = 'object'
                       AND candidate.payload->>'sandbox_status' IN ('RUNNING', 'UNKNOWN')
                       AND COALESCE(candidate.payload->>'sandbox_request_id', '') ~ '^[a-f0-9]{32}$'
                       AND COALESCE(candidate.payload->>'project_commit_sha', '') ~ '^[a-f0-9]{40}$'
@@ -671,27 +679,33 @@ async def mark_invalid_interrupted_render_orders_for_manual_review():
                 updated_at = NOW()
             FROM candidates
             WHERE orders.order_id = candidates.order_id
-              AND orders.status = 'INTERRUPTED'
+              AND (
+                  orders.status = 'INTERRUPTED'
+                  OR (
+                      orders.status = 'ERROR'
+                      AND orders.payload->>'error_stage' = 'persist_render_identity'
+                  )
+              )
             RETURNING orders.order_id, candidates.review_reason
             """,
             RENDER_RECOVERY_QUARANTINE_BATCH_SIZE,
         )
     for row in rows:
         print(
-            f"[RENDER RECOVERY] Interrupted order #{row['order_id']} moved to manual review "
+            f"[RENDER RECOVERY] Order #{row['order_id']} moved to manual review "
             f"({row['review_reason']}); no service identity was guessed."
         )
     return len(rows)
 
 
 async def recover_unlinked_render_services():
-    """Link existing Render services in bounded, fair queue passes."""
+    """Link existing Render services for interrupted and identity-persistence error orders."""
     if db_pool is None:
         return False
 
-    # Interrupted orders without a persisted Render identity cannot be
-    # automatically replayed safely. Quarantine them even when Render
-    # credentials are unavailable, so they remain visible for manual review.
+    # Interrupted orders and ERROR orders that failed while persisting Render
+    # identity are eligible for read-only reconciliation. Malformed identities
+    # are quarantined even when Render credentials are unavailable.
     quarantined_count = await mark_invalid_interrupted_render_orders_for_manual_review()
     if not RENDER_API_KEY or not GITHUB_REPO:
         return False
@@ -729,7 +743,10 @@ async def recover_unlinked_render_services():
                         SELECT EXISTS (
                             SELECT 1
                             FROM grox_orders
-                            WHERE status = 'INTERRUPTED'
+                            WHERE (
+                                status = 'INTERRUPTED'
+                                OR (status = 'ERROR' AND payload->>'error_stage' = 'persist_render_identity')
+                              )
                               AND jsonb_typeof(payload) = 'object'
                               AND jsonb_typeof(payload->'render_service_name') = 'string'
                               AND jsonb_typeof(payload->'project_repo_path') = 'string'
@@ -756,7 +773,10 @@ async def recover_unlinked_render_services():
                     WITH candidates AS (
                         SELECT order_id
                         FROM grox_orders
-                        WHERE status = 'INTERRUPTED'
+                        WHERE (
+                                status = 'INTERRUPTED'
+                                OR (status = 'ERROR' AND payload->>'error_stage' = 'persist_render_identity')
+                              )
                           AND jsonb_typeof(payload) = 'object'
                           AND jsonb_typeof(payload->'render_service_name') = 'string'
                           AND jsonb_typeof(payload->'project_repo_path') = 'string'
@@ -800,7 +820,10 @@ async def recover_unlinked_render_services():
                         SELECT EXISTS (
                             SELECT 1
                             FROM grox_orders
-                            WHERE status = 'INTERRUPTED'
+                            WHERE (
+                                status = 'INTERRUPTED'
+                                OR (status = 'ERROR' AND payload->>'error_stage' = 'persist_render_identity')
+                              )
                               AND COALESCE(payload->>'render_service_name', '') <> ''
                               AND COALESCE(payload->>'project_repo_path', '') <> ''
                               AND COALESCE(payload->>'project_branch', '') <> ''
@@ -843,7 +866,11 @@ async def recover_unlinked_render_services():
                                         'render_recovery_manual_review_reason', 'invalid_render_identity'
                                     ),
                                     updated_at = NOW()
-                                WHERE order_id = $1 AND status = 'INTERRUPTED'
+                                WHERE order_id = $1
+                                  AND (
+                                      status = 'INTERRUPTED'
+                                      OR (status = 'ERROR' AND payload->>'error_stage' = 'persist_render_identity')
+                                  )
                                   AND payload->>'render_recovery_claim_until_epoch' = $2::text
                                 """,
                                 row["order_id"], str(row["claim_until_epoch"]),
@@ -879,7 +906,11 @@ async def recover_unlinked_render_services():
                                             'render_recovery_manual_review_reason', 'render_service_id_mismatch'
                                         ),
                                         updated_at = NOW()
-                                    WHERE order_id = $1 AND status = 'INTERRUPTED'
+                                    WHERE order_id = $1
+                                  AND (
+                                      status = 'INTERRUPTED'
+                                      OR (status = 'ERROR' AND payload->>'error_stage' = 'persist_render_identity')
+                                  )
                                       AND payload->>'render_recovery_claim_until_epoch' = $2::text
                                     """,
                                     row["order_id"], str(row["claim_until_epoch"]),
@@ -897,7 +928,10 @@ async def recover_unlinked_render_services():
                                     payload = payload || $2::jsonb,
                                     updated_at = NOW()
                                 WHERE order_id = $1
-                                  AND status = 'INTERRUPTED'
+                                  AND (
+                                      status = 'INTERRUPTED'
+                                      OR (status = 'ERROR' AND payload->>'error_stage' = 'persist_render_identity')
+                                  )
                                   AND (
                                         COALESCE(payload->>'render_service_id', '') = ''
                                         OR payload->>'render_service_id' = $3::text
