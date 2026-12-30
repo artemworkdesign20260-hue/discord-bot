@@ -7721,7 +7721,7 @@ def validate_generated_project(
                 function = storage_functions.get(current_name)
                 if function is None:
                     continue
-                for call in ast.walk(function):
+                for call in executable_nodes(function):
                     if (
                         isinstance(call, ast.Call)
                         and isinstance(call.func, ast.Name)
@@ -7759,7 +7759,7 @@ def validate_generated_project(
                 isinstance(call, ast.Call)
                 and isinstance(call.func, ast.Name)
                 and call.func.id == "is_authorized_moderator"
-                for call in ast.walk(function)
+                for call in executable_nodes(function)
             )
             and any(
                 isinstance(
@@ -7829,20 +7829,6 @@ def validate_generated_project(
             function = storage_functions.get(function_name)
             if function is None:
                 continue
-            function_sql = []
-            for call in executable_nodes(function):
-                if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Attribute):
-                    continue
-                if call.func.attr not in {"execute", "executemany"}:
-                    continue
-                sql_node = call.args[0] if call.args else next(
-                    (keyword.value for keyword in call.keywords if keyword.arg in {"query", "sql"}),
-                    None,
-                )
-                if sql_node is not None:
-                    sql = static_sql(sql_node)
-                    if sql:
-                        function_sql.append(sql)
             # Both writes must be descendants of the SAME transaction
             # context manager. A transaction call elsewhere in the function
             # must not make unrelated, non-atomic writes pass validation.
@@ -7886,8 +7872,6 @@ def validate_generated_project(
                             atomic_message_persistence = True
                             break
                 pending_scope.extend(ast.iter_child_nodes(context))
-            if atomic_message_persistence:
-                break
             if atomic_message_persistence:
                 break
         has_review_update = any(
