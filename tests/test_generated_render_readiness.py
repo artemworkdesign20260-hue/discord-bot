@@ -1,5 +1,6 @@
 import ast
 import json
+import re
 from pathlib import Path
 import unittest
 from urllib.parse import quote
@@ -114,6 +115,7 @@ def load_readiness_function(responses):
         "asyncio": fake_asyncio,
         "aiohttp": fake_aiohttp,
         "json": json,
+        "re": re,
         "quote": quote,
         "RENDER_API_KEY": "test-render-key",
         "BOT2_DEPLOY_WAIT_SECONDS": 1,
@@ -125,10 +127,10 @@ def load_readiness_function(responses):
     return namespace, fake_aiohttp, notifications
 
 
-def deploy_response(status="live", http_status=200):
+def deploy_response(status="live", http_status=200, commit_sha="a" * 40):
     return FakeResponse(
         status=http_status,
-        payload=[{"deploy": {"status": status}}],
+        payload=[{"deploy": {"status": status, "commit": {"id": commit_sha}}}],
     )
 
 
@@ -146,6 +148,7 @@ class GeneratedRenderReadinessTests(unittest.TestCase):
                 service_id="srv_test_123",
                 require_discord_ready=True,
                 expected_bot_id=expected_bot_id,
+                expected_commit_sha="a" * 40,
             )
         )
         return result, aiohttp.session.calls, notifications
@@ -237,6 +240,24 @@ class GeneratedRenderReadinessTests(unittest.TestCase):
         self.assertFalse(result)
         self.assertTrue(any("ще не доданий" in message for message in notifications))
         self.assertTrue(any("discord.com/oauth2/authorize" in message for message in notifications))
+
+    def test_rejects_live_deploy_for_a_different_commit_before_health_check(self):
+        result, calls, notifications = self.run_readiness(
+            [deploy_response("live", commit_sha="b" * 40)]
+        )
+
+        self.assertFalse(result)
+        self.assertEqual(len(calls), 1)
+        self.assertIn("SHA коміту", notifications[-1])
+
+    def test_rejects_live_deploy_without_commit_identity(self):
+        result, calls, notifications = self.run_readiness(
+            [FakeResponse(payload=[{"deploy": {"status": "live"}}])]
+        )
+
+        self.assertFalse(result)
+        self.assertEqual(len(calls), 1)
+        self.assertIn("SHA коміту", notifications[-1])
 
     def test_terminal_render_deploy_failure_stops_before_health_request(self):
         result, calls, notifications = self.run_readiness([

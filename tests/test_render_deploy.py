@@ -82,6 +82,7 @@ class RenderPayloadTests(unittest.TestCase):
     def test_builds_expected_python_web_service_payload(self):
         payload = build_render_service_payload(**self.valid_args())
         self.assertEqual(payload["type"], "web_service")
+        self.assertEqual(payload["autoDeployTrigger"], "off")
         self.assertEqual(payload["repo"], "https://github.com/owner/grox-projects.git")
         self.assertEqual(payload["branch"], "main")
         self.assertEqual(payload["rootDir"], "generated_projects/order_1001_ab12cd")
@@ -445,6 +446,7 @@ class RenderReconciliationIdentityTests(unittest.TestCase):
             "name": "grox-order-1001-ab12cd",
             "ownerId": "owner_123",
             "type": "web_service",
+            "autoDeployTrigger": "off",
             "repo": "https://github.com/owner/grox-projects.git",
             "branch": "generated-projects/order_1001_ab12cd",
             "rootDir": "generated_projects/order_1001_ab12cd",
@@ -474,6 +476,7 @@ class RenderReconciliationIdentityTests(unittest.TestCase):
             "name": "grox-order-1001-wrong1",
             "ownerId": "owner_other",
             "type": "static_site",
+            "autoDeployTrigger": "commit",
             "repo": "https://github.com/owner/other-repo.git",
             "branch": "main",
             "rootDir": "generated_projects/other",

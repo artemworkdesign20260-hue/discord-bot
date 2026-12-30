@@ -2,6 +2,7 @@ import ast
 import asyncio
 from dataclasses import dataclass
 import json
+import re
 from pathlib import Path
 import unittest
 
@@ -15,6 +16,7 @@ class FakeOrder:
     thread_id: int = 0
     render_service_id: str | None = None
     deployment_url: str | None = None
+    project_commit_sha: str | None = None
     status: str = "DEPLOYMENT_RECOVERED"
     task: str = "Create a Discord bot"
 
@@ -120,6 +122,7 @@ def valid_row(**overrides):
         "thread_id": 6001,
         "render_service_id": "srv_generated_1",
         "deployment_url": "https://generated.example.onrender.com",
+        "project_commit_sha": "a" * 40,
         "status": "DEPLOYMENT_RECOVERED",
     }
     row = {"order_id": 3001, "payload": payload, "reservation_count": 1, "bot_id": "123456789012345678", "claim_until_epoch": "54321.0"}
@@ -153,6 +156,7 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
         namespace = {
             "asyncio": asyncio,
             "json": json,
+            "re": re,
             "Order": FakeOrder,
             "discord": FakeDiscord,
             "db_pool": pool,
@@ -438,6 +442,21 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(pool.connection.executed[0][1], (3001, "54321.0", "srv_generated_1", "https://generated.example.onrender.com", "6001"))
         self.assertEqual(notifications, [])
 
+
+    async def test_recovered_order_without_verified_commit_moves_to_manual_review(self):
+        row = valid_row()
+        row["payload"].pop("project_commit_sha", None)
+        function, pool, _bot, readiness_calls, notifications = self.make_namespace([row])
+
+        needs_retry = await function()
+
+        self.assertFalse(needs_retry)
+        self.assertEqual(
+            pool.connection.manual_review_calls,
+            [(3001, "missing_or_invalid_project_commit_sha", "54321.0")],
+        )
+        self.assertEqual(readiness_calls, [])
+        self.assertEqual(notifications, [])
 
     async def test_stale_verification_claim_cannot_complete_order(self):
         function, pool, _bot, _calls, notifications = self.make_namespace(

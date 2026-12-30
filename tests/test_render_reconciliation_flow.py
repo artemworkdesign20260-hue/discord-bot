@@ -71,6 +71,7 @@ def load_reconcile_function():
             and service.get("name") == expected["service_name"]
             and service.get("ownerId") == expected["owner_id"]
             and service.get("type") == "web_service"
+            and service.get("autoDeployTrigger") == "off"
             and service.get("repo") == "https://github.com/owner/projects.git"
             and service.get("branch") == expected["branch"]
             and service.get("rootDir") == expected["root_dir"]
@@ -102,6 +103,7 @@ class RenderReconciliationFlowTests(unittest.TestCase):
             "name": "grox-order-2001-ab12cd",
             "ownerId": "owner_123",
             "type": "web_service",
+            "autoDeployTrigger": "off",
             "repo": "https://github.com/owner/projects.git",
             "branch": "generated-projects/order_2001_ab12cd",
             "rootDir": "generated_projects/order_2001_ab12cd",

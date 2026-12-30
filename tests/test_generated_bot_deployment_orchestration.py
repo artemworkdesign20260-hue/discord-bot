@@ -123,6 +123,7 @@ def load_build_function(state, *, readiness=True, publish_error=None,
 
     async def deploy(*args, **kwargs):
         state["render_env"] = kwargs.get("extra_env", {})
+        state["render_commit"] = kwargs.get("project_commit_sha")
         state["events"].append(("deploy",))
         if render_error:
             raise render_error
@@ -220,6 +221,8 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
             ],
         )
         self.assertEqual(state["events"][-1][1]["require_discord_ready"], True)
+        self.assertEqual(state["render_commit"], "a" * 40)
+        self.assertEqual(state["events"][-1][1]["expected_commit_sha"], "a" * 40)
         self.assertEqual(state["render_env"]["DISCORD_TOKEN"], "separate-discord-token")
         self.assertNotIn("DISCORD_TOKEN", state["events"][0])
         self.assertNotIn("separate-discord-token", repr(state["events"]))

@@ -1265,6 +1265,18 @@ async def verify_recovered_render_orders():
                             )
                             continue
                         order = Order(**order_data)
+                        if (
+                            not isinstance(order.project_commit_sha, str)
+                            or not re.fullmatch(r"[a-f0-9]{40}", order.project_commit_sha)
+                        ):
+                            await mark_recovered_order_for_manual_review(
+                                order_id, "missing_or_invalid_project_commit_sha", claim_until_epoch
+                            )
+                            print(
+                                f"[RENDER RECOVERY VERIFY] Order #{order_id} has no valid "
+                                "Sandbox-verified commit SHA; moved to manual review."
+                            )
+                            continue
                         try:
                             thread = await bot.fetch_channel(int(thread_id))
                         except (discord.NotFound, discord.Forbidden) as error:
@@ -1292,7 +1304,9 @@ async def verify_recovered_render_orders():
                             service_url, thread, service_id=service_id,
                             require_discord_ready=True,
                             health_path="/health" if is_bot2_project(order.task) else "/",
-                            expected_bot_id=bot_id, max_wait_seconds=120,
+                            expected_bot_id=bot_id,
+                            expected_commit_sha=order.project_commit_sha,
+                            max_wait_seconds=120,
                         )
                         if not ready:
                             needs_retry = True
@@ -7676,11 +7690,21 @@ async def wait_for_generated_service_ready(
     health_path: str = "/",
     invite_permissions: int = 68608,
     expected_bot_id: str | int | None = None,
+    expected_commit_sha: str | None = None,
     max_wait_seconds: int | None = None,
 ) -> bool:
-    """Require a live Render deploy and a healthy application endpoint."""
+    """Require the exact Sandbox-verified commit to be live and healthy."""
     if health_path not in {"/", "/health"}:
         raise ValueError("Unsupported generated-service health path.")
+    if (
+        not isinstance(expected_commit_sha, str)
+        or not re.fullmatch(r"[a-f0-9]{40}", expected_commit_sha)
+    ):
+        await notify_order_progress(
+            thread,
+            "🔒 Не задано коректний SHA коміту, перевірений Sandbox. Готовність не підтверджена."
+        )
+        return False
     if not service_url or not service_id or not RENDER_API_KEY:
         await notify_order_progress(thread,
             "⚠️ Render створив сервіс без повного набору даних для перевірки "
@@ -7732,6 +7756,14 @@ async def wait_for_generated_service_ready(
                     if deploy_status != "live":
                         last_problem = (
                             f"Render deploy status: {deploy_status or 'невідомий'}."
+                        )
+                        await asyncio.sleep(max(3, BOT2_HEALTH_POLL_INTERVAL))
+                        continue
+                    commit_data = deploy.get("commit") if isinstance(deploy, dict) else None
+                    deployed_sha = commit_data.get("id") if isinstance(commit_data, dict) else None
+                    if deployed_sha != expected_commit_sha:
+                        last_problem = (
+                            "Render live deploy не відповідає SHA коміту, перевіреного Sandbox."
                         )
                         await asyncio.sleep(max(3, BOT2_HEALTH_POLL_INTERVAL))
                         continue
@@ -8203,6 +8235,7 @@ async def deploy_project_to_render(
     extra_env: dict[str, str] | None = None,
     is_bot2_service: bool = False,
     project_branch: str | None = None,
+    project_commit_sha: str | None = None,
 ):
     if not RENDER_API_KEY:
         raise RenderServiceCreationError(
@@ -8215,6 +8248,20 @@ async def deploy_project_to_render(
         )
 
     repo = validate_github_repo(GITHUB_REPO)
+    deploy_branch = project_branch or GITHUB_BRANCH
+    if (
+        not isinstance(project_commit_sha, str)
+        or not re.fullmatch(r"[a-f0-9]{40}", project_commit_sha)
+    ):
+        raise RenderServiceCreationError(
+            "A valid Sandbox-verified GitHub commit SHA is required before Render creation.",
+            creation_uncertain=False,
+        )
+    if not GITHUB_TOKEN:
+        raise RenderServiceCreationError(
+            "GITHUB_TOKEN is required to verify the Sandbox-verified branch before Render creation.",
+            creation_uncertain=False,
+        )
 
     headers = {
         "Authorization": f"Bearer {RENDER_API_KEY}",
@@ -8225,7 +8272,124 @@ async def deploy_project_to_render(
     api_url = "https://api.render.com/v1"
     timeout = aiohttp.ClientTimeout(total=120)
 
+    async def ensure_commit_pinned_deploy(
+        request_session, service, initial_deploy_id=None
+    ):
+        service_id = service.get("id") if isinstance(service, dict) else None
+        if not isinstance(service_id, str) or not service_id.strip():
+            raise RenderServiceCreationError(
+                "Render service ID is required before a commit-pinned deploy.",
+                creation_uncertain=True,
+            )
+        deploys_url = (
+            f"{api_url}/services/{quote(service_id, safe='')}/deploys?limit=20"
+        )
+        try:
+            async with request_session.get(deploys_url, headers=headers) as response:
+                if response.status != 200:
+                    raise RenderServiceCreationError(
+                        f"Render deploy history lookup failed HTTP {response.status}.",
+                        creation_uncertain=True,
+                    )
+                deploys_body = await response.text()
+            deploys_data = json.loads(deploys_body)
+            if isinstance(deploys_data, list) and deploys_data:
+                first = deploys_data[0]
+                current_deploy = first.get("deploy", first) if isinstance(first, dict) else {}
+            elif isinstance(deploys_data, dict):
+                current_deploy = deploys_data.get("deploy", deploys_data)
+            else:
+                current_deploy = {}
+            current_commit = current_deploy.get("commit") if isinstance(current_deploy, dict) else None
+            if isinstance(current_commit, dict) and current_commit.get("id") == project_commit_sha:
+                return
+            if (
+                isinstance(initial_deploy_id, str)
+                and initial_deploy_id.strip()
+                and (
+                    not current_deploy
+                    or not isinstance(current_commit, dict)
+                    or not current_commit.get("id")
+                )
+            ):
+                # The create response confirms a deploy exists; let readiness
+                # inspect its commit once Render's deploy history becomes visible.
+                return
+            async with request_session.post(
+                f"{api_url}/services/{quote(service_id, safe='')}/deploys",
+                headers=headers,
+                json={"commitId": project_commit_sha},
+            ) as response:
+                deploy_body = await response.text()
+                if response.status not in (200, 201, 202):
+                    raise RenderServiceCreationError(
+                        f"Render commit-pinned deploy failed HTTP {response.status}; response body omitted.",
+                        creation_uncertain=True,
+                    )
+            if deploy_body.strip():
+                deploy_data = json.loads(deploy_body)
+                if not isinstance(deploy_data, dict):
+                    raise RenderServiceCreationError(
+                        "Render commit-pinned deploy returned an invalid response shape.",
+                        creation_uncertain=True,
+                    )
+                returned_commit = deploy_data.get("commit")
+                returned_sha = returned_commit.get("id") if isinstance(returned_commit, dict) else None
+                if returned_sha is not None and returned_sha != project_commit_sha:
+                    raise RenderServiceCreationError(
+                        "Render accepted a deploy for a different commit; readiness remains blocked.",
+                        creation_uncertain=True,
+                    )
+                if response.status != 202 and not isinstance(deploy_data.get("id"), str):
+                    raise RenderServiceCreationError(
+                        "Render commit-pinned deploy omitted its deployment ID.",
+                        creation_uncertain=True,
+                    )
+            elif response.status != 202:
+                raise RenderServiceCreationError(
+                    "Render commit-pinned deploy returned an empty response.",
+                    creation_uncertain=True,
+                )
+        except RenderServiceCreationError:
+            raise
+        except asyncio.CancelledError:
+            raise
+        except (aiohttp.ClientError, asyncio.TimeoutError, json.JSONDecodeError) as error:
+            raise RenderServiceCreationError(
+                "Render could not confirm or trigger the Sandbox-verified commit deploy.",
+                creation_uncertain=True,
+            ) from error
+
     async with aiohttp.ClientSession(timeout=timeout) as session:
+        # Reconfirm the exact branch SHA after Sandbox and immediately before
+        # Render creation. Render must never be pointed at an unverified HEAD.
+        github_headers = {
+            "Authorization": f"Bearer {GITHUB_TOKEN}",
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+        }
+        try:
+            branch_matches = await verify_branch_commit_read_only(
+                session,
+                GITHUB_API_URL,
+                github_headers,
+                repo,
+                deploy_branch,
+                project_commit_sha,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            raise RenderServiceCreationError(
+                "GitHub branch SHA could not be verified before Render creation.",
+                creation_uncertain=False,
+            ) from error
+        if not branch_matches:
+            raise RenderServiceCreationError(
+                "GitHub branch no longer points to the Sandbox-verified commit; Render creation blocked.",
+                creation_uncertain=False,
+            )
+
         # Owner lookup and payload validation happen before the POST, so
         # failures here are certain: no Render service could have been created.
         try:
@@ -8267,7 +8431,7 @@ async def deploy_project_to_render(
                 service_name=service_name,
                 owner_id=owner_id,
                 repo=repo,
-                branch=project_branch or GITHUB_BRANCH,
+                branch=deploy_branch,
                 root_dir=root_dir,
                 extra_env=extra_env,
                 is_bot2_service=is_bot2_service,
@@ -8309,10 +8473,11 @@ async def deploy_project_to_render(
                         service_name=service_name,
                         owner_id=owner_id,
                         repo=repo,
-                        branch=project_branch or GITHUB_BRANCH,
+                        branch=deploy_branch,
                         root_dir=root_dir,
                     )
                     if recovered is not None:
+                        await ensure_commit_pinned_deploy(session, recovered)
                         print(
                             f"[RENDER RECONCILED] Recovered existing service "
                             f"{recovered['id']} after an ambiguous create response."
@@ -8337,10 +8502,11 @@ async def deploy_project_to_render(
                     service_name=service_name,
                     owner_id=owner_id,
                     repo=repo,
-                    branch=project_branch or GITHUB_BRANCH,
+                    branch=deploy_branch,
                     root_dir=root_dir,
                 )
                 if recovered is not None:
+                    await ensure_commit_pinned_deploy(session, recovered)
                     print(
                         f"[RENDER RECONCILED] Recovered existing service "
                         f"{recovered['id']} after a timed-out create request."
@@ -8359,7 +8525,7 @@ async def deploy_project_to_render(
             ) from error
 
     try:
-        return normalize_render_service_response(data, service_name)
+        normalized_service = normalize_render_service_response(data, service_name)
     except RuntimeError as error:
         # A successful POST with an unusable response may still have created
         # a live service. Reopen a read-only session and verify its identity.
@@ -8372,10 +8538,11 @@ async def deploy_project_to_render(
                     service_name=service_name,
                     owner_id=owner_id,
                     repo=repo,
-                    branch=project_branch or GITHUB_BRANCH,
+                    branch=deploy_branch,
                     root_dir=root_dir,
                 )
                 if recovered is not None:
+                    await ensure_commit_pinned_deploy(reconciliation_session, recovered)
                     print(
                         f"[RENDER RECONCILED] Recovered existing service "
                         f"{recovered['id']} after an unusable create response."
@@ -8391,6 +8558,14 @@ async def deploy_project_to_render(
         raise RenderServiceCreationError(
             str(error), creation_uncertain=True
         ) from error
+
+    initial_deploy_id = data.get("deployId") if isinstance(data, dict) else None
+    async with aiohttp.ClientSession(timeout=timeout) as deploy_session:
+        await ensure_commit_pinned_deploy(
+            deploy_session, normalized_service, initial_deploy_id
+        )
+
+    return normalized_service
 
 
 def mark_render_readiness_pending(order: Order) -> None:
@@ -8787,6 +8962,7 @@ async def build_and_deploy_software_bot(
             extra_env=render_env,
             is_bot2_service=bot2,
             project_branch=project_branch,
+            project_commit_sha=order.project_commit_sha,
         )
     except RenderServiceCreationError as error:
         order.error_type = type(error).__name__
@@ -8832,6 +9008,7 @@ async def build_and_deploy_software_bot(
             health_path="/health",
             invite_permissions=infer_invite_permissions(files),
             expected_bot_id=generated_bot_id,
+            expected_commit_sha=order.project_commit_sha,
         )
         if not ready:
             # Keep the already-created service linked to this order. A
@@ -8860,6 +9037,7 @@ async def build_and_deploy_software_bot(
         require_discord_ready=(generated_platform == "Discord"),
         invite_permissions=infer_invite_permissions(files),
         expected_bot_id=generated_bot_id,
+        expected_commit_sha=order.project_commit_sha,
     )
     if not ready:
         # Keep the already-created regular Discord service linked to this

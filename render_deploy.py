@@ -143,6 +143,7 @@ def build_render_service_payload(
         "type": "web_service",
         "name": service_name,
         "ownerId": owner_id,
+        "autoDeployTrigger": "off",
         "repo": f"https://github.com/{repo}.git",
         "branch": branch,
         "rootDir": root_dir,
@@ -306,6 +307,7 @@ def render_service_matches_request(
         and service.get("name") == service_name
         and service.get("ownerId") == owner_id
         and service.get("type") == "web_service"
+        and service.get("autoDeployTrigger") == "off"
         and actual_repo == expected_repo
         and service.get("branch") == branch
         and service.get("rootDir") == root_dir
