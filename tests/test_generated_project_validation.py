@@ -3136,16 +3136,16 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_bot2_rejects_recovery_cleanup_hidden_in_uninvoked_nested_helper(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
-            "        recovery_task.cancel()\\n"
-            "        try:\\n"
-            "            await recovery_task\\n"
-            "        except asyncio.CancelledError:\\n"
+            "        recovery_task.cancel()\n"
+            "        try:\n"
+            "            await recovery_task\n"
+            "        except asyncio.CancelledError:\n"
             "            pass",
-            "        async def cleanup_recovery_task():\\n"
-            "            recovery_task.cancel()\\n"
-            "            try:\\n"
-            "                await recovery_task\\n"
-            "            except asyncio.CancelledError:\\n"
+            "        async def cleanup_recovery_task():\n"
+            "            recovery_task.cancel()\n"
+            "            try:\n"
+            "                await recovery_task\n"
+            "            except asyncio.CancelledError:\n"
             "                pass",
             1,
         )
