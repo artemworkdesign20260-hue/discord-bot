@@ -981,10 +981,10 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 "INSERT INTO grox_orders (order_id, status, payload) VALUES "
                 "(1, 'INTERRUPTED', jsonb_build_object("
                 "'sandbox_status', 'RUNNING', "
-                "'sandbox_request_id', $1, "
+                "'sandbox_request_id', $1::text, "
                 "'render_service_name', '', "
                 "'render_service_id', '', "
-                "'sandbox_recovery_claim_until_epoch', $2))",
+                "'sandbox_recovery_claim_until_epoch', $2::text))",
                 request_id,
                 claim_until,
             )
