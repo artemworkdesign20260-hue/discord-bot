@@ -7840,42 +7840,48 @@ def validate_generated_project(
             # Both writes must be descendants of the SAME transaction
             # context manager. A transaction call elsewhere in the function
             # must not make unrelated, non-atomic writes pass validation.
-            for context in ast.walk(function):
-                if not isinstance(context, (ast.With, ast.AsyncWith)):
+            # Traverse only the executable body of this function. ast.walk()
+            # also descends into nested function/class definitions, which are
+            # not executed merely because their parent function is called.
+            pending_scope = list(function.body)
+            while pending_scope:
+                context = pending_scope.pop()
+                if isinstance(context, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
                     continue
-                transaction_context = any(
+                if isinstance(context, (ast.With, ast.AsyncWith)):
+                    transaction_context = any(
                     isinstance(item.context_expr, ast.Call)
                     and isinstance(item.context_expr.func, ast.Attribute)
                     and item.context_expr.func.attr == "transaction"
                     for item in context.items
                 )
-                if not transaction_context:
-                    continue
-                transaction_sql = []
-                # Do not count SQL hidden inside nested functions/classes:
-                # defining a helper inside a transaction does not execute it.
-                pending_nodes = list(context.body)
-                while pending_nodes:
-                    node = pending_nodes.pop()
-                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
-                        continue
-                    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-                        if node.func.attr in {"execute", "executemany"}:
-                            sql_node = node.args[0] if node.args else next(
-                                (keyword.value for keyword in node.keywords if keyword.arg in {"query", "sql"}),
-                                None,
-                            )
-                            if sql_node is not None:
-                                sql = static_sql(sql_node)
-                                if sql:
-                                    transaction_sql.append(sql)
-                    pending_nodes.extend(ast.iter_child_nodes(node))
-                if (
-                    any(re.search(r"\binsert\s+into\s+leads\b", sql) for sql in transaction_sql)
-                    and any(re.search(r"\binsert\s+into\s+processing_checkpoints\b", sql) for sql in transaction_sql)
-                ):
-                    atomic_message_persistence = True
-                    break
+                    if transaction_context:
+                        transaction_sql = []
+                        pending_nodes = list(context.body)
+                        while pending_nodes:
+                            node = pending_nodes.pop()
+                            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                                continue
+                            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+                                if node.func.attr in {"execute", "executemany"}:
+                                    sql_node = node.args[0] if node.args else next(
+                                        (keyword.value for keyword in node.keywords if keyword.arg in {"query", "sql"}),
+                                        None,
+                                    )
+                                    if sql_node is not None:
+                                        sql = static_sql(sql_node)
+                                        if sql:
+                                            transaction_sql.append(sql)
+                            pending_nodes.extend(ast.iter_child_nodes(node))
+                        if (
+                            any(re.search(r"\binsert\s+into\s+leads\b", sql) for sql in transaction_sql)
+                            and any(re.search(r"\binsert\s+into\s+processing_checkpoints\b", sql) for sql in transaction_sql)
+                        ):
+                            atomic_message_persistence = True
+                            break
+                pending_scope.extend(ast.iter_child_nodes(context))
+            if atomic_message_persistence:
+                break
             if atomic_message_persistence:
                 break
         has_review_update = any(
