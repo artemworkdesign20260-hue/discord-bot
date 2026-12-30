@@ -7742,13 +7742,15 @@ def validate_generated_project(
             def statement_exits(statement):
                 if isinstance(statement, (ast.Return, ast.Raise, ast.Break, ast.Continue)):
                     return True
-                if isinstance(statement, ast.If) and statement.orelse:
+                if isinstance(statement, ast.If):
                     truth = constant_truth(statement.test)
                     if truth is True:
                         return block_exits(statement.body)
                     if truth is False:
-                        return block_exits(statement.orelse)
-                    return block_exits(statement.body) and block_exits(statement.orelse)
+                        return block_exits(statement.orelse) if statement.orelse else False
+                    if statement.orelse:
+                        return block_exits(statement.body) and block_exits(statement.orelse)
+                    return False
                 if isinstance(statement, (ast.Try, ast.TryStar)):
                     if statement.finalbody and block_exits(statement.finalbody):
                         return True
