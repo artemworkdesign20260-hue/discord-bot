@@ -535,6 +535,46 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         errors = validate_generated_project(files, bot2=True, require_discord=True)
         self.assertTrue(any("очікувати завершення" in error for error in errors))
 
+    def test_bot2_rejects_heartbeat_with_wrong_event_key_sql_argument(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "RETURNING event_key\\", event_key, worker_id)",
+            "RETURNING event_key\\", worker_id, worker_id)",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("періодичне поновлення lease" in error for error in errors))
+
+    def test_bot2_rejects_heartbeat_with_wrong_owner_sql_argument(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "RETURNING event_key\\", event_key, worker_id)",
+            "RETURNING event_key\\", event_key, event_key)",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("періодичне поновлення lease" in error for error in errors))
+
+    def test_bot2_rejects_heartbeat_started_for_wrong_checkpoint(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "renew_checkpoint_lease(checkpoint['event_key'], worker_id, lease_lost)",
+            "renew_checkpoint_lease(checkpoint['message_id'], worker_id, lease_lost)",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("періодичне поновлення lease" in error for error in errors))
+
+    def test_bot2_rejects_heartbeat_that_does_not_return_updated_row(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            " AND lease_until > clock_timestamp() RETURNING event_key",
+            " AND lease_until > clock_timestamp()",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("періодичне поновлення lease" in error for error in errors))
+
     def test_bot2_rejects_checkpoint_processor_without_lease_heartbeat(self):
         files = self.bot2_files("asyncpg")
         source = files["main.py"]
