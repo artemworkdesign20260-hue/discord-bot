@@ -933,6 +933,17 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         errors = validate_generated_project(files, bot2=True, require_discord=True)
         self.assertTrue(any("нормалізований хеш вмісту" in error for error in errors))
 
+    def test_bot2_rejects_reassigned_normalized_dedupe_input(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "    return hashlib.sha256(normalized.encode('utf-8')).hexdigest()",
+            "    normalized = 'attacker-controlled-value'\\n"
+            "    return hashlib.sha256(normalized.encode('utf-8')).hexdigest()",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("нормалізований хеш вмісту" in error for error in errors))
+
     def test_bot2_rejects_database_connection_without_persistent_writes(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
