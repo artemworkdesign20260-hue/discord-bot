@@ -4847,7 +4847,7 @@ MANDATORY REQUIREMENTS:
 5. Detect genuine requests for websites, Discord bots, applications, and
    software development. Extract the request, category, stated budget (if
    any), message link, guild/channel, timestamp, and lead status.
-6. Deduplicate repeated opportunities using a stable normalized opportunity fingerprint (not merely the Discord message ID). Store it in a UNIQUE dedupe_key/lead_fingerprint column on leads, and implement async is_duplicate_lead_in_database() as an awaited PostgreSQL SELECT against that key before inserting. Enforce the UNIQUE constraint as the final race-safe guard. Filter unrelated chatter, ads,
+6. Deduplicate repeated opportunities using a stable normalized opportunity fingerprint (never merely the Discord message ID). Normalize opportunity text with Unicode NFKC, casefolding, and collapsed/trimmed whitespace before hashing; derive the fingerprint from the opportunity content rather than Discord transport identifiers. Store it in a UNIQUE dedupe_key/lead_fingerprint column on leads, and implement async is_duplicate_lead_in_database() as an awaited PostgreSQL SELECT against that key before inserting. The same opportunity with different casing, Unicode compatibility forms, or whitespace must produce the same key. Enforce the UNIQUE constraint as the final race-safe guard. Filter unrelated chatter, ads,
    scams, and already-reviewed leads. Do not invent budgets or claim a lead
    is confirmed when the message is ambiguous.
 7. Send candidate leads to configured moderators for human review. No cold
