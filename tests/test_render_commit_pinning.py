@@ -237,6 +237,30 @@ class RenderCommitPinningTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(second["commit"]["id"], SHA)
         self.assertEqual(len(session.post_calls), 1)
 
+    async def test_unknown_render_deploy_status_blocks_new_post(self):
+        session = FakeSession([
+            FakeResponse(payload={"autoDeployTrigger": "off"}),
+            FakeResponse(payload=[deploy(SHA, status="mystery_state")]),
+        ], post_response=FakeResponse(payload=deploy(SHA, status="created")))
+        trigger = load_trigger(session)
+
+        with self.assertRaisesRegex(RuntimeError, "valid deployment status"):
+            await trigger("srv-test", SHA)
+
+        self.assertEqual(session.post_calls, [])
+
+    async def test_queued_exact_commit_is_reused_without_duplicate_post(self):
+        session = FakeSession([
+            FakeResponse(payload={"autoDeployTrigger": "off"}),
+            FakeResponse(payload=[deploy(SHA, status="queued")]),
+        ])
+        trigger = load_trigger(session)
+
+        result = await trigger("srv-test", SHA)
+
+        self.assertEqual(result["status"], "queued")
+        self.assertEqual(session.post_calls, [])
+
     async def test_invalid_sha_fails_before_network(self):
         session = FakeSession([])
         trigger = load_trigger(session)
