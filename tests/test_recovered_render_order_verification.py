@@ -429,6 +429,7 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(pool.connection.executed[0][1], (
             3001, "54321.0", "srv_generated_1",
             "https://generated.example.onrender.com",
+            "\\u2063grox-completion:3001\\u2063",
         ))
         self.assertEqual(notifications, ["completed 3001"])
 
