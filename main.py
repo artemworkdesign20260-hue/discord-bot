@@ -9294,10 +9294,20 @@ def validate_generated_project(
                     if owner_match is not None and len(node.args) > int(owner_match.group(1))
                     else None
                 )
+                heartbeat_set_match = re.search(
+                    r"\bset\b(.*?)(?:\bwhere\b)",
+                    heartbeat_sql,
+                    re.IGNORECASE | re.DOTALL,
+                )
                 if (
                     heartbeat_sql
-                     and re.search(r"\bupdate\s+processing_checkpoints\b", heartbeat_sql, re.IGNORECASE)
-                    and re.search(r"\bset\b[^;]*\blease_until\s*=", heartbeat_sql, re.IGNORECASE)
+                    and re.search(r"\bupdate\s+processing_checkpoints\b", heartbeat_sql, re.IGNORECASE)
+                    and heartbeat_set_match is not None
+                    and re.search(
+                        r"\blease_until\s*=\s*clock_timestamp\s*\(\s*\)\s*\+",
+                        heartbeat_set_match.group(1),
+                        re.IGNORECASE,
+                    )
                     and event_match is not None
                     and owner_match is not None
                     and re.search(r"\bstate\s*=\s*'processing'", heartbeat_sql, re.IGNORECASE)
