@@ -9388,21 +9388,34 @@ def validate_generated_project(
             and node.func.attr == "sleep"
             for node in heartbeat_nodes
         )
-        # A heartbeat must actually await its delay inside the renewal loop.
-        # Merely calling asyncio.sleep() creates an un-awaited coroutine and
-        # can turn the loop into a tight database-query spin.
+        # The delay must be awaited as a direct loop-body statement before
+        # the renewal query. A sleep hidden only in an error handler still
+        # allows the successful path to spin on PostgreSQL without a pause.
         heartbeat_sleep_within_safe_window = any(
             isinstance(loop_node, (ast.While, ast.AsyncFor, ast.For))
+            and (
+                renewal_indices := [
+                    index for index, statement in enumerate(loop_node.body)
+                    if any(
+                        isinstance(child, ast.Call)
+                        and isinstance(child.func, ast.Attribute)
+                        and child.func.attr == "fetchrow"
+                        for child in ast.walk(statement)
+                    )
+                ]
+            )
             and any(
-                isinstance(node, ast.Await)
-                and isinstance(node.value, ast.Call)
-                and isinstance(node.value.func, ast.Attribute)
-                and node.value.func.attr == "sleep"
-                and node.value.args
-                and isinstance(node.value.args[0], ast.Constant)
-                and isinstance(node.value.args[0].value, (int, float))
-                and 0 < node.value.args[0].value <= 60
-                for node in reachable_executable_nodes(loop_node)
+                index < min(renewal_indices)
+                and isinstance(statement, ast.Expr)
+                and isinstance(statement.value, ast.Await)
+                and isinstance(statement.value.value, ast.Call)
+                and isinstance(statement.value.value.func, ast.Attribute)
+                and statement.value.value.func.attr == "sleep"
+                and statement.value.value.args
+                and isinstance(statement.value.value.args[0], ast.Constant)
+                and isinstance(statement.value.value.args[0].value, (int, float))
+                and 0 < statement.value.value.args[0].value <= 60
+                for index, statement in enumerate(loop_node.body)
             )
             for loop_node in heartbeat_nodes
             if isinstance(loop_node, (ast.While, ast.AsyncFor, ast.For))
