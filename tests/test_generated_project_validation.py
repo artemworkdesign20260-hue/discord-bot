@@ -476,8 +476,8 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_bot2_rejects_new_checkpoint_marked_processed_immediately(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
-            "VALUES ($1, $2, 'pending', NULL, NULL)",
-            "VALUES ($1, 'processed', NULL, NULL)",
+            "VALUES ($1, $2, $3, $4, $5, 'pending', NULL, NULL)",
+            "VALUES ($1, $2, $3, $4, $5, 'processed', NULL, NULL)",
             1,
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
@@ -664,7 +664,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_bot2_rejects_checkpoint_schema_without_recoverable_payload(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
-            "processing_checkpoints (event_key TEXT PRIMARY KEY, content TEXT NOT NULL, state TEXT NOT NULL",
+            "processing_checkpoints (event_key TEXT PRIMARY KEY, guild_id BIGINT NOT NULL, channel_id BIGINT NOT NULL, message_id BIGINT NOT NULL, content TEXT NOT NULL, state TEXT NOT NULL",
             "processing_checkpoints (event_key TEXT PRIMARY KEY, state TEXT NOT NULL",
             1,
         )
@@ -674,8 +674,8 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_bot2_rejects_recovery_query_that_drops_event_payload(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
-            "SELECT event_key, content FROM processing_checkpoints",
-            "SELECT event_key FROM processing_checkpoints",
+            "SELECT event_key, guild_id, channel_id, message_id, content FROM processing_checkpoints",
+            "SELECT event_key, guild_id, channel_id, message_id FROM processing_checkpoints",
             1,
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
@@ -2224,19 +2224,16 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         files = self.bot2_files("asyncpg")
         lines = files["main.py"].splitlines(keepends=True)
         lead_line = next(line for line in lines if "INSERT INTO leads" in line)
-        checkpoint_line = next(line for line in lines if "INSERT INTO processing_checkpoints" in line and "message.content" in line)
-        lines = [line for line in lines if line not in {lead_line, checkpoint_line}]
+        lines = [line for line in lines if line != lead_line]
         processor_index = next(i for i, line in enumerate(lines) if line.startswith("async def process_checkpoint("))
-        transaction_index = next(
+        return_index = next(
             i for i in range(processor_index, len(lines))
-            if "async with connection.transaction():" in lines[i]
+            if lines[i].strip() == "return checkpoint"
         )
-        lines.insert(transaction_index + 1, "                pass" + chr(10))
-        persistence_index = next(i for i, line in enumerate(lines) if line.startswith("async def persist_review_decision("))
-        lines[persistence_index + 1:persistence_index + 1] = [
-            "    " + lead_line.lstrip(),
-            "    " + checkpoint_line.lstrip(),
-        ]
+        lines.insert(
+            return_index,
+            "        " + lead_line.lstrip().replace("connection.execute", "pool.execute"),
+        )
         files["main.py"] = "".join(lines)
         errors = validate_generated_project(files, bot2=True, require_discord=True)
         self.assertTrue(any("транзакції" in error for error in errors))
@@ -2264,7 +2261,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         )
         lines[transaction_index:transaction_index + 1] = [
             "                async def deferred_writes():" + chr(10),
-            "    " + lead_line,
+            "                    " + lead_line.lstrip(),
         ]
         files["main.py"] = "".join(lines)
         errors = validate_generated_project(files, bot2=True, require_discord=True)
