@@ -7650,8 +7650,51 @@ def validate_generated_project(
                                 return resolved
             return ""
 
+        # Only count database writes in functions reachable from application
+        # entrypoints/event handlers. Unused sample SQL or dead helper functions
+        # must not satisfy the persistence contract.
+        storage_functions = {
+            node.name: node
+            for node in ast.walk(main_tree_for_storage)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        }
+        roots = {
+            name for name in storage_functions
+            if name in {"main", "on_message"}
+        }
+        for function in storage_functions.values():
+            for decorator in function.decorator_list:
+                candidate = decorator.func if isinstance(decorator, ast.Call) else decorator
+                if isinstance(candidate, ast.Attribute) and candidate.attr in {"event", "command"}:
+                    roots.add(function.name)
+        reachable = set()
+        pending = list(roots)
+        while pending:
+            function_name = pending.pop()
+            if function_name in reachable:
+                continue
+            reachable.add(function_name)
+            function = storage_functions.get(function_name)
+            if function is None:
+                continue
+            for call in ast.walk(function):
+                if (
+                    isinstance(call, ast.Call)
+                    and isinstance(call.func, ast.Name)
+                    and call.func.id in storage_functions
+                    and call.func.id not in reachable
+                ):
+                    pending.append(call.func.id)
+
+        reachable_node_ids = {
+            id(node)
+            for name in reachable
+            for node in ast.walk(storage_functions[name])
+        }
         executed_sql = []
         for candidate in ast.walk(main_tree_for_storage):
+            if id(candidate) not in reachable_node_ids:
+                continue
             if not isinstance(candidate, ast.Call) or not isinstance(candidate.func, ast.Attribute):
                 continue
             if candidate.func.attr not in {"execute", "executemany"}:
