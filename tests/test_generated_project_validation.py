@@ -448,11 +448,11 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_bot2_nested_same_name_function_does_not_shadow_recovery_helper(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] += (
-            "\\ndef unrelated_wrapper():\\n"
-            "    async def recover_incomplete_checkpoints():\\n"
-            "        return None\\n"
-            "    async def process_checkpoint(checkpoint):\\n"
-            "        return None\\n"
+            "\ndef unrelated_wrapper():\n"
+            "    async def recover_incomplete_checkpoints():\n"
+            "        return None\n"
+            "    async def process_checkpoint(checkpoint):\n"
+            "        return None\n"
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
         self.assertFalse(any("recover_incomplete_checkpoints" in error for error in errors))
