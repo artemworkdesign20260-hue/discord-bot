@@ -8149,6 +8149,17 @@ def validate_generated_project(
             for sql in startup_sql
         )
 
+        has_expired_checkpoint_recovery_filter = any(
+            re.search(r"\\bselect\\b", sql)
+            and re.search(r"\\bfrom\\s+processing_checkpoints\\b", sql)
+            and re.search(r"\\bwhere\\b", sql)
+            and "pending" in sql.casefold()
+            and "processing" in sql.casefold()
+            and re.search(r"\\blease_until\\s+is\\s+null", sql, re.IGNORECASE)
+            and re.search(r"\\blease_until\\s*(?:<=|<)\\s*clock_timestamp\\s*\\(\\s*\\)", sql, re.IGNORECASE)
+            for sql in startup_sql
+        )
+
         checkpoint_payload_columns = {"content", "payload", "message_content", "event_payload"}
         required_checkpoint_identity_columns = {"guild_id", "channel_id", "message_id"}
         has_checkpoint_identity_columns = any(
@@ -9288,6 +9299,10 @@ def validate_generated_project(
         if not has_startup_checkpoint_recovery:
             errors.append(
                 "Bot 2 має під час запуску знаходити незавершені processing_checkpoints для безпечного відновлення після перезапуску."
+            )
+        elif not has_expired_checkpoint_recovery_filter:
+            errors.append(
+                "recover_incomplete_checkpoints() має вибирати pending checkpoint і лише processing checkpoint із відсутньою або простроченою lease, а не сканувати активні lease."
             )
         if recovery_holds_pool_connection_during_replay:
             errors.append(
