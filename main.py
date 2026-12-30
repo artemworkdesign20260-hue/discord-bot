@@ -9000,13 +9000,33 @@ def validate_generated_project(
                         for item in context.items
                     )
                     if transaction_context:
+                        transaction_connection_names = {
+                            item.context_expr.func.value.id
+                            for item in context.items
+                            if isinstance(item.context_expr, ast.Call)
+                            and isinstance(item.context_expr.func, ast.Attribute)
+                            and item.context_expr.func.attr == "transaction"
+                            and isinstance(item.context_expr.func.value, ast.Name)
+                        }
+                        awaited_transaction_call_ids = {
+                            id(awaited.value)
+                            for awaited in ast.walk(context)
+                            if isinstance(awaited, ast.Await)
+                            and isinstance(awaited.value, ast.Call)
+                        }
                         transaction_sql = []
                         pending_nodes = list(context.body)
                         while pending_nodes:
                             node = pending_nodes.pop()
                             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
                                 continue
-                            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+                            if (
+                                isinstance(node, ast.Call)
+                                and isinstance(node.func, ast.Attribute)
+                                and isinstance(node.func.value, ast.Name)
+                                and node.func.value.id in transaction_connection_names
+                                and id(node) in awaited_transaction_call_ids
+                            ):
                                 if node.func.attr in {"execute", "executemany"}:
                                     sql_node = node.args[0] if node.args else next(
                                         (keyword.value for keyword in node.keywords if keyword.arg in {"query", "sql"}),
