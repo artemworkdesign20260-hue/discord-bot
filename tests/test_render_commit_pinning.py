@@ -61,9 +61,29 @@ class FakeSession:
         return self.post_response
 
 
+class FakeTransaction:
+    def __init__(self, connection):
+        self.connection = connection
+
+    async def __aenter__(self):
+        self.connection.transaction_started += 1
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        self.connection.transaction_finished += 1
+        self.connection.transaction_error = exc_type is not None
+        return False
+
+
 class FakeConnection:
     def __init__(self):
         self.execute_calls = []
+        self.transaction_started = 0
+        self.transaction_finished = 0
+        self.transaction_error = False
+
+    def transaction(self):
+        return FakeTransaction(self)
 
     async def execute(self, query, *args):
         self.execute_calls.append((query, args))
@@ -152,9 +172,11 @@ class RenderCommitPinningTests(unittest.IsolatedAsyncioTestCase):
 
         await trigger("srv-test", SHA)
 
-        self.assertEqual(len(pool.connection.execute_calls), 2)
-        self.assertIn("pg_advisory_lock", pool.connection.execute_calls[0][0])
-        self.assertIn("pg_advisory_unlock", pool.connection.execute_calls[1][0])
+        self.assertEqual(len(pool.connection.execute_calls), 1)
+        self.assertIn("pg_advisory_xact_lock", pool.connection.execute_calls[0][0])
+        self.assertEqual(pool.connection.transaction_started, 1)
+        self.assertEqual(pool.connection.transaction_finished, 1)
+        self.assertFalse(pool.connection.transaction_error)
         self.assertEqual(
             pool.connection.execute_calls[0][1],
             ("grox:render-deploy:srv-test",),
@@ -171,8 +193,11 @@ class RenderCommitPinningTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(RuntimeError, "duplicate"):
             await trigger("srv-test", SHA)
 
-        self.assertEqual(len(pool.connection.execute_calls), 2)
-        self.assertIn("pg_advisory_unlock", pool.connection.execute_calls[-1][0])
+        self.assertEqual(len(pool.connection.execute_calls), 1)
+        self.assertIn("pg_advisory_xact_lock", pool.connection.execute_calls[0][0])
+        self.assertEqual(pool.connection.transaction_started, 1)
+        self.assertEqual(pool.connection.transaction_finished, 1)
+        self.assertTrue(pool.connection.transaction_error)
         self.assertEqual(session.post_calls, [])
 
     async def test_missing_database_blocks_render_deploy(self):
