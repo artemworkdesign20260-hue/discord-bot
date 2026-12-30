@@ -2701,6 +2701,45 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             for error in errors
         ))
 
+    def test_bot2_rejects_unawaited_message_checkpoint_persistence(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "await persist_message_and_checkpoint(message)",
+            "persist_message_and_checkpoint(message)",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any(
+            "on_message() має викликати persist_message_and_checkpoint()" in error
+            for error in errors
+        ))
+
+    def test_bot2_rejects_unawaited_checkpoint_processing(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "await process_checkpoint({'event_key': str(message.id)",
+            "process_checkpoint({'event_key': str(message.id)",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any(
+            "persist_message_and_checkpoint() має викликати process_checkpoint()" in error
+            for error in errors
+        ))
+
+    def test_bot2_rejects_unawaited_recovery_replay(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "await process_checkpoint(checkpoint)",
+            "process_checkpoint(checkpoint)",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any(
+            "recover_incomplete_checkpoints() має викликати process_checkpoint()" in error
+            for error in errors
+        ))
+
     def test_bot2_rejects_recovery_without_replaying_checkpoints(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
