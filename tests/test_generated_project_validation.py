@@ -252,6 +252,10 @@ class GeneratedProjectValidationTests(unittest.TestCase):
                 "        return checkpoint\n"
                 "    finally:\n"
                 "        heartbeat.cancel()\n"
+                "        try:\n"
+                "            await heartbeat\n"
+                "        except asyncio.CancelledError:\n"
+                "            pass\n"
             )
             files["requirements.txt"] += "asyncpg==0.31.0\n"
         else:
@@ -505,6 +509,16 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         files["main.py"] = "".join(lines)
         errors = validate_generated_project(files, bot2=True, require_discord=True)
         self.assertTrue(any("захоплення повернуло None" in error for error in errors))
+
+    def test_bot2_rejects_heartbeat_task_not_awaited_during_cleanup(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "await heartbeat",
+            "pass  # heartbeat task is not awaited",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("очікувати завершення" in error for error in errors))
 
     def test_bot2_rejects_checkpoint_processor_without_lease_heartbeat(self):
         files = self.bot2_files("asyncpg")
