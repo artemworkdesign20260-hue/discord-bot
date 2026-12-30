@@ -108,6 +108,8 @@ class OrderErrorMetadataTests(unittest.TestCase):
         )
         body = ast.get_source_segment(source_path.read_text(encoding="utf-8"), process_order)
         self.assertIn('if order.status != "INTERRUPTED":', body)
+        self.assertIn('if order.status == "INTERRUPTED":', body)
+        self.assertIn("не створюватиме дублікат", body)
         self.assertIn('order.status = "INTERRUPTED"', source_path.read_text(encoding="utf-8"))
         self.assertIn("status = 'INTERRUPTED'", source_path.read_text(encoding="utf-8"))
 
