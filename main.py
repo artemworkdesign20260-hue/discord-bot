@@ -7831,6 +7831,9 @@ def validate_generated_project(
         deduplicator_call_lines = []
         checkpoint_completion_update_lines = []
         checkpoint_claim_lines = []
+        checkpoint_completion_owner_parameters = []
+        checkpoint_claim_owner_parameters = []
+        checkpoint_claim_guard_lines = []
         checkpoint_processor_calls_classifier = False
         checkpoint_processor_calls_deduplicator = False
         checkpoint_processor_marks_processed = False
@@ -7839,6 +7842,30 @@ def validate_generated_project(
         if checkpoint_processor is not None:
             processor_nodes = list(executable_nodes(checkpoint_processor))
             for candidate in processor_nodes:
+                if isinstance(candidate, ast.If):
+                    test = candidate.test
+                    if (
+                        isinstance(test, ast.Compare)
+                        and isinstance(test.left, ast.Name)
+                        and test.left.id == "claim"
+                        and len(test.ops) == 1
+                        and isinstance(test.ops[0], ast.Is)
+                        and len(test.comparators) == 1
+                        and isinstance(test.comparators[0], ast.Constant)
+                        and test.comparators[0].value is None
+                    ):
+                        pending_guard_nodes = list(candidate.body)
+                        has_early_return = False
+                        while pending_guard_nodes:
+                            guard_node = pending_guard_nodes.pop()
+                            if isinstance(guard_node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                                continue
+                            if isinstance(guard_node, ast.Return):
+                                has_early_return = True
+                                break
+                            pending_guard_nodes.extend(ast.iter_child_nodes(guard_node))
+                        if has_early_return:
+                            checkpoint_claim_guard_lines.append(candidate.lineno)
                 if isinstance(candidate, ast.Call) and isinstance(candidate.func, ast.Name):
                     if candidate.func.id == "classify_lead":
                         classifier_call_lines.append(candidate.lineno)
@@ -7854,8 +7881,10 @@ def validate_generated_project(
                         None,
                     )
                     sql = static_sql(sql_node) if sql_node is not None else None
+                    claim_owner_match = re.search(r"\blease_owner\s*=\s*\$(\d+)", sql, re.IGNORECASE) if sql else None
                     if (
                         sql
+                        and claim_owner_match
                         and re.search(r"\bupdate\s+processing_checkpoints\b", sql)
                         and re.search(r"\bset\b[^;]*\bstate\s*=\s*'processing'", sql, re.IGNORECASE)
                         and re.search(r"\bwhere\b[^;]*\bevent_key\b", sql)
@@ -7865,6 +7894,7 @@ def validate_generated_project(
                         and re.search(r"\breturning\s+event_key\b", sql, re.IGNORECASE)
                     ):
                         checkpoint_claim_lines.append(candidate.lineno)
+                        checkpoint_claim_owner_parameters.append(int(claim_owner_match.group(1)))
                 if not (
                     isinstance(candidate, ast.Call)
                     and isinstance(candidate.func, ast.Attribute)
@@ -7876,8 +7906,10 @@ def validate_generated_project(
                     None,
                 )
                 sql = static_sql(sql_node) if sql_node is not None else None
+                completion_owner_match = re.search(r"\blease_owner\s*=\s*\$(\d+)", sql, re.IGNORECASE) if sql else None
                 if (
                     sql
+                    and completion_owner_match
                     and re.search(r"\bupdate\s+processing_checkpoints\b", sql)
                     and re.search(r"\bset\b[^;]*\bstate\s*=", sql)
                     and re.search(r"""['"](?:processed|completed|done)['"]""", sql, re.IGNORECASE)
@@ -7885,6 +7917,7 @@ def validate_generated_project(
                     and re.search(r"\blease_owner\s*=\s*\$\d+", sql, re.IGNORECASE)
                 ):
                     checkpoint_completion_update_lines.append(candidate.lineno)
+                    checkpoint_completion_owner_parameters.append(int(completion_owner_match.group(1)))
             if checkpoint_claim_lines:
                 claim_line = min(checkpoint_claim_lines)
                 checkpoint_processor_has_atomic_claim = True
@@ -8062,6 +8095,21 @@ def validate_generated_project(
         if checkpoint_processor_exists and checkpoint_processor_has_atomic_claim and not checkpoint_claim_precedes_processing:
             errors.append(
                 "process_checkpoint(checkpoint) має захопити контрольну точку з lease_owner до класифікації та перевірки дублікатів."
+            )
+        if checkpoint_processor_exists and checkpoint_processor_has_atomic_claim and (
+            not checkpoint_claim_guard_lines
+            or min(checkpoint_claim_guard_lines) >= min(classifier_call_lines or [float("inf")])
+        ):
+            errors.append(
+                "process_checkpoint(checkpoint) має припиняти обробку через return, якщо атомарне захоплення повернуло None."
+            )
+        if checkpoint_processor_exists and checkpoint_completion_update_lines and (
+            not checkpoint_claim_owner_parameters
+            or not checkpoint_completion_owner_parameters
+            or checkpoint_claim_owner_parameters[0] != checkpoint_completion_owner_parameters[0]
+        ):
+            errors.append(
+                "process_checkpoint(checkpoint) має використовувати той самий параметр lease_owner під час захоплення та завершення контрольної точки."
             )
         if checkpoint_processor_exists and (
             not checkpoint_processor_calls_classifier
