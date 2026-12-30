@@ -486,5 +486,24 @@ class SandboxDispatchTests(unittest.IsolatedAsyncioTestCase):
             )
 
 
+
+
+class SandboxWorkflowSupplyChainTests(unittest.TestCase):
+    def test_external_actions_are_pinned_to_full_commit_shas(self):
+        from pathlib import Path
+        import re
+
+        workflow = (
+            Path(__file__).resolve().parents[1]
+            / ".github"
+            / "workflows"
+            / "grox-sandbox-self-test.yml"
+        ).read_text(encoding="utf-8")
+        action_refs = re.findall(r"^\\s*uses:\\s*([^\\s]+)", workflow, re.MULTILINE)
+        self.assertTrue(action_refs)
+        for action_ref in action_refs:
+            with self.subTest(action_ref=action_ref):
+                self.assertRegex(action_ref, r"^[^@]+@[a-f0-9]{40}$")
+
 if __name__ == "__main__":
     unittest.main()
