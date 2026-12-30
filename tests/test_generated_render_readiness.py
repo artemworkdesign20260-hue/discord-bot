@@ -243,20 +243,20 @@ class GeneratedRenderReadinessTests(unittest.TestCase):
 
     def test_rejects_live_deploy_for_a_different_commit_before_health_check(self):
         result, calls, notifications = self.run_readiness(
-            [deploy_response("live", commit_sha="b" * 40) for _ in range(10)]
+            [deploy_response("live", commit_sha="b" * 40)]
         )
 
         self.assertFalse(result)
-        self.assertEqual(len(calls), 10)
+        self.assertEqual(len(calls), 1)
         self.assertIn("SHA коміту", notifications[-1])
 
     def test_rejects_live_deploy_without_commit_identity(self):
         result, calls, notifications = self.run_readiness(
-            [FakeResponse(payload=[{"deploy": {"status": "live"}}]) for _ in range(10)]
+            [FakeResponse(payload=[{"deploy": {"status": "live"}}])]
         )
 
         self.assertFalse(result)
-        self.assertEqual(len(calls), 10)
+        self.assertEqual(len(calls), 1)
         self.assertIn("SHA коміту", notifications[-1])
 
     def test_terminal_render_deploy_failure_stops_before_health_request(self):
