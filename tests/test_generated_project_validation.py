@@ -141,7 +141,8 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "async def on_message(message):\n"
             "    if not meets_minimum_member_filter(message.guild.member_count):\n"
             "        return\n"
-            "    print(message.content)\n"
+            "    await persist_lead(message)\n"
+            "    await persist_checkpoint(message)\n"
             "@bot.tree.command(name='approve_lead')\n"
             "async def approve_lead(interaction):\n"
             "    if not is_authorized_moderator(\n"
@@ -152,6 +153,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "        interaction.user.guild_permissions.administrator,\n"
             "    ):\n"
             "        return\n"
+            "    await persist_review_decision(interaction)\n"
             "    return True\n"
         )
         extra += (
@@ -198,10 +200,17 @@ class GeneratedProjectValidationTests(unittest.TestCase):
                 "async def connect_database():\n"
                 "    pool = await asyncpg.create_pool(DATABASE_URL)\n"
                 "    async with pool.acquire() as connection:\n"
-                "        await connection.execute('CREATE TABLE IF NOT EXISTS leads (lead_id TEXT PRIMARY KEY, status TEXT NOT NULL)')\n"
-                "        await connection.execute('INSERT INTO leads (lead_id, status) VALUES ($1, $2) ON CONFLICT DO NOTHING', 'fixture', 'new')\n"
-                "        await connection.execute('UPDATE leads SET status = $1 WHERE lead_id = $2', 'reviewed', 'fixture')\n"
+                "        await connection.execute('CREATE TABLE IF NOT EXISTS leads (lead_id TEXT PRIMARY KEY, status TEXT NOT NULL, review_decision TEXT, reviewed_by TEXT)')\n"
+                "        await connection.execute('CREATE TABLE IF NOT EXISTS processing_checkpoints (event_key TEXT PRIMARY KEY, state TEXT NOT NULL)')\n"
                 "    return pool\n"
+            )
+            extra += (
+                "async def persist_lead(message):\n"
+                "    await pool.execute('INSERT INTO leads (lead_id, status) VALUES ($1, $2) ON CONFLICT DO NOTHING', str(message.id), 'new')\n"
+                "async def persist_checkpoint(message):\n"
+                "    await pool.execute('INSERT INTO processing_checkpoints (event_key, state) VALUES ($1, $2) ON CONFLICT DO NOTHING', str(message.id), 'processed')\n"
+                "async def persist_review_decision(interaction):\n"
+                "    await pool.execute('UPDATE leads SET status = $1, review_decision = $2, reviewed_by = $3 WHERE lead_id = $4', 'reviewed', 'approved', str(interaction.user.id), 'fixture')\n"
             )
             files["requirements.txt"] += "asyncpg==0.31.0\n"
         else:
