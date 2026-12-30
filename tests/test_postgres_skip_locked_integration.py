@@ -185,7 +185,11 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 "'sandbox_request_id', repeat('a', 32), "
                 "'project_commit_sha', repeat('b', 40), "
                 "'project_repo_path', 'generated_projects/order_6', "
-                "'project_branch', 'generated-projects/order_6'))"
+                "'project_branch', 'generated-projects/order_6')), "
+                "(7, 'ERROR', jsonb_build_object("
+                "'error_stage', 'persist_render_identity', "
+                "'project_repo_path', 'generated_projects/order_7', "
+                "'project_branch', 'generated-projects/order_7'))"
             )
 
             quarantine_sql = production_query(
@@ -224,6 +228,19 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
             fourth_batch = await connection.fetch(quarantine_sql, 1)
             self.assertEqual([row["order_id"] for row in fourth_batch], [5])
             self.assertEqual(fourth_batch[0]["review_reason"], "invalid_render_identity")
+            fifth_batch = await connection.fetch(quarantine_sql, 1)
+            self.assertEqual([row["order_id"] for row in fifth_batch], [7])
+            self.assertEqual(
+                fifth_batch[0]["review_reason"],
+                "render_identity_persistence_incomplete",
+            )
+            error_identity_reviewed = await connection.fetchval(
+                "SELECT status = 'ERROR' "
+                "AND payload->>'render_recovery_manual_review' = 'true' "
+                "AND payload->>'render_recovery_manual_review_reason' = 'render_identity_persistence_incomplete' "
+                "FROM grox_orders WHERE order_id = 7"
+            )
+            self.assertTrue(error_identity_reviewed)
             self.assertEqual(await connection.fetch(quarantine_sql, 1), [])
             sandbox_checkpoint = await connection.fetchval(
                 "SELECT status = 'INTERRUPTED' "
@@ -247,6 +264,56 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(await connection.fetchval(pending_sql))
             await connection.execute("DELETE FROM grox_orders WHERE order_id = 3")
             self.assertFalse(await connection.fetchval(pending_sql))
+        finally:
+            await connection.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
+            await connection.close()
+
+
+    async def test_render_identity_persistence_errors_are_claimed_but_other_errors_are_not(self):
+        connection = await asyncpg.connect(os.environ["GROX_TEST_DATABASE_URL"])
+        schema = f"grox_render_identity_error_recovery_{uuid.uuid4().hex}"
+
+        try:
+            await connection.execute(f'CREATE SCHEMA "{schema}"')
+            await connection.execute(f'SET search_path TO "{schema}", public')
+            await connection.execute(
+                "CREATE TABLE grox_orders ("
+                "order_id BIGINT PRIMARY KEY, status TEXT NOT NULL, "
+                "payload JSONB NOT NULL, updated_at TIMESTAMPTZ)"
+            )
+            await connection.execute(
+                "INSERT INTO grox_orders (order_id, status, payload) VALUES "
+                "(1, 'ERROR', jsonb_build_object("
+                "'error_stage', 'persist_render_identity', "
+                "'render_service_name', 'grox-order-1-abcdef', "
+                "'project_repo_path', 'generated_projects/order_1_abcdef', "
+                "'project_branch', 'generated-projects/order_1_abcdef')), "
+                "(2, 'ERROR', jsonb_build_object("
+                "'error_stage', 'render_create', "
+                "'render_service_name', 'grox-order-2-abcdef', "
+                "'project_repo_path', 'generated_projects/order_2_abcdef', "
+                "'project_branch', 'generated-projects/order_2_abcdef')), "
+                "(3, 'INTERRUPTED', jsonb_build_object("
+                "'render_service_name', 'grox-order-3-abcdef', "
+                "'project_repo_path', 'generated_projects/order_3_abcdef', "
+                "'project_branch', 'generated-projects/order_3_abcdef'))"
+            )
+            claim_sql = production_query(
+                "recover_unlinked_render_services", "fetch"
+            )
+            rows = await connection.fetch(claim_sql, 10, 20)
+            claimed_ids = {row["order_id"] for row in rows}
+            self.assertEqual(claimed_ids, {1, 3})
+            error_claim = await connection.fetchrow(
+                "SELECT status, payload->>'render_recovery_claim_until_epoch' AS claim "
+                "FROM grox_orders WHERE order_id = 1"
+            )
+            self.assertEqual(error_claim["status"], "ERROR")
+            self.assertTrue(error_claim["claim"])
+            self.assertIsNone(await connection.fetchval(
+                "SELECT payload->>'render_recovery_claim_until_epoch' "
+                "FROM grox_orders WHERE order_id = 2"
+            ))
         finally:
             await connection.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
             await connection.close()
