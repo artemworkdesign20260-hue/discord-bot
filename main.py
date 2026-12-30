@@ -7780,6 +7780,76 @@ def validate_generated_project(
             re.search(r"\b(?:insert\s+into|update)\s+processing_checkpoints\b", sql)
             for sql in message_sql
         )
+        has_lead_idempotency = any(
+            re.search(r"\bcreate\s+table\b[^;]*\bleads\b", sql)
+            and ("primary key" in sql or "unique" in sql)
+            for sql in startup_sql
+        )
+        has_checkpoint_idempotency = any(
+            re.search(r"\bcreate\s+table\b[^;]*\bprocessing_checkpoints\b", sql)
+            and ("primary key" in sql or "unique" in sql)
+            for sql in startup_sql
+        )
+        has_idempotent_lead_insert = any(
+            re.search(r"\binsert\s+into\s+leads\b", sql)
+            and "on conflict" in sql
+            for sql in message_sql
+        )
+        has_idempotent_checkpoint_write = any(
+            re.search(r"\binsert\s+into\s+processing_checkpoints\b", sql)
+            and "on conflict" in sql
+            for sql in message_sql
+        )
+        message_reachable_names = set()
+        pending_message_names = ["on_message"]
+        while pending_message_names:
+            current_name = pending_message_names.pop()
+            if current_name in message_reachable_names:
+                continue
+            message_reachable_names.add(current_name)
+            function = storage_functions.get(current_name)
+            if function is None:
+                continue
+            for call in ast.walk(function):
+                if (
+                    isinstance(call, ast.Call)
+                    and isinstance(call.func, ast.Name)
+                    and call.func.id in storage_functions
+                    and call.func.id not in message_reachable_names
+                ):
+                    pending_message_names.append(call.func.id)
+        atomic_message_persistence = False
+        for function_name in message_reachable_names:
+            function = storage_functions.get(function_name)
+            if function is None:
+                continue
+            function_sql = []
+            for call in ast.walk(function):
+                if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Attribute):
+                    continue
+                if call.func.attr not in {"execute", "executemany"}:
+                    continue
+                sql_node = call.args[0] if call.args else next(
+                    (keyword.value for keyword in call.keywords if keyword.arg in {"query", "sql"}),
+                    None,
+                )
+                if sql_node is not None:
+                    sql = static_sql(sql_node)
+                    if sql:
+                        function_sql.append(sql)
+            has_transaction = any(
+                isinstance(call, ast.Call)
+                and isinstance(call.func, ast.Attribute)
+                and call.func.attr == "transaction"
+                for call in ast.walk(function)
+            )
+            if (
+                has_transaction
+                and any(re.search(r"\binsert\s+into\s+leads\b", sql) for sql in function_sql)
+                and any(re.search(r"\binsert\s+into\s+processing_checkpoints\b", sql) for sql in function_sql)
+            ):
+                atomic_message_persistence = True
+                break
         has_review_update = any(
             re.search(r"\bupdate\s+leads\s+set\b", sql)
             and ("review_decision" in sql or "review" in sql)
@@ -7797,6 +7867,18 @@ def validate_generated_project(
         if not has_checkpoint_table or not has_checkpoint_write:
             errors.append(
                 "Bot 2 має створювати processing_checkpoints і записувати контрольні точки з обробника повідомлень."
+            )
+        if not has_lead_idempotency or not has_checkpoint_idempotency:
+            errors.append(
+                "Таблиці leads і processing_checkpoints мають мати PRIMARY KEY або UNIQUE для захисту від дублікатів."
+            )
+        if not has_idempotent_lead_insert or not has_idempotent_checkpoint_write:
+            errors.append(
+                "Записи лідів і контрольних точок мають бути ідемпотентними через ON CONFLICT."
+            )
+        if not atomic_message_persistence:
+            errors.append(
+                "Збереження ліда й контрольної точки має виконуватися разом у транзакції обробника Discord-повідомлення."
             )
         if not has_review_update:
             errors.append(
