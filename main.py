@@ -7927,7 +7927,7 @@ def validate_generated_project(
                 isinstance(call, ast.Call)
                 and isinstance(call.func, ast.Name)
                 and call.func.id == "is_authorized_moderator"
-                for call in executable_nodes(function)
+                for call in reachable_executable_nodes(function)
             )
             and any(
                 isinstance(
@@ -8717,7 +8717,7 @@ def validate_generated_project(
             ]
             content_parameter = builder_arguments[0] if builder_arguments else None
             normalized_names = set()
-            for candidate in executable_nodes(dedupe_builder):
+            for candidate in reachable_executable_nodes(dedupe_builder):
                 value = None
                 targets = []
                 if isinstance(candidate, ast.Assign):
@@ -8769,7 +8769,7 @@ def validate_generated_project(
                 if has_casefold and has_split and has_join and has_content_input:
                     normalized_names.update(targets)
             normalized_assignment_counts = {name: 0 for name in normalized_names}
-            for candidate in executable_nodes(dedupe_builder):
+            for candidate in reachable_executable_nodes(dedupe_builder):
                 assigned_names = []
                 if isinstance(candidate, ast.Assign):
                     for target in candidate.targets:
@@ -8789,7 +8789,7 @@ def validate_generated_project(
                 bool(normalized_names)
                 and all(count == 1 for count in normalized_assignment_counts.values())
             )
-            for candidate in executable_nodes(dedupe_builder):
+            for candidate in reachable_executable_nodes(dedupe_builder):
                 if not isinstance(candidate, ast.Return) or candidate.value is None:
                     continue
                 return_nodes = list(ast.walk(candidate.value))
@@ -9207,7 +9207,7 @@ def validate_generated_project(
         def guarded_helper_calls(function_node, helper_name):
             """Accept only a negative policy check whose failure branch returns."""
             guarded = []
-            for statement in executable_nodes(function_node):
+            for statement in reachable_executable_nodes(function_node):
                 if not isinstance(statement, ast.If):
                     continue
                 condition = statement.test
