@@ -221,7 +221,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
                 "    while True:\n"
                 "        await asyncio.sleep(30)\n"
                 "        try:\n"
-                "            renewed = await pool.fetchrow(\"UPDATE processing_checkpoints SET lease_until = NOW() + INTERVAL '2 minutes' WHERE event_key = $1 AND state = 'processing' AND lease_owner = $2 RETURNING event_key\", event_key, worker_id)\n"
+                "            renewed = await pool.fetchrow(\"UPDATE processing_checkpoints SET lease_until = clock_timestamp() + INTERVAL '2 minutes' WHERE event_key = $1 AND state = 'processing' AND lease_owner = $2 AND lease_until > clock_timestamp() RETURNING event_key\", event_key, worker_id)\n"
                 "        except Exception:\n"
                 "            lease_lost.set()\n"
                 "            return\n"
@@ -230,7 +230,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
                 "            return\n"
                 "async def process_checkpoint(checkpoint):\n"
                 "    worker_id = uuid.uuid4().hex\n"
-                "    claim = await pool.fetchrow(\"UPDATE processing_checkpoints SET state = 'processing', lease_owner = $2, lease_until = NOW() + INTERVAL '2 minutes' WHERE event_key = $1 AND state IN ('pending', 'processing') AND (lease_until IS NULL OR lease_until < NOW()) RETURNING event_key\", checkpoint['event_key'], worker_id)\n"
+                "    claim = await pool.fetchrow(\"UPDATE processing_checkpoints SET state = 'processing', lease_owner = $2, lease_until = clock_timestamp() + INTERVAL '2 minutes' WHERE event_key = $1 AND state IN ('pending', 'processing') AND (lease_until IS NULL OR lease_until < clock_timestamp()) RETURNING event_key\", checkpoint['event_key'], worker_id)\n"
                 "    if claim is None:\n"
                 "        return None\n"
                 "    lease_lost = asyncio.Event()\n"
@@ -245,8 +245,8 @@ class GeneratedProjectValidationTests(unittest.TestCase):
                 "                if lease_lost.is_set():\n"
                 "                    raise RuntimeError('checkpoint lease lost')\n"
                 "                if classified and not duplicate:\n"
-                "                    await connection.execute(\"INSERT INTO leads (lead_id, status) SELECT $1, $2 WHERE EXISTS (SELECT 1 FROM processing_checkpoints WHERE event_key = $1 AND state = 'processing' AND lease_owner = $3 AND lease_until > NOW()) ON CONFLICT DO NOTHING\", checkpoint['event_key'], 'new', worker_id)\n"
-                "                completed = await connection.fetchrow(\"UPDATE processing_checkpoints SET state = 'processed' WHERE event_key = $1 AND state = 'processing' AND lease_owner = $2 AND lease_until > NOW() RETURNING event_key\", checkpoint['event_key'], worker_id)\n"
+                "                    await connection.execute(\"INSERT INTO leads (lead_id, status) SELECT $1, $2 WHERE EXISTS (SELECT 1 FROM processing_checkpoints WHERE event_key = $1 AND state = 'processing' AND lease_owner = $3 AND lease_until > clock_timestamp()) ON CONFLICT DO NOTHING\", checkpoint['event_key'], 'new', worker_id)\n"
+                "                completed = await connection.fetchrow(\"UPDATE processing_checkpoints SET state = 'processed' WHERE event_key = $1 AND state = 'processing' AND lease_owner = $2 AND lease_until > clock_timestamp() RETURNING event_key\", checkpoint['event_key'], worker_id)\n"
                 "                if completed is None:\n"
                 "                    raise RuntimeError('checkpoint lease lost before commit')\n"
                 "        return checkpoint\n"
@@ -559,7 +559,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_bot2_rejects_lead_insert_without_live_lease_guard(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
-            " WHERE EXISTS (SELECT 1 FROM processing_checkpoints WHERE event_key = $1 AND state = 'processing' AND lease_owner = $3 AND lease_until > NOW())",
+            " WHERE EXISTS (SELECT 1 FROM processing_checkpoints WHERE event_key = $1 AND state = 'processing' AND lease_owner = $3 AND lease_until > clock_timestamp())",
             "",
             1,
         )
@@ -569,18 +569,18 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_bot2_rejects_checkpoint_completion_without_live_lease_fence(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
-            "AND lease_owner = $2 AND lease_until > NOW() RETURNING event_key",
+            "AND lease_owner = $2 AND lease_until > clock_timestamp() RETURNING event_key",
             "AND lease_owner = $2 RETURNING event_key",
             1,
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
-        self.assertTrue(any("lease_until > NOW()" in error for error in errors))
+        self.assertTrue(any("чинного lease" in error or "clock_timestamp()" in error for error in errors))
 
     def test_bot2_rejects_checkpoint_completion_with_different_lease_parameter(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
-            "AND lease_owner = $2 AND lease_until > NOW() RETURNING event_key",
-            "AND lease_owner = $3 AND lease_until > NOW() RETURNING event_key",
+            "AND lease_owner = $2 AND lease_until > clock_timestamp() RETURNING event_key",
+            "AND lease_owner = $3 AND lease_until > clock_timestamp() RETURNING event_key",
             1,
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
