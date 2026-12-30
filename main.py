@@ -7749,6 +7749,22 @@ def validate_generated_project(
                     if truth is False:
                         return block_exits(statement.orelse)
                     return block_exits(statement.body) and block_exits(statement.orelse)
+                if isinstance(statement, (ast.Try, ast.TryStar)):
+                    if statement.finalbody and block_exits(statement.finalbody):
+                        return True
+                    handlers_exit = all(
+                        block_exits(handler.body) for handler in statement.handlers
+                    )
+                    body_exits = block_exits(statement.body)
+                    if body_exits and handlers_exit:
+                        return True
+                    if (
+                        not body_exits
+                        and statement.orelse
+                        and block_exits(statement.orelse)
+                        and handlers_exit
+                    ):
+                        return True
                 return False
 
             def block_exits(statements):
