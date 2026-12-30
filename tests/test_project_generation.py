@@ -205,7 +205,7 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls[1].count("import os"), 1)
         self.assertIn("ПОВНИЙ КОД main.py", calls[1])
         self.assertIn("\n@bot.event", files["main.py"])
-        self.assertNotIn("\n@bot.event", files["main.py"])
+        self.assertNotIn("\\n@bot.event", files["main.py"])
         self.assertIn(".env\n", files[".gitignore"])
         self.assertIn("__pycache__/\n", files[".gitignore"])
         self.assertNotIn("\n", files[".gitignore"])
