@@ -4860,7 +4860,7 @@ MANDATORY REQUIREMENTS:
    PostgreSQL data. Create a leads table with stable lead IDs and fields for
    status, review decision, reviewer identity, and timestamps; create a
    processing_checkpoints table with a stable event/message key and progress
-   state. Insert leads and checkpoints from the Discord message-processing
+   state. Persist the original message content or a complete recoverable event payload (including guild/channel/message identifiers needed for replay) in each checkpoint; startup recovery must SELECT that payload and pass it to process_checkpoint, never only event_key. Insert leads and checkpoints from the Discord message-processing
    path. Checkpoints must include lease_owner and lease_until fields. Claim each
    event atomically with one conditional UPDATE that moves pending or expired
    processing rows to processing, assigns a unique worker lease, and uses
