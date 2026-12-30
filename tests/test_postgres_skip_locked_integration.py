@@ -616,7 +616,9 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
             manual_review_sql = production_query(
                 "mark_recovered_order_for_manual_review", "execute"
             )
-            await connection.execute(manual_review_sql, 2, "discord_thread_not_found")
+            await connection.execute(
+                manual_review_sql, 2, "discord_thread_not_found", claimed[0]["claim_until_epoch"]
+            )
             manual_review = await connection.fetchrow(
                 "SELECT status, payload->>'recovered_verify_manual_review' AS marker, "
                 "payload->>'recovered_verify_manual_review_reason' AS reason "
