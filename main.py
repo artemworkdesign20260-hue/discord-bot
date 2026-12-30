@@ -942,6 +942,10 @@ async def recover_unlinked_render_services():
                                   AND payload->>'render_service_name' = $5::text
                                   AND payload->>'project_branch' = $6::text
                                   AND payload->>'project_repo_path' = $7::text
+                                  AND COALESCE(
+                                      payload->'render_recovery_manual_review',
+                                      'false'::jsonb
+                                  ) <> 'true'::jsonb
                                 """,
                                 row["order_id"],
                                 json.dumps(render_recovery_payload_updates(
