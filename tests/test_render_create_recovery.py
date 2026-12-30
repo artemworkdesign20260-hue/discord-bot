@@ -77,6 +77,9 @@ class FakeCreationError(Exception):
 
 
 def load_deploy_function(state, reconciliation_result=None, reconciliation_error=None, branch_matches=True):
+    async def async_branch_matches(*args):
+        return branch_matches
+
     source_path = Path(__file__).resolve().parents[1] / "main.py"
     tree = ast.parse(source_path.read_text(encoding="utf-8"))
     function = next(
@@ -113,7 +116,7 @@ def load_deploy_function(state, reconciliation_result=None, reconciliation_error
         "GITHUB_TOKEN": "test-github-token",
         "GITHUB_API_URL": "https://api.github.com",
         "RENDER_API_KEY": "test-render-key",
-        "verify_branch_commit_read_only": lambda *args: branch_matches,
+        "verify_branch_commit_read_only": async_branch_matches,
         "validate_github_repo": lambda value: value,
         "render_owner_id_from_response": lambda data: data[0]["id"],
         "build_render_service_payload": lambda **kwargs: {"autoDeployTrigger": "off", **kwargs},
@@ -176,6 +179,7 @@ class RenderCreateRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "generated_projects/order_2001_ab12cd",
             extra_env={"DISCORD_TOKEN": "not-a-real-token"},
             project_branch="generated-projects/order_2001_ab12cd",
+            project_commit_sha="a" * 40,
         )
 
         self.assertEqual(result["id"], "srv_recovered")
