@@ -407,7 +407,9 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_bot2_rejects_missing_checkpoint_processor_function(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
-            "async def process_checkpoint(checkpoint):\n    return checkpoint\n",
+            "async def process_checkpoint(checkpoint):\n"
+            "    await pool.execute(\"UPDATE processing_checkpoints SET state = 'processed' WHERE event_key = $1\", checkpoint['event_key'])\n"
+            "    return checkpoint\n",
             "",
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
