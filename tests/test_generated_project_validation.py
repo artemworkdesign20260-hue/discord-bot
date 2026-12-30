@@ -412,7 +412,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_bot2_rejects_lead_persistence_not_called_from_message_handler(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
-            "    await persist_lead(message)\n",
+            "    await persist_message_and_checkpoint(message)\n",
             "",
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
@@ -421,7 +421,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_bot2_rejects_checkpoint_write_not_called_from_message_handler(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
-            "    await persist_checkpoint(message)\n",
+            "    await persist_message_and_checkpoint(message)\n",
             "",
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
@@ -435,6 +435,24 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
         self.assertTrue(any("review_decision" in error for error in errors))
+
+    def test_bot2_rejects_nontransactional_lead_checkpoint_writes(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "        async with connection.transaction():\n",
+            "        if True:\n",
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("транзакції" in error for error in errors))
+
+    def test_bot2_rejects_non_idempotent_lead_and_checkpoint_inserts(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            " ON CONFLICT DO NOTHING",
+            "",
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("ON CONFLICT" in error for error in errors))
 
     def test_bot2_accepts_postgres_dsn_keyword(self):
         files = self.bot2_files("asyncpg")
