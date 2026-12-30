@@ -7821,17 +7821,20 @@ def validate_generated_project(
         recovery_function = storage_functions.get("recover_incomplete_checkpoints")
         checkpoint_processor = storage_functions.get("process_checkpoint")
         checkpoint_processor_exists = checkpoint_processor is not None
+        classifier_call_lines = []
+        deduplicator_call_lines = []
+        checkpoint_completion_update_lines = []
         checkpoint_processor_calls_classifier = False
         checkpoint_processor_calls_deduplicator = False
-        if checkpoint_processor is not None:
-            for candidate in executable_nodes(checkpoint_processor):
-                if not isinstance(candidate, ast.Call) or not isinstance(candidate.func, ast.Name):
-                    continue
-                checkpoint_processor_calls_classifier |= candidate.func.id == "classify_lead"
-                checkpoint_processor_calls_deduplicator |= candidate.func.id == "is_duplicate_lead"
         checkpoint_processor_marks_processed = False
         if checkpoint_processor is not None:
-            for candidate in executable_nodes(checkpoint_processor):
+            processor_nodes = list(executable_nodes(checkpoint_processor))
+            for candidate in processor_nodes:
+                if isinstance(candidate, ast.Call) and isinstance(candidate.func, ast.Name):
+                    if candidate.func.id == "classify_lead":
+                        classifier_call_lines.append(candidate.lineno)
+                    elif candidate.func.id == "is_duplicate_lead":
+                        deduplicator_call_lines.append(candidate.lineno)
                 if not (
                     isinstance(candidate, ast.Call)
                     and isinstance(candidate.func, ast.Attribute)
@@ -7845,13 +7848,21 @@ def validate_generated_project(
                 sql = static_sql(sql_node) if sql_node is not None else None
                 if (
                     sql
-                    and re.search(r"\bupdate\s+processing_checkpoints\b", sql)
-                    and re.search(r"\bset\b[^;]*\bstate\s*=", sql)
+                    and re.search(r"\\bupdate\\s+processing_checkpoints\\b", sql)
+                    and re.search(r"\\bset\\b[^;]*\\bstate\\s*=", sql)
                     and re.search(r"""['"](?:processed|completed|done)['"]""", sql, re.IGNORECASE)
-                    and re.search(r"\bwhere\b[^;]*\b(?:event_key|message_id|checkpoint_id)\b", sql)
+                    and re.search(r"\\bwhere\\b[^;]*\\b(?:event_key|message_id|checkpoint_id)\\b", sql)
                 ):
-                    checkpoint_processor_marks_processed = True
-                    break
+                    checkpoint_completion_update_lines.append(candidate.lineno)
+            if checkpoint_completion_update_lines:
+                completion_line = min(checkpoint_completion_update_lines)
+                checkpoint_processor_marks_processed = True
+                checkpoint_processor_calls_classifier = any(
+                    line < completion_line for line in classifier_call_lines
+                )
+                checkpoint_processor_calls_deduplicator = any(
+                    line < completion_line for line in deduplicator_call_lines
+                )
         replays_each_checkpoint = False
         if recovery_function is not None:
             for loop in executable_nodes(recovery_function):
