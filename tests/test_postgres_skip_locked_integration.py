@@ -963,5 +963,69 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
             await connection.close()
 
 
+    async def test_sandbox_recovery_final_update_accepts_typed_json_values(self):
+        connection = await asyncpg.connect(os.environ["GROX_TEST_DATABASE_URL"])
+        schema = f"grox_sandbox_final_update_{uuid.uuid4().hex}"
+
+        try:
+            await connection.execute(f'CREATE SCHEMA "{schema}"')
+            await connection.execute(f'SET search_path TO "{schema}", public')
+            await connection.execute(
+                "CREATE TABLE grox_orders ("
+                "order_id BIGINT PRIMARY KEY, status TEXT NOT NULL, "
+                "payload JSONB NOT NULL, updated_at TIMESTAMPTZ)"
+            )
+            request_id = "a" * 32
+            claim_until = "1234567890"
+            await connection.execute(
+                "INSERT INTO grox_orders (order_id, status, payload) VALUES "
+                "(1, 'INTERRUPTED', jsonb_build_object("
+                "'sandbox_status', 'RUNNING', "
+                "'sandbox_request_id', $1, "
+                "'render_service_name', '', "
+                "'render_service_id', '', "
+                "'sandbox_recovery_claim_until_epoch', $2))",
+                request_id,
+                claim_until,
+            )
+
+            update_sql = production_query_containing(
+                "recover_interrupted_sandbox_checkpoints",
+                "execute",
+                "'sandbox_status', $3::text",
+            )
+            result = await connection.execute(
+                update_sql,
+                1,
+                request_id,
+                "PASSED",
+                9876,
+                "https://github.com/example/repo/actions/runs/9876",
+                "sandbox_passed_after_restart_deployment_not_resumed_token_unavailable",
+                claim_until,
+            )
+            self.assertTrue(result.endswith(" 1"))
+            persisted = await connection.fetchrow(
+                "SELECT payload->>'sandbox_status' AS sandbox_status, "
+                "payload->>'sandbox_run_id' AS sandbox_run_id, "
+                "payload->>'sandbox_run_url' AS sandbox_run_url, "
+                "payload->>'sandbox_recovery_manual_review_reason' AS review_reason "
+                "FROM grox_orders WHERE order_id = 1"
+            )
+            self.assertEqual(persisted["sandbox_status"], "PASSED")
+            self.assertEqual(persisted["sandbox_run_id"], "9876")
+            self.assertEqual(
+                persisted["sandbox_run_url"],
+                "https://github.com/example/repo/actions/runs/9876",
+            )
+            self.assertEqual(
+                persisted["review_reason"],
+                "sandbox_passed_after_restart_deployment_not_resumed_token_unavailable",
+            )
+        finally:
+            await connection.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
+            await connection.close()
+
+
 if __name__ == "__main__":
     unittest.main()
