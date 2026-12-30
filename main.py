@@ -8487,22 +8487,42 @@ def validate_generated_project(
                     and child.func.value.id == "recovery_task"
                     for child in finalbody_nodes
                 )
-                awaits_recovery_task = any(
-                    isinstance(child, ast.Await)
-                    and isinstance(child.value, ast.Name)
-                    and child.value.id == "recovery_task"
-                    for child in finalbody_nodes
-                )
-                suppresses_expected_cancellation = any(
-                    isinstance(handler.type, ast.Attribute)
-                    and handler.type.attr == "CancelledError"
-                    or isinstance(handler.type, ast.Name)
-                    and handler.type.id == "CancelledError"
-                    for child in finalbody_nodes
-                    if isinstance(child, ast.Try)
-                    for handler in child.handlers
-                )
-                if cancels_recovery_task and awaits_recovery_task and suppresses_expected_cancellation:
+                awaits_recovery_task_with_cancellation_handler = False
+                for cleanup_try in finalbody_nodes:
+                    if not isinstance(cleanup_try, ast.Try):
+                        continue
+                    handles_cancellation = any(
+                        (
+                            isinstance(handler.type, ast.Attribute)
+                            and handler.type.attr == "CancelledError"
+                        )
+                        or (
+                            isinstance(handler.type, ast.Name)
+                            and handler.type.id == "CancelledError"
+                        )
+                        for handler in cleanup_try.handlers
+                    )
+                    if not handles_cancellation:
+                        continue
+                    pending_try_body = list(cleanup_try.body)
+                    while pending_try_body:
+                        protected_node = pending_try_body.pop()
+                        if isinstance(
+                            protected_node,
+                            (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda),
+                        ):
+                            continue
+                        if (
+                            isinstance(protected_node, ast.Await)
+                            and isinstance(protected_node.value, ast.Name)
+                            and protected_node.value.id == "recovery_task"
+                        ):
+                            awaits_recovery_task_with_cancellation_handler = True
+                            break
+                        pending_try_body.extend(ast.iter_child_nodes(protected_node))
+                    if awaits_recovery_task_with_cancellation_handler:
+                        break
+                if cancels_recovery_task and awaits_recovery_task_with_cancellation_handler:
                     recovery_task_cleanup_is_safe = True
                     break
         checkpoint_processor = storage_functions.get("process_checkpoint")
