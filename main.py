@@ -8154,10 +8154,15 @@ def validate_generated_project(
             and re.search(r"\bselect\b", executable_sql)
             and re.search(r"\bfrom\s+processing_checkpoints\b", executable_sql)
             and re.search(r"\bwhere\b", executable_sql)
-            and "pending" in executable_sql.casefold()
-            and "processing" in executable_sql.casefold()
-            and re.search(r"\blease_until\s+is\s+null", executable_sql, re.IGNORECASE)
-            and re.search(r"\blease_until\s*(?:<=|<)\s*clock_timestamp\s*\(\s*\)", executable_sql, re.IGNORECASE)
+            and re.search(
+                r"""\bwhere\s+state\s*=\s*['"]pending['"]\s+or\s*\(\s*state\s*=\s*['"]processing['"]\s+and\s*\(\s*lease_until\s+is\s+null\s+or\s+lease_until\s*(?:<=|<)\s*clock_timestamp\s*\(\s*\)\s*\)\s*\)""",
+                executable_sql,
+                re.IGNORECASE,
+            )
+            # Exactly two ORs: pending vs processing, then NULL vs expired.
+            # An extra disjunction could admit an active processing lease.
+            and len(re.findall(r"\bor\b", executable_sql, re.IGNORECASE))
+            == 2
             for sql in startup_sql
         )
 
