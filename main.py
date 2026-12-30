@@ -9209,6 +9209,16 @@ def validate_generated_project(
             and node.func.attr == "sleep"
             for node in heartbeat_nodes
         )
+        heartbeat_sleep_within_safe_window = any(
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "sleep"
+            and node.args
+            and isinstance(node.args[0], ast.Constant)
+            and isinstance(node.args[0].value, (int, float))
+            and 0 < node.args[0].value <= 60
+            for node in heartbeat_nodes
+        )
         heartbeat_signals_loss = any(
             isinstance(node, ast.Call)
             and isinstance(node.func, ast.Attribute)
@@ -9406,6 +9416,7 @@ def validate_generated_project(
             heartbeat_function is not None
             and heartbeat_has_loop
             and heartbeat_has_sleep
+            and heartbeat_sleep_within_safe_window
             and heartbeat_has_fenced_update
             and heartbeat_sql_binds_event_and_owner
             and heartbeat_checks_lost_lease
