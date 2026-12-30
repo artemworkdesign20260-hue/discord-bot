@@ -1,0 +1,161 @@
+import ast
+import asyncio
+import json
+from pathlib import Path
+import re
+import unittest
+
+
+SHA = "a" * 40
+
+
+class FakeResponse:
+    def __init__(self, status=200, payload=None):
+        self.status = status
+        self.payload = payload
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+    async def json(self, content_type=None):
+        return self.payload
+
+    async def text(self):
+        return json.dumps(self.payload)
+
+
+class FakeSession:
+    def __init__(self, get_responses, post_response=None):
+        self.get_responses = list(get_responses)
+        self.post_response = post_response
+        self.get_calls = []
+        self.post_calls = []
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+    def get(self, url, **kwargs):
+        self.get_calls.append((url, kwargs))
+        if not self.get_responses:
+            raise AssertionError("Unexpected GET " + url)
+        return self.get_responses.pop(0)
+
+    def post(self, url, **kwargs):
+        self.post_calls.append((url, kwargs))
+        if self.post_response is None:
+            raise AssertionError("Unexpected POST " + url)
+        return self.post_response
+
+
+class FakeAiohttp:
+    class ClientTimeout:
+        def __init__(self, total=None):
+            self.total = total
+
+    def __init__(self, session):
+        self.session = session
+
+    def ClientSession(self, timeout=None):
+        return self.session
+
+
+def load_trigger(session):
+    source_path = Path(__file__).resolve().parents[1] / "main.py"
+    tree = ast.parse(source_path.read_text(encoding="utf-8"))
+    function = next(
+        node for node in tree.body
+        if isinstance(node, ast.AsyncFunctionDef)
+        and node.name == "trigger_render_commit_deploy"
+    )
+    module = ast.Module(
+        body=[
+            ast.ImportFrom(
+                module="__future__",
+                names=[ast.alias(name="annotations")],
+                level=0,
+            ),
+            function,
+        ],
+        type_ignores=[],
+    )
+    namespace = {
+        "aiohttp": FakeAiohttp(session),
+        "asyncio": asyncio,
+        "json": json,
+        "re": re,
+        "quote": __import__("urllib.parse", fromlist=["quote"]).quote,
+        "RENDER_API_KEY": "test-key",
+    }
+    exec(compile(ast.fix_missing_locations(module), str(source_path), "exec"), namespace)
+    return namespace[function.name]
+
+
+def deploy(commit_sha, status="live"):
+    return {"deploy": {"status": status, "commit": {"id": commit_sha}}}
+
+
+class RenderCommitPinningTests(unittest.IsolatedAsyncioTestCase):
+    async def test_existing_exact_commit_is_reused_without_duplicate_deploy(self):
+        session = FakeSession([
+            FakeResponse(payload=[deploy(SHA)]),
+        ])
+        trigger = load_trigger(session)
+
+        result = await trigger("srv-test", SHA)
+
+        self.assertEqual(result["commit"]["id"], SHA)
+        self.assertEqual(session.post_calls, [])
+        self.assertEqual(len(session.get_calls), 1)
+
+    async def test_missing_exact_commit_triggers_specific_sha(self):
+        session = FakeSession(
+            [FakeResponse(payload=[deploy("b" * 40)])],
+            post_response=FakeResponse(payload=deploy(SHA, status="created")),
+        )
+        trigger = load_trigger(session)
+
+        result = await trigger("srv-test", SHA)
+
+        self.assertEqual(result["commit"]["id"], SHA)
+        self.assertEqual(len(session.post_calls), 1)
+        self.assertEqual(
+            session.post_calls[0][1]["json"],
+            {"commitId": SHA},
+        )
+        self.assertTrue(session.post_calls[0][0].endswith("/srv-test/deploys"))
+
+    async def test_ambiguous_post_is_reconciled_without_second_post(self):
+        session = FakeSession(
+            [
+                FakeResponse(payload=[]),
+                FakeResponse(payload=[deploy(SHA, status="build_in_progress")]),
+            ],
+            post_response=FakeResponse(status=503, payload={"error": "temporary"}),
+        )
+        trigger = load_trigger(session)
+
+        result = await trigger("srv-test", SHA)
+
+        self.assertEqual(result["commit"]["id"], SHA)
+        self.assertEqual(len(session.post_calls), 1)
+        self.assertEqual(len(session.get_calls), 2)
+
+    async def test_invalid_sha_fails_before_network(self):
+        session = FakeSession([])
+        trigger = load_trigger(session)
+
+        with self.assertRaises(ValueError):
+            await trigger("srv-test", "not-a-commit")
+
+        self.assertEqual(session.get_calls, [])
+        self.assertEqual(session.post_calls, [])
+
+
+if __name__ == "__main__":
+    unittest.main()
