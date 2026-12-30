@@ -9593,10 +9593,12 @@ async def on_ready():
     # If a verification task is still unwinding from a disconnect, make sure
     # it schedules one fresh pass after the gateway is ready again.
     schedule_recovered_order_verification(force_followup=True)
-    asyncio.create_task(
+    completion_retry_task = asyncio.create_task(
         run_completion_notification_retry_loop(),
         name="retry-completion-notification-outbox",
     )
+    order_tasks.add(completion_retry_task)
+    completion_retry_task.add_done_callback(order_tasks.discard)
     print(
         "========================================"
     )
