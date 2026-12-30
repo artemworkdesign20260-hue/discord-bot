@@ -8208,6 +8208,23 @@ def validate_generated_project(
             and node.func.value.id == "lease_lost"
             for node in heartbeat_nodes
         )
+        heartbeat_handles_errors = any(
+            isinstance(node, ast.Try)
+            and any(
+                any(
+                    isinstance(child, ast.Call)
+                    and isinstance(child.func, ast.Attribute)
+                    and child.func.attr == "set"
+                    and isinstance(child.func.value, ast.Name)
+                    and child.func.value.id == "lease_lost"
+                    for child in ast.walk(statement)
+                )
+                for statement in handler.body
+            )
+            for node in heartbeat_nodes
+            if isinstance(node, ast.Try)
+            for handler in node.handlers
+        )
         heartbeat_checks_lost_lease = any(
             isinstance(node, ast.If)
             and isinstance(node.test, ast.Compare)
@@ -8282,12 +8299,13 @@ def validate_generated_project(
             and heartbeat_has_sleep
             and heartbeat_has_fenced_update
             and heartbeat_checks_lost_lease
+            and heartbeat_handles_errors
             and heartbeat_signals_loss
             and processor_starts_heartbeat
             and processor_stops_heartbeat
         ):
             errors.append(
-                "Bot 2 має запускати періодичне поновлення lease через renew_checkpoint_lease(): heartbeat повинен циклічно поновлювати lease, перевіряти результат RETURNING і сигналізувати основній задачі про втрату lease, запускатися після захоплення та скасовуватися у finally."
+                "Bot 2 має запускати періодичне поновлення lease через renew_checkpoint_lease(): heartbeat повинен циклічно поновлювати lease, перевіряти RETURNING і сигналізувати про втрату lease також при помилках БД, запускатися після захоплення та скасовуватися у finally."
             )
         if checkpoint_processor_exists and checkpoint_claim_lines and (
             not checkpoint_claim_owner_values
