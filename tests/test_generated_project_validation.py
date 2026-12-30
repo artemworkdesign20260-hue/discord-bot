@@ -2939,5 +2939,17 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         self.assertTrue(any("перевіряти результат fenced UPDATE всередині тієї самої транзакції" in error for error in errors))
 
 
+    def test_bot2_rejects_unreachable_checkpoint_completion_raise(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "                    raise RuntimeError('checkpoint lease lost before commit')\\n",
+            "                    if False:\\n"
+            "                        raise RuntimeError('checkpoint lease lost before commit')\\n",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("перевіряти результат fenced UPDATE всередині тієї самої транзакції" in error for error in errors))
+
+
 if __name__ == "__main__":
     unittest.main()
