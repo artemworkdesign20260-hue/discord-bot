@@ -92,20 +92,6 @@ async def main():
     await start_health_server()
     await bot.start(os.getenv("DISCORD_TOKEN"))
 
-    def test_bot2_rejects_checkpoint_pipeline_call_in_unreachable_branch(self):
-        files = self.bot2_files("asyncpg")
-        files["main.py"] = files["main.py"].replace(
-            "    await recover_incomplete_checkpoints()\\n",
-            "    if False:\\n"
-            "        await recover_incomplete_checkpoints()\\n",
-            1,
-        )
-        errors = validate_generated_project(files, bot2=True, require_discord=True)
-        self.assertTrue(any(
-            "main() має викликати recover_incomplete_checkpoints()" in error
-            for error in errors
-        ))
-
 
 if __name__ == "__main__":
     if "--self-test" in sys.argv:
@@ -2883,6 +2869,21 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         errors = validate_generated_project(files, bot2=True, require_discord=True)
         self.assertTrue(any(
             "recover_incomplete_checkpoints() має викликати process_checkpoint()" in error
+            for error in errors
+        ))
+
+
+    def test_bot2_rejects_checkpoint_pipeline_call_in_unreachable_branch(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "    await recover_incomplete_checkpoints()\n",
+            "    if False:\n"
+            "        await recover_incomplete_checkpoints()\n",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any(
+            "main() має викликати recover_incomplete_checkpoints()" in error
             for error in errors
         ))
 
