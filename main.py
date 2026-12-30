@@ -7953,6 +7953,22 @@ def validate_generated_project(
                 checkpoint_processor_calls_deduplicator = any(
                     line < completion_line for line in deduplicator_call_lines
                 )
+        completion_without_live_lease = any(
+            isinstance(candidate, ast.Call)
+            and isinstance(candidate.func, ast.Attribute)
+            and candidate.func.attr in {"execute", "executemany"}
+            and candidate.args
+            and (sql := static_sql(candidate.args[0]))
+            and re.search(r"\\bupdate\\s+processing_checkpoints\\b", sql, re.IGNORECASE)
+            and re.search(r"\\bset\\b[^;]*\\bstate\\s*=\\s*['\\\"](?:processed|completed|done)['\\\"]", sql, re.IGNORECASE)
+            and re.search(r"\\blease_owner\\s*=\\s*\\$\\d+", sql, re.IGNORECASE)
+            and not re.search(r"\\blease_until\\s*>\\s*now\\s*\\(\\s*\\)", sql, re.IGNORECASE)
+            for candidate in processor_nodes
+        ) if checkpoint_processor is not None else False
+        if checkpoint_processor_exists and completion_without_live_lease:
+            errors.append(
+                "Завершення контрольної точки має вимагати lease_until > NOW(), щоб прострочений worker не міг позначити подію обробленою."
+            )
         replays_each_checkpoint = False
         if recovery_function is not None:
             for loop in executable_nodes(recovery_function):
