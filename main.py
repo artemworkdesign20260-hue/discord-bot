@@ -1350,7 +1350,16 @@ async def verify_recovered_render_orders():
                                 UPDATE grox_orders
                                 SET status = 'COMPLETED',
                                     payload = jsonb_set(
-                                        payload, '{status}', to_jsonb('COMPLETED'::text), true
+                                        jsonb_set(
+                                            payload,
+                                            '{status}', to_jsonb('COMPLETED'::text), true
+                                        ),
+                                        '{completion_notification_status}',
+                                        to_jsonb('pending'::text), true
+                                    ) || jsonb_build_object(
+                                        'completion_notification_marker',
+                                        $5::text,
+                                        'completion_notification_queued_at', NOW()
                                     ),
                                     updated_at = NOW()
                                 WHERE order_id = $1
@@ -1369,10 +1378,11 @@ async def verify_recovered_render_orders():
                                   AND payload->>'deployment_url' = $4
                                 """,
                                 order_id, claim_until_epoch, service_id, service_url,
+                                COMPLETION_NOTIFICATION_MARKER.format(order_id=order_id),
                             )
                         if result.endswith(" 1"):
                             order.status = "COMPLETED"
-                            await notify_order_progress(thread, completed_message(order))
+                            await deliver_completion_notification(order, thread)
                             print(
                                 f"[RENDER RECOVERY VERIFY] Order #{order_id} completed "
                                 "after Render and Discord identity verification."
@@ -2346,7 +2356,17 @@ async def save_order(order: Order):
                             'sandbox_recovery_manual_review_reason',
                                 grox_orders.payload->'sandbox_recovery_manual_review_reason',
                             'sandbox_recovery_manual_review_at',
-                                grox_orders.payload->'sandbox_recovery_manual_review_at'
+                                grox_orders.payload->'sandbox_recovery_manual_review_at',
+                            'completion_notification_status',
+                                grox_orders.payload->'completion_notification_status',
+                            'completion_notification_marker',
+                                grox_orders.payload->'completion_notification_marker',
+                            'completion_notification_queued_at',
+                                grox_orders.payload->'completion_notification_queued_at',
+                            'completion_notification_message_id',
+                                grox_orders.payload->'completion_notification_message_id',
+                            'completion_notification_sent_at',
+                                grox_orders.payload->'completion_notification_sent_at'
                             )),
                             '{status}',
                             to_jsonb(CASE
@@ -2473,6 +2493,140 @@ async def notify_order_progress(channel, message: str):
             f"[PROGRESS NOTIFICATION ERROR] {type(error).__name__}; "
             "continuing the deployment workflow."
         )
+
+
+COMPLETION_NOTIFICATION_MARKER = "\\u2063grox-completion:{order_id}\\u2063"
+completion_notification_lock = asyncio.Lock()
+
+
+async def deliver_completion_notification(order: Order, thread) -> bool:
+    """Persist a completion outbox entry and deliver it idempotently."""
+    if db_pool is None:
+        raise RuntimeError("Grox database is not initialized.")
+
+    marker = COMPLETION_NOTIFICATION_MARKER.format(order_id=order.order_id)
+    message = completed_message(order)
+    async with completion_notification_lock:
+        async with db_pool.acquire() as connection:
+            await connection.execute(
+                """
+                UPDATE grox_orders
+                SET status = 'COMPLETED',
+                    payload = jsonb_set(
+                        jsonb_set(
+                            COALESCE(payload, '{}'::jsonb),
+                            '{status}', to_jsonb('COMPLETED'::text), TRUE
+                        ),
+                        '{completion_notification_status}',
+                        to_jsonb('pending'::text), TRUE
+                    ) || jsonb_build_object(
+                        'completion_notification_marker', $2::text,
+                        'completion_notification_queued_at', NOW()
+                    ),
+                    updated_at = NOW()
+                WHERE order_id = $1
+                """,
+                order.order_id, marker,
+            )
+
+        # A previous send may have succeeded immediately before a process crash.
+        # Search recent thread history before retrying to avoid duplicate delivery.
+        try:
+            already_delivered = False
+            async for existing in thread.history(limit=100):
+                if marker in (existing.content or ""):
+                    already_delivered = True
+                    delivered_message_id = existing.id
+                    break
+            else:
+                delivered_message_id = None
+
+            if not already_delivered:
+                sent = await retry_discord_request(
+                    thread.send, f"{message}\\n\\n{marker}"
+                )
+                delivered_message_id = getattr(sent, "id", None)
+
+            async with db_pool.acquire() as connection:
+                await connection.execute(
+                    """
+                    UPDATE grox_orders
+                    SET payload = payload || jsonb_build_object(
+                        'completion_notification_status', 'sent',
+                        'completion_notification_message_id', $2::text,
+                        'completion_notification_sent_at', NOW()
+                    ),
+                    updated_at = NOW()
+                    WHERE order_id = $1
+                      AND status = 'COMPLETED'
+                      AND payload->>'completion_notification_marker' = $3
+                    """,
+                    order.order_id,
+                    str(delivered_message_id) if delivered_message_id is not None else "",
+                    marker,
+                )
+            return True
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            print(
+                f"[COMPLETION OUTBOX] Order #{order.order_id} delivery remains pending "
+                f"({type(error).__name__}); it will be retried after startup."
+            )
+            return False
+
+
+async def retry_pending_completion_notifications() -> bool:
+    """Retry durable completion notifications after gateway/database recovery."""
+    if db_pool is None or not discord_ready:
+        return False
+    async with db_pool.acquire() as connection:
+        rows = await connection.fetch(
+            """
+            SELECT order_id, payload
+            FROM grox_orders
+            WHERE status = 'COMPLETED'
+              AND payload->>'completion_notification_status' = 'pending'
+            ORDER BY order_id ASC
+            LIMIT 25
+            """
+        )
+    pending = False
+    for row in rows:
+        try:
+            payload = row["payload"]
+            if isinstance(payload, str):
+                payload = json.loads(payload)
+            if not isinstance(payload, dict):
+                continue
+            order_data = {
+                key: value for key, value in payload.items()
+                if key in Order.__dataclass_fields__
+            }
+            order = Order(**order_data)
+            thread_id = order.thread_id
+            if isinstance(thread_id, bool) or not str(thread_id or "").isdigit():
+                print(
+                    f"[COMPLETION OUTBOX] Order #{order.order_id} has no valid thread ID; "
+                    "notification remains pending for manual repair."
+                )
+                pending = True
+                continue
+            thread = await bot.fetch_channel(int(thread_id))
+            if not isinstance(thread, discord.Thread):
+                pending = True
+                continue
+            if not await deliver_completion_notification(order, thread):
+                pending = True
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            pending = True
+            print(
+                f"[COMPLETION OUTBOX] Retry failed for order #{row['order_id']} "
+                f"({type(error).__name__}); pending state preserved."
+            )
+    return pending
 
 
 async def send_chunks(channel, text: str, limit: int = 1900):
@@ -9283,6 +9437,10 @@ async def process_order(
         order.status = "COMPLETED"
         await save_order(order)
 
+        # Queue and deliver the completion notice through the durable outbox.
+        # A Discord send failure must never turn a deployed project into ERROR.
+        await deliver_completion_notification(order, thread)
+
         # ====================================================
         # SITE PREVIEW
         # ====================================================
@@ -9305,12 +9463,6 @@ async def process_order(
 
         order.status = "COMPLETED"
         await save_order(order)
-
-        await retry_discord_request(thread.send,
-            completed_message(
-                order
-            )
-        )
 
         if order.site_url:
             await retry_discord_request(thread.send,
@@ -9420,6 +9572,10 @@ async def on_ready():
     # If a verification task is still unwinding from a disconnect, make sure
     # it schedules one fresh pass after the gateway is ready again.
     schedule_recovered_order_verification(force_followup=True)
+    asyncio.create_task(
+        retry_pending_completion_notifications(),
+        name="retry-completion-notification-outbox",
+    )
     print(
         "========================================"
     )
