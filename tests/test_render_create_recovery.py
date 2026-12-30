@@ -25,9 +25,13 @@ class FakeResponse:
 
 
 class FakeSession:
-    def __init__(self, post_response=None, post_responses=None):
+    def __init__(self, post_response=None, post_responses=None, deploy_list_payload=None):
         self.post_response = post_response
         self.post_responses = list(post_responses or [])
+        self.deploy_list_payload = (
+            [{"deploy": {"id": "dep_existing", "status": "build_in_progress", "commit": {"id": "a" * 40}}}]
+            if deploy_list_payload is None else deploy_list_payload
+        )
         self.get_calls = []
         self.post_calls = []
 
@@ -39,6 +43,8 @@ class FakeSession:
 
     def get(self, url, **kwargs):
         self.get_calls.append((url, kwargs))
+        if "/deploys?" in url:
+            return FakeResponse(200, body=self.deploy_list_payload)
         return FakeResponse(200, body=[{"id": "owner_expected"}])
 
     def post(self, url, **kwargs):
@@ -214,10 +220,13 @@ class RenderCreateRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "name": "grox-order-2001-ab12cd",
         }
         deploy_body = {"id": "dep_exact", "commit": {"id": "a" * 40}}
-        session = FakeSession(post_responses=[
-            FakeResponse(status=201, body=create_body),
-            FakeResponse(status=201, body=deploy_body),
-        ])
+        session = FakeSession(
+            post_responses=[
+                FakeResponse(status=201, body=create_body),
+                FakeResponse(status=201, body=deploy_body),
+            ],
+            deploy_list_payload=[],
+        )
         state = {
             "aiohttp": FakeAiohttp(session),
             "session": session,
