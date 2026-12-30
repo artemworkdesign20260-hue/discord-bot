@@ -399,7 +399,7 @@ class RenderCommitPinningTests(unittest.IsolatedAsyncioTestCase):
         ], post_response=FakeResponse(payload=deploy(SHA, status="created")))
         trigger = load_trigger(session)
 
-        with self.assertRaisesRegex(RuntimeError, "valid deployment status or commit object"):
+        with self.assertRaisesRegex(RuntimeError, "invalid payload"):
             await trigger("srv-test", SHA)
 
         self.assertEqual(session.post_calls, [])
