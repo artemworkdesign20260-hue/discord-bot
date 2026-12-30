@@ -472,6 +472,27 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         errors = validate_generated_project(files, bot2=True, require_discord=True)
         self.assertTrue(any("атомарно захоплювати" in error for error in errors))
 
+    def test_bot2_rejects_checkpoint_processor_that_ignores_failed_claim(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "    if claim is None:\\n"
+            "        return None\\n",
+            "",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("захоплення повернуло None" in error for error in errors))
+
+    def test_bot2_rejects_checkpoint_completion_with_different_lease_parameter(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "AND lease_owner = $2",
+            "AND lease_owner = $3",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("той самий параметр lease_owner" in error for error in errors))
+
     def test_bot2_rejects_checkpoint_processor_that_skips_classification_and_deduplication(self):
         files = self.bot2_files("asyncpg")
         lines = files["main.py"].splitlines(keepends=True)
