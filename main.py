@@ -9366,23 +9366,16 @@ def validate_generated_project(
         # Check that Bot 2's durable checkpoint helpers are actually wired
         # into startup, message ingestion, and recovery—not merely defined.
         def awaited_function_calls(function_node):
-            calls = set()
-
-            def visit(node):
-                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
-                    return
-                if (
-                    isinstance(node, ast.Await)
-                    and isinstance(node.value, ast.Call)
-                    and isinstance(node.value.func, ast.Name)
-                ):
-                    calls.add(node.value.func.id)
-                for child in ast.iter_child_nodes(node):
-                    visit(child)
-
-            for statement in function_node.body:
-                visit(statement)
-            return calls
+            # Count only awaits in reachable executable code. A dead branch
+            # such as "if False: await process_checkpoint(...)" must not
+            # satisfy a required checkpoint pipeline edge.
+            return {
+                node.value.func.id
+                for node in reachable_executable_nodes(function_node)
+                if isinstance(node, ast.Await)
+                and isinstance(node.value, ast.Call)
+                and isinstance(node.value.func, ast.Name)
+            }
 
         top_level_function_nodes = {
             node.name: node
