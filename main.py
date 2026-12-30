@@ -7821,6 +7821,14 @@ def validate_generated_project(
         recovery_function = storage_functions.get("recover_incomplete_checkpoints")
         checkpoint_processor = storage_functions.get("process_checkpoint")
         checkpoint_processor_exists = checkpoint_processor is not None
+        checkpoint_processor_calls_classifier = False
+        checkpoint_processor_calls_deduplicator = False
+        if checkpoint_processor is not None:
+            for candidate in executable_nodes(checkpoint_processor):
+                if not isinstance(candidate, ast.Call) or not isinstance(candidate.func, ast.Name):
+                    continue
+                checkpoint_processor_calls_classifier |= candidate.func.id == "classify_lead"
+                checkpoint_processor_calls_deduplicator |= candidate.func.id == "is_duplicate_lead"
         checkpoint_processor_marks_processed = False
         if checkpoint_processor is not None:
             for candidate in executable_nodes(checkpoint_processor):
@@ -7995,6 +8003,13 @@ def validate_generated_project(
         if checkpoint_processor_exists and not checkpoint_processor_marks_processed:
             errors.append(
                 "process_checkpoint(checkpoint) має після успішної обробки позначати контрольну точку як processed/completed у PostgreSQL."
+            )
+        if checkpoint_processor_exists and (
+            not checkpoint_processor_calls_classifier
+            or not checkpoint_processor_calls_deduplicator
+        ):
+            errors.append(
+                "process_checkpoint(checkpoint) має реально класифікувати подію через classify_lead() і перевіряти дублікати через is_duplicate_lead() до її завершення."
             )
         if not replays_each_checkpoint:
             errors.append(
