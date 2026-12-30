@@ -8761,12 +8761,22 @@ def validate_generated_project(
                     continue
                 transaction_sql = []
                 transaction_calls = []
+                awaited_transaction_call_ids = {
+                    id(awaited.value)
+                    for awaited in ast.walk(context)
+                    if isinstance(awaited, ast.Await)
+                    and isinstance(awaited.value, ast.Call)
+                }
                 pending_transaction_nodes = list(context.body)
                 while pending_transaction_nodes:
                     child = pending_transaction_nodes.pop()
                     if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
                         continue
-                    if isinstance(child, ast.Call) and isinstance(child.func, ast.Attribute):
+                    if (
+                        isinstance(child, ast.Call)
+                        and isinstance(child.func, ast.Attribute)
+                        and id(child) in awaited_transaction_call_ids
+                    ):
                         if child.func.attr in {"execute", "executemany", "fetchrow"} and child.args:
                             query = static_sql(child.args[0])
                             if query is not None:
