@@ -7785,9 +7785,9 @@ def validate_generated_project(
             for sql in message_sql
         )
         has_startup_checkpoint_recovery = any(
-            re.search(r"\\bselect\\b", sql)
-            and re.search(r"\\bfrom\\s+processing_checkpoints\\b", sql)
-            and re.search(r"\\bwhere\\b", sql)
+            re.search(r"\bselect\b", sql)
+            and re.search(r"\bfrom\s+processing_checkpoints\b", sql)
+            and re.search(r"\bwhere\b", sql)
             and ("pending" in sql.casefold() or "processing" in sql.casefold())
             for sql in startup_sql
         )
