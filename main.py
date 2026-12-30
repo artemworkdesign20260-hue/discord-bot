@@ -9095,18 +9095,24 @@ def validate_generated_project(
             and node.func.value.id == "lease_lost"
             for node in heartbeat_nodes
         )
+        def executable_handler_nodes(handler):
+            pending = list(handler.body)
+            while pending:
+                node = pending.pop()
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                    continue
+                yield node
+                pending.extend(ast.iter_child_nodes(node))
+
         heartbeat_handles_errors = any(
             isinstance(node, ast.Try)
             and any(
-                any(
-                    isinstance(child, ast.Call)
-                    and isinstance(child.func, ast.Attribute)
-                    and child.func.attr == "set"
-                    and isinstance(child.func.value, ast.Name)
-                    and child.func.value.id == "lease_lost"
-                    for child in ast.walk(statement)
-                )
-                for statement in handler.body
+                isinstance(child, ast.Call)
+                and isinstance(child.func, ast.Attribute)
+                and child.func.attr == "set"
+                and isinstance(child.func.value, ast.Name)
+                and child.func.value.id == "lease_lost"
+                for child in executable_handler_nodes(handler)
             )
             for node in heartbeat_nodes
             if isinstance(node, ast.Try)
