@@ -638,6 +638,36 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         errors = validate_generated_project(files, bot2=True, require_discord=True)
         self.assertTrue(any("незавершені processing_checkpoints" in error for error in errors))
 
+    def test_bot2_rejects_checkpoint_schema_without_recoverable_payload(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "processing_checkpoints (event_key TEXT PRIMARY KEY, content TEXT NOT NULL, state TEXT NOT NULL",
+            "processing_checkpoints (event_key TEXT PRIMARY KEY, state TEXT NOT NULL",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("вміст події" in error for error in errors))
+
+    def test_bot2_rejects_recovery_query_that_drops_event_payload(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "SELECT event_key, content FROM processing_checkpoints",
+            "SELECT event_key FROM processing_checkpoints",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("вміст події" in error for error in errors))
+
+    def test_bot2_rejects_checkpoint_insert_that_drops_event_payload(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "processing_checkpoints (event_key, content, state, lease_owner, lease_until)",
+            "processing_checkpoints (event_key, state, lease_owner, lease_until)",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("вміст події" in error for error in errors))
+
     def test_bot2_rejects_database_connection_without_persistent_writes(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
