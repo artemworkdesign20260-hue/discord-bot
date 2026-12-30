@@ -307,7 +307,6 @@ def render_service_matches_request(
         and service.get("name") == service_name
         and service.get("ownerId") == owner_id
         and service.get("type") == "web_service"
-        and service.get("autoDeployTrigger") == "off"
         and actual_repo == expected_repo
         and service.get("branch") == branch
         and service.get("rootDir") == root_dir

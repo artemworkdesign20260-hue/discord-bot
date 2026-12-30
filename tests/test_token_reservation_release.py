@@ -92,7 +92,12 @@ class TokenReservationReleaseTests(unittest.TestCase):
 
         self.assertTrue(released)
         query, fingerprint, order_id = connection.calls[0]
-        self.assertIn("token_fingerprint = $1 AND order_id = $2", query)
+        self.assertIn("reservations.token_fingerprint = $1", query)
+        self.assertIn("reservations.order_id = $2", query)
+        self.assertIn("orders.order_id = reservations.order_id", query)
+        self.assertIn("render_service_id", query)
+        self.assertIn("DEPLOYMENT_RECOVERED", query)
+        self.assertIn("persist_render_identity", query)
         self.assertEqual(fingerprint, hashlib.sha256(token.encode("utf-8")).hexdigest())
         self.assertNotEqual(fingerprint, token)
         self.assertEqual(order_id, 1234)

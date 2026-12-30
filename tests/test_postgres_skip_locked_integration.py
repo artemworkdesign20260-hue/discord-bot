@@ -65,6 +65,59 @@ def production_query_containing(function_name, method_name, marker):
     "requires asyncpg and GROX_TEST_DATABASE_URL",
 )
 class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_token_reservation_release_is_blocked_by_render_or_uncertain_state(self):
+        connection = await asyncpg.connect(os.environ["GROX_TEST_DATABASE_URL"])
+        schema = f"grox_token_release_render_guard_{uuid.uuid4().hex}"
+
+        try:
+            await connection.execute(f'CREATE SCHEMA "{schema}"')
+            await connection.execute(f'SET search_path TO "{schema}", public')
+            await connection.execute(
+                "CREATE TABLE grox_orders ("
+                "order_id BIGINT PRIMARY KEY, status TEXT NOT NULL, payload JSONB NOT NULL)"
+            )
+            await connection.execute(
+                "CREATE TABLE grox_discord_token_reservations ("
+                "token_fingerprint TEXT PRIMARY KEY, order_id BIGINT NOT NULL, bot_id TEXT NOT NULL UNIQUE)"
+            )
+            await connection.execute(
+                "INSERT INTO grox_orders (order_id, status, payload) VALUES "
+                "(1, 'ERROR', jsonb_build_object('error_stage', 'render_create', 'render_service_id', 'srv-1')), "
+                "(2, 'ERROR', jsonb_build_object('error_stage', 'persist_render_identity')), "
+                "(3, 'INTERRUPTED', jsonb_build_object('error_stage', 'render_create')), "
+                "(4, 'ERROR', jsonb_build_object('error_stage', 'sandbox_self_test')), "
+                "(5, 'ERROR', jsonb_build_object('error_stage', 'render_create')), "
+                "(6, 'COMPLETED', jsonb_build_object('error_stage', 'render_create'))"
+            )
+            await connection.execute(
+                "INSERT INTO grox_discord_token_reservations (token_fingerprint, order_id, bot_id) VALUES "
+                "('fp1', 1, '123456789012345671'), "
+                "('fp2', 2, '123456789012345672'), "
+                "('fp3', 3, '123456789012345673'), "
+                "('fp4', 4, '123456789012345674'), "
+                "('fp5', 5, '123456789012345675'), "
+                "('fp6', 6, '123456789012345676')"
+            )
+            release_sql = production_query("release_generated_discord_token", "execute")
+            for fingerprint, order_id, expected in (
+                ("fp1", 1, "DELETE 0"),
+                ("fp2", 2, "DELETE 0"),
+                ("fp3", 3, "DELETE 0"),
+                ("fp4", 4, "DELETE 1"),
+                ("fp5", 5, "DELETE 1"),
+                ("fp6", 6, "DELETE 0"),
+            ):
+                result = await connection.execute(release_sql, fingerprint, order_id)
+                self.assertEqual(result, expected, (fingerprint, order_id))
+            remaining = await connection.fetch(
+                "SELECT order_id FROM grox_discord_token_reservations ORDER BY order_id"
+            )
+            self.assertEqual([row["order_id"] for row in remaining], [1, 2, 3, 6])
+        finally:
+            await connection.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
+            await connection.close()
+
+
     async def test_sandbox_claim_handles_malformed_and_oversized_last_checked_epochs(self):
         connection = await asyncpg.connect(os.environ["GROX_TEST_DATABASE_URL"])
         schema = f"grox_sandbox_epoch_guard_{uuid.uuid4().hex}"
@@ -185,7 +238,11 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 "'sandbox_request_id', repeat('a', 32), "
                 "'project_commit_sha', repeat('b', 40), "
                 "'project_repo_path', 'generated_projects/order_6', "
-                "'project_branch', 'generated-projects/order_6'))"
+                "'project_branch', 'generated-projects/order_6')), "
+                "(7, 'ERROR', jsonb_build_object("
+                "'error_stage', 'persist_render_identity', "
+                "'project_repo_path', 'generated_projects/order_7', "
+                "'project_branch', 'generated-projects/order_7'))"
             )
 
             quarantine_sql = production_query(
@@ -224,6 +281,19 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
             fourth_batch = await connection.fetch(quarantine_sql, 1)
             self.assertEqual([row["order_id"] for row in fourth_batch], [5])
             self.assertEqual(fourth_batch[0]["review_reason"], "invalid_render_identity")
+            fifth_batch = await connection.fetch(quarantine_sql, 1)
+            self.assertEqual([row["order_id"] for row in fifth_batch], [7])
+            self.assertEqual(
+                fifth_batch[0]["review_reason"],
+                "render_identity_persistence_incomplete",
+            )
+            error_identity_reviewed = await connection.fetchval(
+                "SELECT status = 'ERROR' "
+                "AND payload->>'render_recovery_manual_review' = 'true' "
+                "AND payload->>'render_recovery_manual_review_reason' = 'render_identity_persistence_incomplete' "
+                "FROM grox_orders WHERE order_id = 7"
+            )
+            self.assertTrue(error_identity_reviewed)
             self.assertEqual(await connection.fetch(quarantine_sql, 1), [])
             sandbox_checkpoint = await connection.fetchval(
                 "SELECT status = 'INTERRUPTED' "
@@ -247,6 +317,56 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(await connection.fetchval(pending_sql))
             await connection.execute("DELETE FROM grox_orders WHERE order_id = 3")
             self.assertFalse(await connection.fetchval(pending_sql))
+        finally:
+            await connection.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
+            await connection.close()
+
+
+    async def test_render_identity_persistence_errors_are_claimed_but_other_errors_are_not(self):
+        connection = await asyncpg.connect(os.environ["GROX_TEST_DATABASE_URL"])
+        schema = f"grox_render_identity_error_recovery_{uuid.uuid4().hex}"
+
+        try:
+            await connection.execute(f'CREATE SCHEMA "{schema}"')
+            await connection.execute(f'SET search_path TO "{schema}", public')
+            await connection.execute(
+                "CREATE TABLE grox_orders ("
+                "order_id BIGINT PRIMARY KEY, status TEXT NOT NULL, "
+                "payload JSONB NOT NULL, updated_at TIMESTAMPTZ)"
+            )
+            await connection.execute(
+                "INSERT INTO grox_orders (order_id, status, payload) VALUES "
+                "(1, 'ERROR', jsonb_build_object("
+                "'error_stage', 'persist_render_identity', "
+                "'render_service_name', 'grox-order-1-abcdef', "
+                "'project_repo_path', 'generated_projects/order_1_abcdef', "
+                "'project_branch', 'generated-projects/order_1_abcdef')), "
+                "(2, 'ERROR', jsonb_build_object("
+                "'error_stage', 'render_create', "
+                "'render_service_name', 'grox-order-2-abcdef', "
+                "'project_repo_path', 'generated_projects/order_2_abcdef', "
+                "'project_branch', 'generated-projects/order_2_abcdef')), "
+                "(3, 'INTERRUPTED', jsonb_build_object("
+                "'render_service_name', 'grox-order-3-abcdef', "
+                "'project_repo_path', 'generated_projects/order_3_abcdef', "
+                "'project_branch', 'generated-projects/order_3_abcdef'))"
+            )
+            claim_sql = production_query(
+                "recover_unlinked_render_services", "fetch"
+            )
+            rows = await connection.fetch(claim_sql, 10, 20)
+            claimed_ids = {row["order_id"] for row in rows}
+            self.assertEqual(claimed_ids, {1, 3})
+            error_claim = await connection.fetchrow(
+                "SELECT status, payload->>'render_recovery_claim_until_epoch' AS claim "
+                "FROM grox_orders WHERE order_id = 1"
+            )
+            self.assertEqual(error_claim["status"], "ERROR")
+            self.assertTrue(error_claim["claim"])
+            self.assertIsNone(await connection.fetchval(
+                "SELECT payload->>'render_recovery_claim_until_epoch' "
+                "FROM grox_orders WHERE order_id = 2"
+            ))
         finally:
             await connection.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
             await connection.close()
@@ -1080,6 +1200,61 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(persisted["status"], "DEPLOYMENT_RECOVERED")
             self.assertEqual(persisted["service_id"], "srv-1")
+        finally:
+            await connection.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
+            await connection.close()
+
+
+    async def test_render_recovery_does_not_override_concurrent_manual_review(self):
+        connection = await asyncpg.connect(os.environ["GROX_TEST_DATABASE_URL"])
+        schema = f"grox_render_recovery_manual_guard_{uuid.uuid4().hex}"
+
+        try:
+            await connection.execute(f'CREATE SCHEMA "{schema}"')
+            await connection.execute(f'SET search_path TO "{schema}", public')
+            await connection.execute(
+                "CREATE TABLE grox_orders ("
+                "order_id BIGINT PRIMARY KEY, status TEXT NOT NULL, "
+                "payload JSONB NOT NULL, updated_at TIMESTAMPTZ)"
+            )
+            await connection.execute(
+                "INSERT INTO grox_orders (order_id, status, payload) VALUES "
+                "(1, 'INTERRUPTED', jsonb_build_object("
+                "'render_service_name', 'grox-order-1-abcdef', "
+                "'project_branch', 'generated-projects/order_1_abcdef', "
+                "'project_repo_path', 'generated_projects/order_1_abcdef', "
+                "'render_service_id', '', "
+                "'render_recovery_claim_until_epoch', '200.0', "
+                "'render_recovery_manual_review', TRUE))"
+            )
+            update_sql = production_query_containing(
+                "recover_unlinked_render_services",
+                "execute",
+                "payload->>'render_recovery_claim_until_epoch' = $4::text",
+            )
+            result = await connection.execute(
+                update_sql,
+                1,
+                json.dumps({
+                    "render_service_id": "srv-1",
+                    "deployment_url": "https://service.onrender.com",
+                    "status": "DEPLOYMENT_RECOVERED",
+                }),
+                "",
+                "200.0",
+                "grox-order-1-abcdef",
+                "generated-projects/order_1_abcdef",
+                "generated_projects/order_1_abcdef",
+            )
+            self.assertTrue(result.endswith(" 0"))
+            persisted = await connection.fetchrow(
+                "SELECT status, payload->>'render_service_id' AS service_id, "
+                "payload->>'render_recovery_manual_review' AS manual_review "
+                "FROM grox_orders WHERE order_id = 1"
+            )
+            self.assertEqual(persisted["status"], "INTERRUPTED")
+            self.assertEqual(persisted["service_id"], "")
+            self.assertEqual(persisted["manual_review"], "true")
         finally:
             await connection.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
             await connection.close()

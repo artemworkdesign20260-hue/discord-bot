@@ -4,7 +4,7 @@ import unittest
 
 
 class RenderStartupRecoveryStatusTests(unittest.TestCase):
-    def test_recovery_select_only_considers_interrupted_orders(self):
+    def test_recovery_selects_interrupted_and_identity_persistence_error_orders(self):
         source_path = Path(__file__).resolve().parents[1] / "main.py"
         tree = ast.parse(source_path.read_text(encoding="utf-8"))
         function = next(
@@ -21,9 +21,14 @@ class RenderStartupRecoveryStatusTests(unittest.TestCase):
         ]
 
         self.assertTrue(sql)
-        self.assertTrue(any("WHERE status = 'INTERRUPTED'" in query for query in sql))
+        self.assertTrue(any(
+            "status = 'INTERRUPTED'" in query
+            and "status = 'ERROR'" in query
+            and "persist_render_identity" in query
+            for query in sql
+        ))
 
-    def test_recovery_update_cannot_overwrite_terminal_order_statuses(self):
+    def test_recovery_updates_only_interrupted_or_identity_persistence_errors(self):
         source_path = Path(__file__).resolve().parents[1] / "main.py"
         tree = ast.parse(source_path.read_text(encoding="utf-8"))
         function = next(
@@ -40,7 +45,12 @@ class RenderStartupRecoveryStatusTests(unittest.TestCase):
         ]
 
         self.assertTrue(sql)
-        self.assertTrue(any("AND status = 'INTERRUPTED'" in query for query in sql))
+        self.assertTrue(any(
+            "status = 'INTERRUPTED'" in query
+            and "status = 'ERROR'" in query
+            and "persist_render_identity" in query
+            for query in sql
+        ))
 
 
 if __name__ == "__main__":

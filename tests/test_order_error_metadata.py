@@ -83,8 +83,10 @@ class OrderErrorMetadataTests(unittest.TestCase):
             source_path.read_text(encoding="utf-8"),
             recovery,
         )
-        self.assertIn("WHERE status = 'INTERRUPTED'", body)
-        self.assertIn("AND status = 'INTERRUPTED'", body)
+        self.assertIn("status = 'INTERRUPTED'", body)
+        self.assertIn("status = 'ERROR'", body)
+        self.assertIn("persist_render_identity", body)
+        self.assertNotIn("status = 'COMPLETED'", body)
 
     def test_project_pipeline_has_distinct_failure_stages(self):
         source_path = Path(__file__).resolve().parents[1] / "main.py"
