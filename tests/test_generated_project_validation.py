@@ -368,8 +368,12 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             with self.subTest(delay=delay):
                 files = self.bot2_files("asyncpg")
                 files["main.py"] = files["main.py"].replace(
-                    "await asyncio.sleep(30)",
-                    f"await asyncio.sleep({delay})",
+                    "async def recover_checkpoint_loop():\\n"
+                    "    while True:\\n"
+                    "        await asyncio.sleep(30)",
+                    "async def recover_checkpoint_loop():\\n"
+                    "    while True:\\n"
+                    f"        await asyncio.sleep({delay})",
                     1,
                 )
                 errors = validate_generated_project(files, bot2=True, require_discord=True)
