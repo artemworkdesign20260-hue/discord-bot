@@ -2358,7 +2358,12 @@ async def save_order(order: Order):
                             'sandbox_recovery_manual_review_at',
                                 grox_orders.payload->'sandbox_recovery_manual_review_at',
                             'completion_notification_status',
-                                grox_orders.payload->'completion_notification_status',
+                                CASE
+                                    WHEN EXCLUDED.status = 'COMPLETED'
+                                     AND grox_orders.payload->>'completion_notification_status' IS DISTINCT FROM 'sent'
+                                        THEN to_jsonb('pending'::text)
+                                    ELSE grox_orders.payload->'completion_notification_status'
+                                END,
                             'completion_notification_marker',
                                 grox_orders.payload->'completion_notification_marker',
                             'completion_notification_queued_at',
