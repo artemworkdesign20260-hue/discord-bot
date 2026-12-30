@@ -7803,9 +7803,22 @@ def validate_generated_project(
                         )
                     if isinstance(
                         statement,
-                        (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef),
+                        (
+                            ast.Expr,
+                            ast.Assign,
+                            ast.AnnAssign,
+                            ast.AugAssign,
+                            ast.Delete,
+                            ast.Pass,
+                            ast.Assert,
+                            ast.Import,
+                            ast.ImportFrom,
+                            ast.Global,
+                            ast.Nonlocal,
+                        ),
                     ):
                         continue
+                    return False
                 return False
 
             def statement_exits(statement):
