@@ -2,6 +2,7 @@ import ast
 import asyncio
 from dataclasses import dataclass
 import json
+import re
 from pathlib import Path
 import unittest
 
@@ -15,6 +16,7 @@ class FakeOrder:
     thread_id: int = 0
     render_service_id: str | None = None
     deployment_url: str | None = None
+    project_commit_sha: str | None = None
     status: str = "DEPLOYMENT_RECOVERED"
     task: str = "Create a Discord bot"
 
@@ -154,6 +156,7 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
         namespace = {
             "asyncio": asyncio,
             "json": json,
+            "re": re,
             "Order": FakeOrder,
             "discord": FakeDiscord,
             "db_pool": pool,
