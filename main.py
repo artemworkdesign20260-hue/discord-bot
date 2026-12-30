@@ -8462,7 +8462,7 @@ def validate_generated_project(
                     # loop instead of allowing the next recovery sweep.
                     and not any(
                         isinstance(statement, (ast.Return, ast.Raise, ast.Break, ast.Continue))
-                        for statement in handler.body
+                        for statement in reachable_executable_nodes(handler)
                     )
                     for handler in try_node.handlers
                 )
