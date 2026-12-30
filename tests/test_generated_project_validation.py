@@ -1990,7 +1990,8 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         lines = [line for line in lines if line not in {lead_line, checkpoint_line}]
         transaction_index = next(i for i, line in enumerate(lines) if "async with connection.transaction():" in line)
         lines.insert(transaction_index + 1, "            pass\\n")
-        lines.extend([lead_line, checkpoint_line])
+        persistence_index = next(i for i, line in enumerate(lines) if line.startswith("async def persist_review_decision("))
+        lines[persistence_index:persistence_index] = [lead_line[4:], checkpoint_line[4:]]
         files["main.py"] = "".join(lines)
         errors = validate_generated_project(files, bot2=True, require_discord=True)
         self.assertTrue(any("транзакції" in error for error in errors))
