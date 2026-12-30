@@ -389,26 +389,55 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_bot2_rejects_database_connection_without_persistent_writes(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
-            "        await connection.execute('INSERT INTO leads (lead_id, status) VALUES ($1, $2) ON CONFLICT DO NOTHING', 'fixture', 'new')\n",
+            "    await pool.execute('INSERT INTO leads (lead_id, status) VALUES ($1, $2) ON CONFLICT DO NOTHING', str(message.id), 'new')\n",
             "",
         ).replace(
-            "        await connection.execute('UPDATE leads SET status = $1 WHERE lead_id = $2', 'reviewed', 'fixture')\n",
+            "    await pool.execute('INSERT INTO processing_checkpoints (event_key, state) VALUES ($1, $2) ON CONFLICT DO NOTHING', str(message.id), 'processed')\n",
+            "",
+        ).replace(
+            "    await pool.execute('UPDATE leads SET status = $1, review_decision = $2, reviewed_by = $3 WHERE lead_id = $4', 'reviewed', 'approved', str(interaction.user.id), 'fixture')\n",
             "",
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
-        self.assertTrue(any("INSERT INTO" in error for error in errors))
-        self.assertTrue(any("UPDATE PostgreSQL" in error for error in errors))
+        self.assertTrue(any("INSERT INTO leads" in error for error in errors))
+        self.assertTrue(any("processing_checkpoints" in error for error in errors))
+        self.assertTrue(any("review_decision" in error for error in errors))
 
-    def test_bot2_rejects_unreachable_postgres_write_helpers(self):
+    def test_bot2_rejects_unreachable_postgres_schema_initialization(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
             "    await connect_database()\n",
             "",
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
-        self.assertTrue(any("CREATE TABLE" in error for error in errors))
-        self.assertTrue(any("INSERT INTO" in error for error in errors))
-        self.assertTrue(any("UPDATE PostgreSQL" in error for error in errors))
+        self.assertTrue(any("схему PostgreSQL" in error for error in errors))
+
+    def test_bot2_rejects_lead_persistence_not_called_from_message_handler(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "    await persist_lead(message)\n",
+            "",
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("INSERT INTO leads" in error for error in errors))
+
+    def test_bot2_rejects_checkpoint_write_not_called_from_message_handler(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "    await persist_checkpoint(message)\n",
+            "",
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("processing_checkpoints" in error for error in errors))
+
+    def test_bot2_rejects_review_write_not_called_from_moderator_command(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "    await persist_review_decision(interaction)\n",
+            "",
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("review_decision" in error for error in errors))
 
     def test_bot2_accepts_postgres_dsn_keyword(self):
         files = self.bot2_files("asyncpg")
