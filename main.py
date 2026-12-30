@@ -7809,6 +7809,27 @@ def validate_generated_project(
             for sql in startup_sql
         )
 
+        checkpoint_payload_columns = {"content", "payload", "message_content", "event_payload"}
+        has_checkpoint_payload_column = any(
+            re.search(r"\bcreate\s+table\b[^;]*\bprocessing_checkpoints\b", sql, re.IGNORECASE)
+            and any(re.search(rf"\b{column}\b", sql, re.IGNORECASE) for column in checkpoint_payload_columns)
+            for sql in startup_sql
+        )
+        has_checkpoint_payload_insert = any(
+            re.search(r"\binsert\s+into\s+processing_checkpoints\b", sql, re.IGNORECASE)
+            and re.search(r"\b(?:content|payload|message_content|event_payload)\b", sql, re.IGNORECASE)
+            for sql in message_sql
+        )
+        has_recovery_payload = any(
+            re.search(r"\bselect\b[^;]*\b(?:content|payload|message_content|event_payload)\b", sql, re.IGNORECASE)
+            and re.search(r"\bfrom\s+processing_checkpoints\b", sql, re.IGNORECASE)
+            for sql in startup_sql
+        )
+        if not (has_checkpoint_payload_column and has_checkpoint_payload_insert and has_recovery_payload):
+            errors.append(
+                "Bot 2 має зберігати в PostgreSQL вміст події разом із checkpoint та читати його під час startup recovery; одного event_key недостатньо для відновлення класифікації після перезапуску."
+            )
+
         startup_reachable_names = set()
         pending_startup_names = ["main"]
         while pending_startup_names:
