@@ -160,7 +160,7 @@ class GitHubAtomicPublishTests(unittest.TestCase):
     def test_rejects_unicode_normalization_path_collisions(self):
         with self.assertRaisesRegex(ValueError, "неоднозначний шлях"):
             build_github_tree_entries(
-                "generated/order_1_x", {"é.py": "one", "e\\u0301.py": "two"}
+                "generated/order_1_x", {"é.py": "one", "e" + chr(0x301) + ".py": "two"}
             )
 
     def test_rejects_control_characters_in_paths(self):
@@ -182,7 +182,11 @@ class GitHubAtomicPublishTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Загальний розмір проєкту"):
             build_github_tree_entries(
                 "generated/order_1_x",
-                {"a.txt": "a" * (3 * 1024 * 1024), "b.txt": "b" * (2 * 1024 * 1024 + 1)},
+                {
+                    "a.txt": "a" * 1_800_000,
+                    "b.txt": "b" * 1_800_000,
+                    "c.txt": "c" * 1_800_000,
+                },
             )
 
 class FakeResponse:
