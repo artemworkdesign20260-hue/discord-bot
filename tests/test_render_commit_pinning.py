@@ -160,6 +160,21 @@ class RenderCommitPinningTests(unittest.IsolatedAsyncioTestCase):
             ("grox:render-deploy:srv-test",),
         )
 
+    async def test_postgres_advisory_lock_is_released_when_render_lookup_fails(self):
+        session = FakeSession([
+            FakeResponse(payload={"autoDeployTrigger": "off"}),
+            FakeResponse(status=503, payload={"error": "temporary"}),
+        ], post_response=FakeResponse(payload=deploy(SHA, status="created")))
+        pool = FakePool()
+        trigger = load_trigger(session, pool)
+
+        with self.assertRaisesRegex(RuntimeError, "duplicate"):
+            await trigger("srv-test", SHA)
+
+        self.assertEqual(len(pool.connection.execute_calls), 2)
+        self.assertIn("pg_advisory_unlock", pool.connection.execute_calls[-1][0])
+        self.assertEqual(session.post_calls, [])
+
     async def test_missing_database_blocks_render_deploy(self):
         session = FakeSession([])
         trigger = load_trigger(session, pool=None)
