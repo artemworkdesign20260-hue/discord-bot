@@ -8632,12 +8632,27 @@ async def _trigger_render_commit_deploy_unlocked(
                     raise RuntimeError("Render deploy lookup returned an invalid payload.")
             else:
                 raise RuntimeError("Render deploy lookup returned an invalid payload.")
+            known_statuses = {
+                "created",
+                "queued",
+                "build_in_progress",
+                "pre_deploy_in_progress",
+                "update_in_progress",
+                "live",
+                "deactivated",
+                "build_failed",
+                "pre_deploy_failed",
+                "update_failed",
+                "canceled",
+            }
             if (
                 not isinstance(deploy, dict)
-                or not isinstance(deploy.get("status"), str)
+                or deploy.get("status") not in known_statuses
                 or not isinstance(deploy.get("commit"), dict)
             ):
-                raise RuntimeError("Render deploy lookup omitted the deployment object.")
+                raise RuntimeError(
+                    "Render deploy lookup omitted a valid deployment status or commit object."
+                )
             commit = deploy.get("commit")
             if not isinstance(commit, dict) or commit.get("id") != expected_commit_sha:
                 return None
