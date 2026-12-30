@@ -7810,6 +7810,12 @@ def validate_generated_project(
         )
 
         checkpoint_payload_columns = {"content", "payload", "message_content", "event_payload"}
+        required_checkpoint_identity_columns = {"guild_id", "channel_id", "message_id"}
+        has_checkpoint_identity_columns = any(
+            re.search(r"\\bcreate\\s+table\\b[^;]*\\bprocessing_checkpoints\\b", sql, re.IGNORECASE)
+            and all(re.search(rf"\\b{column}\\b", sql, re.IGNORECASE) for column in required_checkpoint_identity_columns)
+            for sql in startup_sql
+        )
         has_checkpoint_payload_column = any(
             re.search(r"\bcreate\s+table\b[^;]*\bprocessing_checkpoints\b", sql, re.IGNORECASE)
             and any(re.search(rf"\b{column}\b", sql, re.IGNORECASE) for column in checkpoint_payload_columns)
@@ -7820,9 +7826,21 @@ def validate_generated_project(
             and re.search(r"\b(?:content|payload|message_content|event_payload)\b", sql, re.IGNORECASE)
             for sql in message_sql
         )
+        has_checkpoint_identity_insert = any(
+            re.search(r"\\binsert\\s+into\\s+processing_checkpoints\\b", sql, re.IGNORECASE)
+            and all(re.search(rf"\\b{column}\\b", sql, re.IGNORECASE) for column in required_checkpoint_identity_columns)
+            for sql in message_sql
+        )
         has_recovery_payload = any(
-            re.search(r"\bselect\b[^;]*\b(?:content|payload|message_content|event_payload)\b", sql, re.IGNORECASE)
-            and re.search(r"\bfrom\s+processing_checkpoints\b", sql, re.IGNORECASE)
+            re.search(r"\\bselect\\b[^;]*\\b(?:content|payload|message_content|event_payload)\\b", sql, re.IGNORECASE)
+            and re.search(r"\\bfrom\\s+processing_checkpoints\\b", sql, re.IGNORECASE)
+            for sql in startup_sql
+        )
+        has_recovery_identity = any(
+            re.search(r"\\bselect\\b[^;]*\\bguild_id\\b", sql, re.IGNORECASE)
+            and re.search(r"\\bchannel_id\\b", sql, re.IGNORECASE)
+            and re.search(r"\\bmessage_id\\b", sql, re.IGNORECASE)
+            and re.search(r"\\bfrom\\s+processing_checkpoints\\b", sql, re.IGNORECASE)
             for sql in startup_sql
         )
         payload_message_reachable = set()
@@ -7905,9 +7923,42 @@ def validate_generated_project(
             if has_checkpoint_payload_value:
                 break
 
-        if not (has_checkpoint_payload_column and has_checkpoint_payload_insert and has_checkpoint_payload_value and has_recovery_payload):
+        has_checkpoint_identity_values = False
+        for function_name in payload_message_reachable:
+            current_function = storage_functions.get(function_name)
+            if current_function is None:
+                continue
+            for candidate in executable_nodes(current_function):
+                if not (
+                    isinstance(candidate, ast.Call)
+                    and isinstance(candidate.func, ast.Attribute)
+                    and candidate.func.attr in {"execute", "executemany"}
+                    and candidate.args
+                    and re.search(
+                        r"\\binsert\\s+into\\s+processing_checkpoints\\b",
+                        static_sql(candidate.args[0]),
+                        re.IGNORECASE,
+                    )
+                ):
+                    continue
+                argument_paths = [
+                    attribute_path(node)
+                    for argument in candidate.args[1:]
+                    for node in ast.walk(argument)
+                    if isinstance(node, (ast.Name, ast.Attribute))
+                ]
+                has_guild_id = any(path in {"guild_id", "message.guild.id"} or path.endswith(".guild.id") for path in argument_paths if path)
+                has_channel_id = any(path in {"channel_id", "message.channel.id"} or path.endswith(".channel.id") for path in argument_paths if path)
+                has_message_id = any(path in {"message_id", "message.id"} or path.endswith(".message.id") for path in argument_paths if path)
+                if has_guild_id and has_channel_id and has_message_id:
+                    has_checkpoint_identity_values = True
+                    break
+            if has_checkpoint_identity_values:
+                break
+
+        if not (has_checkpoint_payload_column and has_checkpoint_payload_insert and has_checkpoint_payload_value and has_recovery_payload and has_checkpoint_identity_columns and has_checkpoint_identity_insert and has_recovery_identity and has_checkpoint_identity_values):
             errors.append(
-                "Bot 2 має зберігати в PostgreSQL реальний вміст події разом із checkpoint та читати його під час startup recovery; одного event_key або сталого placeholder недостатньо."
+                "Bot 2 має зберігати в PostgreSQL реальний вміст події та guild_id/channel_id/message_id разом із checkpoint і читати їх під час startup recovery; одного event_key або сталого placeholder недостатньо."
             )
 
         startup_reachable_names = set()
