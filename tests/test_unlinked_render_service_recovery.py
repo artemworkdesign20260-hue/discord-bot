@@ -82,9 +82,13 @@ class FakeConnection:
         self.fetch_calls.append((query, args))
         pages = getattr(self, "pages", None)
         if pages is not None:
-            return pages.pop(0) if pages else []
-        self.default_fetch_count = getattr(self, "default_fetch_count", 0) + 1
-        return self.rows if self.default_fetch_count == 1 else []
+            rows = pages.pop(0) if pages else []
+        else:
+            self.default_fetch_count = getattr(self, "default_fetch_count", 0) + 1
+            rows = self.rows if self.default_fetch_count == 1 else []
+        for row in rows:
+            row.setdefault("claim_until_epoch", "12345.0")
+        return rows
 
     async def fetchval(self, query, *args):
         self.pending_query = query
@@ -487,7 +491,9 @@ class UnlinkedRenderReconciliationTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertTrue(needs_retry)
         self.assertEqual(len(calls), 1)
-        self.assertEqual(pool.connection.executed, [])
+        self.assertEqual(len(pool.connection.executed), 1)
+        self.assertIn("SET payload = payload - 'render_recovery_claim_until_epoch'",
+                      pool.connection.executed[0][0])
 
     async def test_mismatched_persisted_service_id_is_never_overwritten(self):
         row = {
