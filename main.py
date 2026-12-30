@@ -7677,9 +7677,13 @@ def validate_generated_project(
         # Only count database writes in functions reachable from application
         # entrypoints/event handlers. Unused sample SQL or dead helper functions
         # must not satisfy the persistence contract.
+        # Only module-level functions are globally resolvable by a bare Name
+        # call. Nested functions can legally reuse names; including them in this
+        # map lets an unrelated nested definition shadow a real application
+        # helper and corrupt every reachability check below.
         storage_functions = {
             node.name: node
-            for node in ast.walk(main_tree_for_storage)
+            for node in main_tree_for_storage.body
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
         }
 
