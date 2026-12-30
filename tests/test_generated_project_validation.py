@@ -702,7 +702,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         self.assertTrue(any("атомарно захоплювати" in error for error in errors))
 
     def test_bot2_rejects_checkpoint_claim_with_tautological_lease_guard(self):
-        for bypass in ("OR TRUE", "OR 1 = 1"):
+        for bypass in ("OR TRUE", "OR 1 = 1", "OR 'x' = 'x'", "OR 2 > 1"):
             with self.subTest(bypass=bypass):
                 files = self.bot2_files("asyncpg")
                 files["main.py"] = files["main.py"].replace(
