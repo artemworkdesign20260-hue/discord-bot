@@ -4856,10 +4856,19 @@ MANDATORY REQUIREMENTS:
 8. Support multiple moderator roles/users (including a large moderator team).
    Restrict approval/rejection/configuration commands to authorized moderators
    or guild administrators. Never treat every member as a moderator.
-9. Persist leads, review decisions, and processing checkpoints. Support
-   PostgreSQL through DATABASE_URL (or BOT2_DATABASE_URL) for production;
-   SQLite may be used for local development. Clearly warn if deployed without
-   durable database storage. Do not pretend ephemeral local files are durable.
+9. Persist leads, review decisions, and processing checkpoints as real
+   PostgreSQL data. Create a leads table with stable lead IDs and fields for
+   status, review decision, reviewer identity, and timestamps; create a
+   processing_checkpoints table with a stable event/message key and progress
+   state. Insert leads and checkpoints from the Discord message-processing
+   path. Update lead status, review decision, reviewer identity, and timestamp
+   from moderator approval/rejection command paths only after authorization.
+   Do not put demo writes only in startup/schema initialization. Use database
+   transactions for coupled lead/checkpoint writes and make event handling
+   idempotent. Support PostgreSQL through DATABASE_URL (or BOT2_DATABASE_URL)
+   for production; SQLite may be used for local development. Clearly warn if
+   deployed without durable database storage. Do not pretend ephemeral local
+   files are durable.
 10. Handle reconnects, Discord rate limits, transient API failures, duplicate
     events, and graceful shutdown. Bound background tasks and log failures.
 11. Include a /health endpoint returning JSON with at least:
@@ -7691,44 +7700,107 @@ def validate_generated_project(
             for name in reachable
             for node in ast.walk(storage_functions[name])
         }
-        executed_sql = []
-        for candidate in ast.walk(main_tree_for_storage):
-            if id(candidate) not in reachable_node_ids:
-                continue
-            if not isinstance(candidate, ast.Call) or not isinstance(candidate.func, ast.Attribute):
-                continue
-            if candidate.func.attr not in {"execute", "executemany"}:
-                continue
-            sql_node = candidate.args[0] if candidate.args else next(
-                (keyword.value for keyword in candidate.keywords if keyword.arg in {"query", "sql"}),
-                None,
+        def sql_for_reachable_functions(root_names):
+            reachable_names = set()
+            pending_names = list(root_names)
+            while pending_names:
+                current_name = pending_names.pop()
+                if current_name in reachable_names:
+                    continue
+                reachable_names.add(current_name)
+                function = storage_functions.get(current_name)
+                if function is None:
+                    continue
+                for call in ast.walk(function):
+                    if (
+                        isinstance(call, ast.Call)
+                        and isinstance(call.func, ast.Name)
+                        and call.func.id in storage_functions
+                        and call.func.id not in reachable_names
+                    ):
+                        pending_names.append(call.func.id)
+            node_ids = {
+                id(node)
+                for name in reachable_names
+                if name in storage_functions
+                for node in ast.walk(storage_functions[name])
+            }
+            statements = []
+            for candidate in ast.walk(main_tree_for_storage):
+                if id(candidate) not in node_ids:
+                    continue
+                if not isinstance(candidate, ast.Call) or not isinstance(candidate.func, ast.Attribute):
+                    continue
+                if candidate.func.attr not in {"execute", "executemany"}:
+                    continue
+                sql_node = candidate.args[0] if candidate.args else next(
+                    (keyword.value for keyword in candidate.keywords if keyword.arg in {"query", "sql"}),
+                    None,
+                )
+                if sql_node is None:
+                    continue
+                sql = static_sql(sql_node)
+                if sql:
+                    statements.append(sql)
+            return statements
+
+        startup_sql = sql_for_reachable_functions({"main"})
+        message_sql = sql_for_reachable_functions({"on_message"})
+        moderator_roots = {
+            function.name
+            for function in storage_functions.values()
+            if any(
+                isinstance(call, ast.Call)
+                and isinstance(call.func, ast.Name)
+                and call.func.id == "is_authorized_moderator"
+                for call in ast.walk(function)
             )
-            if sql_node is None:
-                continue
-            sql = static_sql(sql_node)
-            if sql:
-                executed_sql.append(sql)
+            and any(
+                isinstance(
+                    decorator.func if isinstance(decorator, ast.Call) else decorator,
+                    ast.Attribute,
+                )
+                and (decorator.func if isinstance(decorator, ast.Call) else decorator).attr == "command"
+                for decorator in function.decorator_list
+            )
+        }
+        moderator_sql = sql_for_reachable_functions(moderator_roots)
 
         has_schema_creation = any(
-            re.search(r"\bcreate\s+table\b", sql) for sql in executed_sql
+            re.search(r"\bcreate\s+table\b", sql) for sql in startup_sql
         )
-        has_insert = any(
-            re.search(r"\binsert\s+into\b", sql) for sql in executed_sql
+        has_lead_insert = any(
+            re.search(r"\binsert\s+into\s+leads\b", sql) for sql in message_sql
         )
-        has_update = any(
-            re.search(r"\bupdate\s+[a-z_][a-z0-9_]*\s+set\b", sql) for sql in executed_sql
+        has_checkpoint_table = any(
+            re.search(r"\bcreate\s+table\b[^;]*\bprocessing_checkpoints\b", sql)
+            for sql in startup_sql
+        )
+        has_checkpoint_write = any(
+            re.search(r"\b(?:insert\s+into|update)\s+processing_checkpoints\b", sql)
+            for sql in message_sql
+        )
+        has_review_update = any(
+            re.search(r"\bupdate\s+leads\s+set\b", sql)
+            and ("review_decision" in sql or "review" in sql)
+            and ("reviewed_by" in sql or "moderator" in sql or "reviewer" in sql)
+            for sql in moderator_sql
         )
         if not has_schema_creation:
             errors.append(
-                "Bot 2 має створювати або перевіряти схему PostgreSQL через виконуваний CREATE TABLE."
+                "Bot 2 має створювати схему PostgreSQL під час ініціалізації."
             )
-        if not has_insert:
+        if not has_lead_insert:
             errors.append(
-                "Bot 2 має реально зберігати нові ліди через виконуваний INSERT INTO PostgreSQL."
+                "Обробник Discord-повідомлень має викликати реальне збереження лідів через INSERT INTO leads."
             )
-        if not has_update:
+        if not has_checkpoint_table or not has_checkpoint_write:
             errors.append(
-                "Bot 2 має реально зберігати зміни статусу/рішень через виконуваний UPDATE PostgreSQL."
+                "Bot 2 має створювати processing_checkpoints і записувати контрольні точки з обробника повідомлень."
+            )
+        if not has_review_update:
+            errors.append(
+                "Команди модераторів мають після перевірки прав зберігати review_decision та reviewer identity через UPDATE leads."
             )
 
     if main_tree_for_storage is not None:
