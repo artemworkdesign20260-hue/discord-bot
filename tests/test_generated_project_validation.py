@@ -729,7 +729,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             1,
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
-        self.assertTrue(any("перевіряти дублікати через асинхронний SELECT" in error for error in errors))
+        self.assertTrue(any("нормалізований хеш вмісту" in error for error in errors))
 
     def test_bot2_rejects_leads_without_unique_dedupe_key(self):
         files = self.bot2_files("asyncpg")
@@ -739,7 +739,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             1,
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
-        self.assertTrue(any("перевіряти дублікати через асинхронний SELECT" in error for error in errors))
+        self.assertTrue(any("нормалізований хеш вмісту" in error for error in errors))
 
     def test_bot2_rejects_non_awaited_database_deduplication(self):
         files = self.bot2_files("asyncpg")
