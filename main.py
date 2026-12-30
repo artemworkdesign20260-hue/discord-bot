@@ -7132,6 +7132,15 @@ def validate_generated_project(
                 if isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef)):
                     function_map[f"{class_node.name}.{method.name}"] = method
                     function_map.setdefault(method.name, method)
+        def handler_executable_nodes(handler_node):
+            pending = list(handler_node.body)
+            while pending:
+                node = pending.pop()
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                    continue
+                yield node
+                pending.extend(ast.iter_child_nodes(node))
+
         def attribute_path(node):
             if isinstance(node, ast.Name):
                 return node.id
@@ -7143,12 +7152,12 @@ def validate_generated_project(
         def has_attribute(handler_node, expected_path):
             return any(
                 attribute_path(node) == expected_path
-                for node in ast.walk(handler_node)
+                for node in handler_executable_nodes(handler_node)
             )
 
         def has_protection_tuple(handler_node):
             required = {"guild.owner_id", "bot.user.id", "interaction.user.id"}
-            for node in ast.walk(handler_node):
+            for node in handler_executable_nodes(handler_node):
                 if not isinstance(node, ast.Compare) or not any(
                     isinstance(op, ast.In) for op in node.ops
                 ):
@@ -7167,7 +7176,7 @@ def validate_generated_project(
             return False
 
         def has_role_hierarchy_guard(handler_node, left_path, right_path):
-            for node in ast.walk(handler_node):
+            for node in handler_executable_nodes(handler_node):
                 if not isinstance(node, ast.Compare) or len(node.ops) != 1:
                     continue
                 op = node.ops[0]
@@ -7227,7 +7236,7 @@ def validate_generated_project(
                     isinstance(node, ast.Call)
                     and isinstance(node.func, ast.Attribute)
                     and node.func.attr == action_name
-                    for node in ast.walk(handler)
+                    for node in handler_executable_nodes(handler)
                 )
                 if not performs_action:
                     continue
@@ -7262,11 +7271,11 @@ def validate_generated_project(
                 isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Attribute)
                 and node.func.attr == "purge"
-                for node in ast.walk(clear_handler)
+                for node in handler_executable_nodes(clear_handler)
             )
             if performs_purge:
                 comparisons = [
-                    node for node in ast.walk(clear_handler)
+                    node for node in handler_executable_nodes(clear_handler)
                     if isinstance(node, ast.Compare)
                 ]
                 has_lower_bound = any(
@@ -7330,11 +7339,11 @@ def validate_generated_project(
                         and keyword.value.value is True
                         for keyword in node.keywords
                     )
-                    for node in ast.walk(clear_handler)
+                    for node in handler_executable_nodes(clear_handler)
                 )
                 handles_old_message_error = any(
                     isinstance(node, ast.Constant) and node.value == 50034
-                    for node in ast.walk(clear_handler)
+                    for node in handler_executable_nodes(clear_handler)
                 )
                 if has_bulk_delete and not handles_old_message_error:
                     errors.append(
@@ -7348,13 +7357,13 @@ def validate_generated_project(
                 isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Attribute)
                 and node.func.attr == "unban"
-                for node in ast.walk(unban_handler)
+                for node in handler_executable_nodes(unban_handler)
             )
             checks_existing_ban = any(
                 isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Attribute)
                 and node.func.attr in {"fetch_ban", "bans"}
-                for node in ast.walk(unban_handler)
+                for node in handler_executable_nodes(unban_handler)
             )
             if performs_unban and not checks_existing_ban:
                 errors.append(
