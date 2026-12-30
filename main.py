@@ -8169,15 +8169,30 @@ def validate_generated_project(
                 ):
                     processor_starts_heartbeat = True
                     break
+        processor_stops_heartbeat = False
+        if checkpoint_processor is not None:
+            for node in executable_nodes(checkpoint_processor):
+                if not isinstance(node, ast.Try):
+                    continue
+                if any(
+                    isinstance(child, ast.Call)
+                    and isinstance(child.func, ast.Attribute)
+                    and child.func.attr == "cancel"
+                    for statement in node.finalbody
+                    for child in ast.walk(statement)
+                ):
+                    processor_stops_heartbeat = True
+                    break
         if checkpoint_processor_exists and not (
             heartbeat_function is not None
             and heartbeat_has_loop
             and heartbeat_has_sleep
             and heartbeat_has_fenced_update
             and processor_starts_heartbeat
+            and processor_stops_heartbeat
         ):
             errors.append(
-                "Bot 2 має запускати періодичне поновлення lease через renew_checkpoint_lease(): heartbeat повинен циклічно чекати, оновлювати lease_until з перевіркою event_key/state/lease_owner і запускатися як окреме завдання після захоплення."
+                "Bot 2 має запускати періодичне поновлення lease через renew_checkpoint_lease(): heartbeat повинен циклічно чекати, оновлювати lease_until з перевіркою event_key/state/lease_owner, запускатися після захоплення та скасовуватися у finally."
             )
         if checkpoint_processor_exists and checkpoint_claim_lines and (
             not checkpoint_claim_owner_values
