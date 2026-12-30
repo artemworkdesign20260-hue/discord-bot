@@ -12,6 +12,7 @@ BRANCH = "generated-projects/order_1049_f9ffcb"
 PATH = "generated_projects/order_1049_f9ffcb"
 COMMIT = "a" * 40
 REQUEST = "b" * 32
+WORKFLOW_PATH = ".github/workflows/grox-sandbox-self-test.yml"
 API = "https://api.github.com"
 HEADERS = {"Authorization": "Bearer test-token"}
 
@@ -20,6 +21,12 @@ class FakeResponse:
     def __init__(self, status, payload=None):
         self.status = status
         self.payload = payload or {}
+        if isinstance(self.payload.get("workflow_runs"), list):
+            for run in self.payload["workflow_runs"]:
+                if isinstance(run, dict):
+                    run.setdefault("path", WORKFLOW_PATH)
+        elif isinstance(self.payload, dict) and "event" in self.payload and "id" in self.payload:
+            self.payload.setdefault("path", WORKFLOW_PATH)
 
     async def __aenter__(self):
         return self
@@ -150,6 +157,54 @@ class SandboxDispatchTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result["success"])
         self.assertEqual(result["run_id"], 789)
         self.assertEqual([call[0] for call in session.calls], ["GET"])
+
+    async def test_observe_only_ignores_matching_request_from_wrong_workflow_file(self):
+        clock = FakeClock()
+        wrong_workflow = {
+            "event": "repository_dispatch",
+            "name": "Grox sandbox self-test",
+            "path": ".github/workflows/untrusted.yml",
+            "display_title": f"Grox sandbox self-test {REQUEST}",
+            "head_branch": "main",
+            "status": "completed",
+            "conclusion": "success",
+            "id": 124,
+        }
+        session = FakeSession(get_responses=[
+            FakeResponse(200, {"workflow_runs": [wrong_workflow]}),
+        ])
+        with self.assertRaises(TimeoutError):
+            await run_generated_project_self_test(
+                session, API, HEADERS, REPO, BRANCH, PATH, COMMIT, REQUEST,
+                dispatch=False, timeout_seconds=1, poll_interval=1,
+                sleep=clock.sleep, monotonic=clock.monotonic,
+            )
+
+    async def test_poll_rejects_workflow_path_change_after_identification(self):
+        clock = FakeClock()
+        in_progress = {
+            "event": "repository_dispatch",
+            "name": "Grox sandbox self-test",
+            "display_title": f"Grox sandbox self-test {REQUEST}",
+            "head_branch": "main",
+            "status": "in_progress",
+            "id": 125,
+        }
+        changed = dict(
+            in_progress,
+            path=".github/workflows/untrusted.yml",
+            status="completed",
+            conclusion="success",
+        )
+        session = FakeSession(get_responses=[
+            FakeResponse(200, {"workflow_runs": [in_progress]}),
+            FakeResponse(200, changed),
+        ])
+        with self.assertRaisesRegex(ValueError, "identity changed"):
+            await run_generated_project_self_test(
+                session, API, HEADERS, REPO, BRANCH, PATH, COMMIT, REQUEST,
+                dispatch=False, sleep=clock.sleep, monotonic=clock.monotonic,
+            )
 
     async def test_observe_only_does_not_dispatch_when_run_is_not_found(self):
         clock = FakeClock()
