@@ -8420,6 +8420,34 @@ def validate_generated_project(
                     return True
             return False
 
+        # Track simple local aliases of the database pool so renaming
+        # pool to database_pool cannot bypass the connection-lifetime check.
+        recovery_pool_names = {"pool", "db_pool"}
+        if recovery_function is not None:
+            aliases_changed = True
+            while aliases_changed:
+                aliases_changed = False
+                for alias_node in reachable_executable_nodes(recovery_function):
+                    if isinstance(alias_node, ast.Assign):
+                        alias_value = alias_node.value
+                        alias_targets = alias_node.targets
+                    elif isinstance(alias_node, ast.AnnAssign):
+                        alias_value = alias_node.value
+                        alias_targets = [alias_node.target]
+                    else:
+                        continue
+                    if not isinstance(alias_value, ast.Name) or alias_value.id not in recovery_pool_names:
+                        continue
+                    for alias_target in alias_targets:
+                        for alias_name in ast.walk(alias_target):
+                            if (
+                                isinstance(alias_name, ast.Name)
+                                and isinstance(alias_name.ctx, ast.Store)
+                                and alias_name.id not in recovery_pool_names
+                            ):
+                                recovery_pool_names.add(alias_name.id)
+                                aliases_changed = True
+
         recovery_holds_pool_connection_during_replay = False
         if recovery_function is not None:
             for recovery_node in reachable_executable_nodes(recovery_function):
