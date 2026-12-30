@@ -443,7 +443,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_bot2_rejects_checkpoint_completion_before_classification(self):
         files = self.bot2_files("asyncpg")
         source = files["main.py"]
-        completion = "    await pool.execute(\\\"UPDATE processing_checkpoints SET state = 'processed' WHERE event_key = $1\\\", checkpoint['event_key'])\\n"
+        completion = "    await pool.execute(\\\"UPDATE processing_checkpoints SET state = 'processed' WHERE event_key = $1 AND state = 'processing' AND lease_owner = $2\\\", checkpoint['event_key'], 'worker-1')\\n"
         classified = "    classified = classify_lead(checkpoint['content'])\\n"
         duplicate = "    duplicate = is_duplicate_lead(checkpoint['event_key'], set())\\n"
         self.assertIn(completion, source)
