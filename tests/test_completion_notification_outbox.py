@@ -8,6 +8,9 @@ import unittest
 @dataclass
 class FakeOrder:
     order_id: int = 42
+    discord_message_id: int = 12
+    client_id: int = 13
+    client_name: str = "owner"
     thread_id: int = 99
     status: str = "COMPLETED"
 
