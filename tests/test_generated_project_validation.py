@@ -433,6 +433,15 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         errors = validate_generated_project(files, bot2=True, require_discord=True)
         self.assertTrue(any("позначати контрольну точку як processed/completed" in error for error in errors))
 
+    def test_bot2_rejects_checkpoint_completion_update_without_event_identity(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "WHERE event_key = $1",
+            "WHERE TRUE",
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("позначати контрольну точку як processed/completed" in error for error in errors))
+
     def test_bot2_rejects_missing_startup_recovery_for_incomplete_checkpoints(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
