@@ -142,6 +142,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "    if not meets_minimum_member_filter(message.guild.member_count):\n"
             "        return\n"
             "    await persist_message_and_checkpoint(message)\n"
+            "    print(message.content)\n"
             "@bot.tree.command(name='approve_lead')\n"
             "async def approve_lead(interaction):\n"
             "    if not is_authorized_moderator(\n"
@@ -467,6 +468,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
             "        return\n"
+            "    await persist_review_decision(interaction)\n"
             "    return True\n",
             "        def nested_helper():\n"
             "            return\n"
@@ -481,9 +483,11 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
             "        return\n"
+            "    await persist_review_decision(interaction)\n"
             "    return True\n",
             "        perform_sensitive_action()\n"
             "        return\n"
+            "    await persist_review_decision(interaction)\n"
             "    return True\n",
             1,
         )
@@ -572,6 +576,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "        interaction.user.guild_permissions.administrator,\n"
             "    ):\n"
             "        return\n"
+            "    await persist_review_decision(interaction)\n"
             "    return True\n"
         )
         files["main.py"] = files["main.py"].replace(command_block, "")
@@ -619,6 +624,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "        interaction.user.guild_permissions.administrator,\n"
             "    ):\n"
             "        return\n"
+            "    await persist_review_decision(interaction)\n"
             "    return True\n"
         )
         files["main.py"] = files["main.py"].replace(
@@ -718,6 +724,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         files["main.py"] = files["main.py"].replace(
             "    ):\n"
             "        return\n"
+            "    await persist_review_decision(interaction)\n"
             "    return True\n",
             "    ):\n"
             "        if interaction.user.bot:\n"
