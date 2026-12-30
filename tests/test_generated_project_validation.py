@@ -161,9 +161,11 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "MODERATOR_ROLE_IDS = set()\n"
             "def classify_lead(text):\n"
             "    return 'discord bot' in text.casefold()\n"
+            "def is_duplicate_lead_key(lead_key, existing_keys):\n"
+            "    return lead_key in existing_keys\n"
             "def build_dedupe_key(text):\n"
             "    return hashlib.sha256(text.casefold().encode()).hexdigest()\n"
-            "async def is_duplicate_lead(dedupe_key, db_pool=None):\n"
+            "async def is_duplicate_lead_in_database(dedupe_key, db_pool=None):\n"
             "    database = db_pool if db_pool is not None else pool\n"
             "    return await database.fetchval('SELECT EXISTS(SELECT 1 FROM leads WHERE dedupe_key = $1)', dedupe_key)\n"
             "def meets_minimum_member_filter(member_count, minimum=None):\n"
@@ -176,10 +178,10 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "class FakeDedupePool:\n"
             "    async def fetchval(self, query, key):\n"
             "        return key == 'known'\n"
-            "async def test_deduplication():\n"
+            "def test_deduplication():\n"
             "    fake_pool = FakeDedupePool()\n"
-            "    assert await is_duplicate_lead('known', fake_pool)\n"
-            "    assert not await is_duplicate_lead('missing', fake_pool)\n"
+            "    assert is_duplicate_lead_key('lead-1', {'lead-1'})\n"
+            "    assert not is_duplicate_lead_key('lead-2', {'lead-1'})\n"
             "def test_minimum_member_filter():\n"
             "    assert meets_minimum_member_filter(500)\n"
             "    assert not meets_minimum_member_filter(499)\n"
@@ -189,7 +191,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "async def run_self_tests():\n"
             "    test_bot_status_label()\n"
             "    test_lead_classification()\n"
-            "    await test_deduplication()\n"
+            "    test_deduplication()\n"
             "    test_minimum_member_filter()\n"
             "    test_moderator_authorization()\n"
         )
@@ -246,7 +248,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
                 "    try:\n"
                 "        classified = classify_lead(checkpoint['content'])\n"
                 "        dedupe_key = build_dedupe_key(checkpoint['content'])\n"
-                "        duplicate = await is_duplicate_lead(dedupe_key)\n"
+                "        duplicate = await is_duplicate_lead_in_database(dedupe_key)\n"
                 "        if lease_lost.is_set():\n"
                 "            raise RuntimeError('checkpoint lease lost')\n"
                 "        async with pool.acquire() as connection:\n"
@@ -421,7 +423,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "    assert not classify_lead('unrelated chat')\n",
             "",
         ).replace(
-            "    assert not is_duplicate_lead('lead-2', {'lead-1'})\n",
+            "    assert not is_duplicate_lead_key('lead-2', {'lead-1'})\n",
             "",
         ).replace(
             "    assert not meets_minimum_member_filter(499)\n",
@@ -621,7 +623,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         lines = [
             line for line in lines
             if "classified = classify_lead(" not in line
-            and "duplicate = is_duplicate_lead(" not in line
+            and "duplicate = is_duplicate_lead_in_database(" not in line
         ]
         files["main.py"] = "".join(lines)
         errors = validate_generated_project(files, bot2=True, require_discord=True)
@@ -709,8 +711,8 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_bot2_rejects_non_awaited_database_deduplication(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
-            "duplicate = await is_duplicate_lead(dedupe_key)",
-            "duplicate = is_duplicate_lead(dedupe_key)",
+            "duplicate = await is_duplicate_lead_in_database(dedupe_key)",
+            "duplicate = is_duplicate_lead_in_database(dedupe_key)",
             1,
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
