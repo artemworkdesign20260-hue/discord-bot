@@ -218,7 +218,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
                 "        for checkpoint in pending:\n"
                 "            await process_checkpoint(checkpoint)\n"
                 "async def process_checkpoint(checkpoint):\n"
-                "    worker_id = uuid.uuid4().hex\\n"
+                "    worker_id = uuid.uuid4().hex\n"
                 "    claim = await pool.fetchrow(\"UPDATE processing_checkpoints SET state = 'processing', lease_owner = $2, lease_until = NOW() + INTERVAL '2 minutes' WHERE event_key = $1 AND state IN ('pending', 'processing') AND (lease_until IS NULL OR lease_until < NOW()) RETURNING event_key\", checkpoint['event_key'], worker_id)\n"
                 "    if claim is None:\n"
                 "        return None\n"
