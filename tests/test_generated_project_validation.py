@@ -2961,7 +2961,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         ).replace(
             "        return checkpoint\\n",
             "            async with connection.transaction():\\n"
-            "                other_completed = await connection.fetchrow(\\"UPDATE processing_checkpoints SET state = 'processed' WHERE event_key = $1 AND state = 'processing' AND lease_owner = $2 AND lease_until > clock_timestamp() RETURNING event_key\\", checkpoint['event_key'], worker_id)\\n"
+            "                other_completed = await connection.fetchrow(\"UPDATE processing_checkpoints SET state = 'processed' WHERE event_key = $1 AND state = 'processing' AND lease_owner = $2 AND lease_until > clock_timestamp() RETURNING event_key\", checkpoint['event_key'], worker_id)\\n"
             "                if other_completed is None:\\n"
             "                    raise RuntimeError('other transaction')\\n"
             "        return checkpoint\\n",
