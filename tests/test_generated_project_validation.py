@@ -500,8 +500,8 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             if "async def renew_checkpoint_lease(" not in line
             and "await asyncio.sleep(30)" not in line
             and "SET lease_until = NOW()" not in line
-                "        renewed = await pool.fetchrow(\"UPDATE processing_checkpoints SET lease_until = NOW() + INTERVAL '2 minutes' WHERE event_key = $1 AND state = 'processing' AND lease_owner = $2 RETURNING event_key\", event_key, worker_id)\n"
-                "        if renewed is None:\n"
+            and "renewed = await pool.fetchrow(" not in line
+            and "if renewed is None:" not in line
             and "owner_task.cancel()" not in line
             and "asyncio.create_task(renew_checkpoint_lease(" not in line
         ]
