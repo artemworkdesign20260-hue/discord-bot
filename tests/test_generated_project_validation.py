@@ -2918,7 +2918,25 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             1,
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
-        self.assertTrue(any("перевіряти результат fenced UPDATE" in error for error in errors))
+        self.assertTrue(any("перевіряти результат fenced UPDATE всередині тієї самої транзакції" in error for error in errors))
+
+
+    def test_bot2_rejects_checkpoint_completion_failure_check_outside_transaction(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "                if completed is None:\\n"
+            "                    raise RuntimeError('checkpoint lease lost before commit')\\n",
+            "",
+            1,
+        ).replace(
+            "        return checkpoint\\n",
+            "        if completed is None:\\n"
+            "            raise RuntimeError('checkpoint lease lost before commit')\\n"
+            "        return checkpoint\\n",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("перевіряти результат fenced UPDATE всередині тієї самої транзакції" in error for error in errors))
 
 
 if __name__ == "__main__":
