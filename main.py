@@ -2495,7 +2495,7 @@ async def notify_order_progress(channel, message: str):
         )
 
 
-COMPLETION_NOTIFICATION_MARKER = "\\u2063grox-completion:{order_id}\\u2063"
+COMPLETION_NOTIFICATION_MARKER = "\u2063grox-completion:{order_id}\u2063"
 completion_notification_lock = asyncio.Lock()
 
 
@@ -2543,7 +2543,7 @@ async def deliver_completion_notification(order: Order, thread) -> bool:
 
             if not already_delivered:
                 sent = await retry_discord_request(
-                    thread.send, f"{message}\\n\\n{marker}"
+                    thread.send, f"{message}\n\n{marker}"
                 )
                 delivered_message_id = getattr(sent, "id", None)
 
@@ -2627,6 +2627,25 @@ async def retry_pending_completion_notifications() -> bool:
                 f"({type(error).__name__}); pending state preserved."
             )
     return pending
+
+
+async def run_completion_notification_retry_loop():
+    """Retry pending completion notices with bounded backoff; never alter deployment state."""
+    delays = (5, 15, 30, 60, 120)
+    for attempt in range(len(delays) + 1):
+        try:
+            pending = await retry_pending_completion_notifications()
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            pending = True
+            print(
+                f"[COMPLETION OUTBOX] Retry pass failed ({type(error).__name__}); "
+                "pending notices remain durable."
+            )
+        if not pending or attempt >= len(delays):
+            return
+        await asyncio.sleep(delays[attempt])
 
 
 async def send_chunks(channel, text: str, limit: int = 1900):
@@ -9515,15 +9534,17 @@ async def process_order(
             "========================================"
         )
 
-        try:
-            await retry_discord_request(message.channel.send,
-                f"{message.author.mention}, "
-                f"під час обробки замовлення сталася технічна помилка.\n"
-                f"Безпечна причина: `{safe_error}`"
-            )
-
-        except Exception:
-            pass
+        # Once the project is completed, a notification failure belongs to
+        # the durable outbox; never send a contradictory "technical failure".
+        if not ("order" in locals() and order.status == "COMPLETED"):
+            try:
+                await retry_discord_request(message.channel.send,
+                    f"{message.author.mention}, "
+                    f"під час обробки замовлення сталася технічна помилка.\n"
+                    f"Безпечна причина: `{safe_error}`"
+                )
+            except Exception:
+                pass
 
     finally:
         if "order" in locals() and order is not None:
@@ -9573,7 +9594,7 @@ async def on_ready():
     # it schedules one fresh pass after the gateway is ready again.
     schedule_recovered_order_verification(force_followup=True)
     asyncio.create_task(
-        retry_pending_completion_notifications(),
+        run_completion_notification_retry_loop(),
         name="retry-completion-notification-outbox",
     )
     print(
