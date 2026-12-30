@@ -346,17 +346,17 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_bot2_rejects_recovery_loop_without_sweep_error_handling(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
-            "async def recover_checkpoint_loop():\\n"
-            "    while True:\\n"
-            "        await asyncio.sleep(30)\\n"
-            "        try:\\n"
-            "            await recover_incomplete_checkpoints()\\n"
-            "        except Exception:\\n"
-            "            logger.exception('checkpoint recovery sweep failed')\\n",
-            "async def recover_checkpoint_loop():\\n"
-            "    while True:\\n"
-            "        await asyncio.sleep(30)\\n"
-            "        await recover_incomplete_checkpoints()\\n",
+            "async def recover_checkpoint_loop():\n"
+            "    while True:\n"
+            "        await asyncio.sleep(30)\n"
+            "        try:\n"
+            "            await recover_incomplete_checkpoints()\n"
+            "        except Exception:\n"
+            "            logger.exception('checkpoint recovery sweep failed')\n",
+            "async def recover_checkpoint_loop():\n"
+            "    while True:\n"
+            "        await asyncio.sleep(30)\n"
+            "        await recover_incomplete_checkpoints()\n",
             1,
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
