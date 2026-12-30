@@ -8266,6 +8266,7 @@ def validate_generated_project(
                     and re.search(r"\bwhere\b(?:(?!\breturning\b)[^;])*\bevent_key\b", heartbeat_sql, re.IGNORECASE)
                     and re.search(r"\blease_owner\s*=", heartbeat_sql, re.IGNORECASE)
                     and re.search(r"\bstate\s*=\s*'processing'", heartbeat_sql, re.IGNORECASE)
+                    and re.search(r"\blease_until\s*>\s*clock_timestamp\s*\(\s*\)", heartbeat_sql, re.IGNORECASE)
                 ):
                     heartbeat_has_fenced_update = True
         processor_starts_heartbeat = False
