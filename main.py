@@ -9290,6 +9290,14 @@ def validate_generated_project(
             errors.append(
                 "Bot 2 має запускати фоновий recovery loop із повторним пошуком pending/прострочених checkpoint після пропуску активної чужої lease; цикл повинен мати паузу та запускатися через asyncio.create_task до bot.start()."
             )
+        if (
+            has_startup_checkpoint_recovery
+            and recovery_retry_has_loop
+            and not recovery_retry_catches_sweep_errors
+        ):
+            errors.append(
+                "recover_checkpoint_loop() має перехоплювати Exception навколо кожного recovery sweep, щоб тимчасова помилка одного проходу не зупинила всі наступні спроби відновлення."
+            )
         if has_checkpoint_recovery_retry and not recovery_task_cleanup_is_safe:
             errors.append(
                 "main() має скасовувати recovery_task і await-ити її у finally, обробляючи asyncio.CancelledError під час завершення бота."
