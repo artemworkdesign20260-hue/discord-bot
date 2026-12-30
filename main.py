@@ -8641,6 +8641,10 @@ def validate_generated_project(
             errors.append(
                 "Запис ліда та завершення контрольної точки мають бути в одній транзакції, із перевіркою чинного lease перед записом і fenced UPDATE ... RETURNING."
             )
+        if checkpoint_processor_exists and checkpoint_completion_update_lines and not completion_result_is_checked:
+            errors.append(
+                "process_checkpoint(checkpoint) має перевіряти результат fenced UPDATE; якщо RETURNING не повернув рядок, потрібно підняти виняток, щоб транзакція відкотила вставку ліда."
+            )
         if checkpoint_processor_exists and completion_without_live_lease:
             errors.append(
                 "Завершення контрольної точки має вимагати lease_until > clock_timestamp(), щоб прострочений worker не міг позначити подію обробленою."
