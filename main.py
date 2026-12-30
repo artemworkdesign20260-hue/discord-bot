@@ -7832,9 +7832,9 @@ def validate_generated_project(
                 sql = static_sql(sql_node) if sql_node is not None else None
                 if (
                     sql
-                    and re.search(r"\\bupdate\\s+processing_checkpoints\\b", sql)
-                    and re.search(r"\\bset\\b[^;]*\\bstate\\s*=", sql)
-                    and re.search(r"['\\"](?:processed|completed|done)['\\"]", sql, re.IGNORECASE)
+                    and re.search(r"\bupdate\s+processing_checkpoints\b", sql)
+                    and re.search(r"\bset\b[^;]*\bstate\s*=", sql)
+                    and re.search(r"""['"](?:processed|completed|done)['"]""", sql, re.IGNORECASE)
                 ):
                     checkpoint_processor_marks_processed = True
                     break
