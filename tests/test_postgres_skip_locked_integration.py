@@ -963,5 +963,141 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
             await connection.close()
 
 
+    async def test_render_recovery_and_verification_reject_stale_claims(self):
+        connection = await asyncpg.connect(os.environ["GROX_TEST_DATABASE_URL"])
+        schema = f"grox_render_claim_fencing_{uuid.uuid4().hex}"
+
+        try:
+            await connection.execute(f'CREATE SCHEMA "{schema}"')
+            await connection.execute(f'SET search_path TO "{schema}", public')
+            await connection.execute(
+                "CREATE TABLE grox_orders ("
+                "order_id BIGINT PRIMARY KEY, status TEXT NOT NULL, "
+                "payload JSONB NOT NULL, updated_at TIMESTAMPTZ)"
+            )
+            await connection.execute(
+                """
+                INSERT INTO grox_orders (order_id, status, payload)
+                VALUES
+                (1, 'INTERRUPTED', jsonb_build_object(
+                    'render_service_name', 'grox-order-1',
+                    'project_branch', 'generated-projects/order_1',
+                    'project_repo_path', 'generated_projects/order_1',
+                    'render_service_id', '',
+                    'render_recovery_claim_until_epoch', extract(epoch FROM now()) + 600
+                )),
+                (2, 'DEPLOYMENT_RECOVERED', jsonb_build_object(
+                    'render_service_id', 'srv-2',
+                    'deployment_url', 'https://service-2.onrender.com',
+                    'recovered_verify_claim_until_epoch', extract(epoch FROM now()) + 600
+                )),
+                (3, 'DEPLOYMENT_RECOVERED', jsonb_build_object(
+                    'render_service_id', 'srv-3',
+                    'deployment_url', 'https://service-3.onrender.com',
+                    'recovered_verify_claim_until_epoch', extract(epoch FROM now()) + 600
+                ))
+                """
+            )
+
+            render_claim = await connection.fetchval(
+                "SELECT payload->>'render_recovery_claim_until_epoch' "
+                "FROM grox_orders WHERE order_id = 1"
+            )
+            manual_claim = await connection.fetchval(
+                "SELECT payload->>'recovered_verify_claim_until_epoch' "
+                "FROM grox_orders WHERE order_id = 2"
+            )
+            completion_claim = await connection.fetchval(
+                "SELECT payload->>'recovered_verify_claim_until_epoch' "
+                "FROM grox_orders WHERE order_id = 3"
+            )
+
+            render_sql = production_query_containing(
+                "recover_unlinked_render_services",
+                "execute",
+                "SET status = 'DEPLOYMENT_RECOVERED'",
+            )
+            stale_render = await connection.execute(
+                render_sql,
+                1,
+                '{"render_service_id":"srv-1","deployment_url":"https://service-1.onrender.com"}',
+                "",
+                str(float(render_claim) - 1),
+                "grox-order-1",
+                "generated-projects/order_1",
+                "generated_projects/order_1",
+            )
+            self.assertTrue(stale_render.endswith(" 0"))
+            accepted_render = await connection.execute(
+                render_sql,
+                1,
+                '{"render_service_id":"srv-1","deployment_url":"https://service-1.onrender.com"}',
+                "",
+                render_claim,
+                "grox-order-1",
+                "generated-projects/order_1",
+                "generated_projects/order_1",
+            )
+            self.assertTrue(accepted_render.endswith(" 1"))
+
+            manual_review_sql = production_query_containing(
+                "mark_recovered_order_for_manual_review",
+                "execute",
+                "'recovered_verify_manual_review_reason'",
+            )
+            stale_manual_review = await connection.execute(
+                manual_review_sql,
+                2,
+                "discord_thread_not_found",
+                str(float(manual_claim) - 1),
+                "srv-2",
+                "https://service-2.onrender.com",
+            )
+            self.assertTrue(stale_manual_review.endswith(" 0"))
+            accepted_manual_review = await connection.execute(
+                manual_review_sql,
+                2,
+                "discord_thread_not_found",
+                manual_claim,
+                "srv-2",
+                "https://service-2.onrender.com",
+            )
+            self.assertTrue(accepted_manual_review.endswith(" 1"))
+
+            completion_sql = production_query_containing(
+                "verify_recovered_render_orders",
+                "execute",
+                "SET status = 'COMPLETED'",
+            )
+            stale_completion = await connection.execute(
+                completion_sql,
+                3,
+                str(float(completion_claim) - 1),
+                "srv-3",
+                "https://service-3.onrender.com",
+            )
+            self.assertTrue(stale_completion.endswith(" 0"))
+            accepted_completion = await connection.execute(
+                completion_sql,
+                3,
+                completion_claim,
+                "srv-3",
+                "https://service-3.onrender.com",
+            )
+            self.assertTrue(accepted_completion.endswith(" 1"))
+
+            states = await connection.fetch(
+                "SELECT order_id, status, "
+                "payload->>'recovered_verify_manual_review' AS manual_review "
+                "FROM grox_orders ORDER BY order_id"
+            )
+            self.assertEqual(states[0]["status"], "DEPLOYMENT_RECOVERED")
+            self.assertEqual(states[1]["manual_review"], "true")
+            self.assertEqual(states[2]["status"], "COMPLETED")
+        finally:
+            await connection.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
+            await connection.close()
+
+
 if __name__ == "__main__":
     unittest.main()
