@@ -7956,15 +7956,17 @@ def validate_generated_project(
                     f"Self-test {test_name}() має перевіряти реальну функцію {helper_name}()."
                 )
             positive_assertion = any(
-                not (
-                    isinstance(assertion.test, ast.UnaryOp)
-                    and isinstance(assertion.test.op, ast.Not)
-                )
+                isinstance(assertion.test, ast.Call)
+                and isinstance(assertion.test.func, ast.Name)
+                and assertion.test.func.id == helper_name
                 for assertion in helper_assertions
             )
             negative_assertion = any(
                 isinstance(assertion.test, ast.UnaryOp)
                 and isinstance(assertion.test.op, ast.Not)
+                and isinstance(assertion.test.operand, ast.Call)
+                and isinstance(assertion.test.operand.func, ast.Name)
+                and assertion.test.operand.func.id == helper_name
                 for assertion in helper_assertions
             )
             if not positive_assertion or not negative_assertion:
