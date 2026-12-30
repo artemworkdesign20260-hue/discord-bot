@@ -122,7 +122,7 @@ def valid_row(**overrides):
         "deployment_url": "https://generated.example.onrender.com",
         "status": "DEPLOYMENT_RECOVERED",
     }
-    row = {"order_id": 3001, "payload": payload, "reservation_count": 1, "bot_id": "123456789012345678"}
+    row = {"order_id": 3001, "payload": payload, "reservation_count": 1, "bot_id": "123456789012345678", "claim_until_epoch": "54321.0"}
     row.update(overrides)
     return row
 
@@ -147,8 +147,8 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
 
         pool.connection.manual_review_calls = []
 
-        async def mark_recovered_order_for_manual_review(order_id, reason):
-            pool.connection.manual_review_calls.append((order_id, reason))
+        async def mark_recovered_order_for_manual_review(order_id, reason, claim_until_epoch):
+            pool.connection.manual_review_calls.append((order_id, reason, claim_until_epoch))
 
         namespace = {
             "asyncio": asyncio,
@@ -170,6 +170,12 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
         }
         function = load_verification_function(namespace)
         return function, pool, bot, readiness_calls, notifications
+
+    def assert_only_claim_release(self, pool):
+        self.assertEqual(len(pool.connection.executed), 1)
+        query, args = pool.connection.executed[0]
+        self.assertIn("SET payload = payload - 'recovered_verify_claim_until_epoch'", query)
+        self.assertEqual(args, (3001, "54321.0"))
 
     async def test_verification_query_uses_keyset_pagination_and_page_limit(self):
         function, pool, _bot, _calls, _notifications = self.make_namespace([])
@@ -203,11 +209,17 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(needs_retry)
         release_calls = [
             (query, args) for query, args in pool.connection.executed
-            if "recovered_verify_claim_until_epoch" in query
+            if "SET payload = payload - 'recovered_verify_claim_until_epoch'" in query
         ]
         self.assertEqual(len(release_calls), 1)
         self.assertIn("payload->>'recovered_verify_claim_until_epoch' = $2", release_calls[0][0])
         self.assertEqual(release_calls[0][1], (3001, "54321.0"))
+        completion_query, completion_args = pool.connection.executed[0]
+        self.assertIn("payload->>'recovered_verify_claim_until_epoch' = $2::text", completion_query)
+        self.assertIn("payload->>'render_service_id' = $3::text", completion_query)
+        self.assertIn("payload->>'deployment_url' = $4::text", completion_query)
+        self.assertIn("payload->>'thread_id' = $5::text", completion_query)
+        self.assertEqual(completion_args, (3001, "54321.0", "srv_generated_1", "https://generated.example.onrender.com", "6001"))
         self.assertEqual(notifications, ["completed 3001"])
 
     async def test_verification_reads_multiple_bounded_pages(self):
@@ -225,7 +237,7 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(bot.fetched, [6001, 6002])
         self.assertEqual([args[0] for _, args in pool.connection.fetch_calls], [0, 3001, 3002])
         self.assertTrue(all(args[2] == 20 for _, args in pool.connection.fetch_calls))
-        self.assertEqual(len(pool.connection.executed), 2)
+        self.assertEqual(len(pool.connection.executed), 4)
         self.assertEqual(notifications, ["completed 3001", "completed 3002"])
         self.assertTrue(all("LIMIT $2" in query for query, _ in pool.connection.fetch_calls))
 
@@ -263,7 +275,7 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(needs_retry)
         self.assertEqual(bot.fetched, [])
         self.assertEqual(calls, [])
-        self.assertEqual(pool.connection.executed, [])
+        self.assert_only_claim_release(pool)
         self.assertEqual(notifications, [])
 
     async def test_zero_token_reservations_fail_closed(self):
@@ -276,7 +288,7 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(needs_retry)
         self.assertEqual(bot.fetched, [])
         self.assertEqual(calls, [])
-        self.assertEqual(pool.connection.executed, [])
+        self.assert_only_claim_release(pool)
 
     async def test_leased_verification_orders_remain_pending_for_retry(self):
         function, pool, bot, calls, _notifications = self.make_namespace([])
@@ -302,7 +314,7 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(bot.fetched, [])
         self.assertEqual(calls, [])
-        self.assertEqual(pool.connection.executed, [])
+        self.assert_only_claim_release(pool)
 
     async def test_short_reserved_bot_id_fails_closed(self):
         function, pool, bot, calls, _notifications = self.make_namespace([
@@ -313,7 +325,7 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(bot.fetched, [])
         self.assertEqual(calls, [])
-        self.assertEqual(pool.connection.executed, [])
+        self.assert_only_claim_release(pool)
 
     async def test_missing_discord_thread_moves_order_to_manual_review(self):
         function, pool, bot, calls, _notifications = self.make_namespace(
@@ -325,7 +337,7 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(needs_retry)
         self.assertEqual(bot.fetched, [6001])
         self.assertEqual(calls, [])
-        self.assertEqual(pool.connection.manual_review_calls, [(3001, "discord_thread_not_found")])
+        self.assertEqual(pool.connection.manual_review_calls, [(3001, "discord_thread_not_found", "54321.0")])
 
     async def test_forbidden_discord_thread_moves_order_to_manual_review(self):
         function, pool, _bot, calls, _notifications = self.make_namespace(
@@ -336,7 +348,7 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertFalse(needs_retry)
         self.assertEqual(calls, [])
-        self.assertEqual(pool.connection.manual_review_calls, [(3001, "discord_thread_forbidden")])
+        self.assertEqual(pool.connection.manual_review_calls, [(3001, "discord_thread_forbidden", "54321.0")])
 
     async def test_non_thread_channel_moves_order_to_manual_review(self):
         function, pool, _bot, calls, _notifications = self.make_namespace(
@@ -347,7 +359,7 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertFalse(needs_retry)
         self.assertEqual(calls, [])
-        self.assertEqual(pool.connection.manual_review_calls, [(3001, "discord_channel_not_thread")])
+        self.assertEqual(pool.connection.manual_review_calls, [(3001, "discord_channel_not_thread", "54321.0")])
 
     async def test_transient_discord_thread_lookup_error_requests_retry(self):
         function, pool, bot, calls, _notifications = self.make_namespace(
@@ -359,7 +371,7 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(needs_retry)
         self.assertEqual(bot.fetched, [6001])
         self.assertEqual(calls, [])
-        self.assertEqual(pool.connection.executed, [])
+        self.assert_only_claim_release(pool)
 
     async def test_unconfirmed_gateway_does_not_complete_order(self):
         function, pool, _bot, calls, _notifications = self.make_namespace(
@@ -370,7 +382,7 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertTrue(needs_retry)
         self.assertEqual(calls[0][1]["expected_bot_id"], "123456789012345678")
-        self.assertEqual(pool.connection.executed, [])
+        self.assert_only_claim_release(pool)
 
     async def test_completes_only_after_matching_bot_readiness(self):
         function, pool, bot, calls, notifications = self.make_namespace(
@@ -397,9 +409,10 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls[0][1]["health_path"], "/health")
         self.assertEqual(calls[0][1]["expected_bot_id"], "123456789012345678")
         self.assertEqual(calls[0][1]["max_wait_seconds"], 120)
-        self.assertEqual(len(pool.connection.executed), 1)
-        self.assertIn("status = 'DEPLOYMENT_RECOVERED'", pool.connection.executed[0][0])
-        self.assertEqual(pool.connection.executed[0][1], (3001,))
+        self.assertEqual(len(pool.connection.executed), 2)
+        completion_query, completion_args = pool.connection.executed[0]
+        self.assertIn("status = 'DEPLOYMENT_RECOVERED'", completion_query)
+        self.assertEqual(completion_args, (3001, "54321.0", "srv_generated_1", "https://generated.example.onrender.com", "6001"))
         self.assertEqual(notifications, ["completed 3001"])
 
 
@@ -422,9 +435,22 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
 
         await function()
 
-        self.assertEqual(pool.connection.executed[0][1], (3001,))
+        self.assertEqual(pool.connection.executed[0][1], (3001, "54321.0", "srv_generated_1", "https://generated.example.onrender.com", "6001"))
         self.assertEqual(notifications, [])
 
+
+    async def test_stale_verification_claim_cannot_complete_order(self):
+        function, pool, _bot, _calls, notifications = self.make_namespace(
+            [valid_row()], execute_result="UPDATE 0"
+        )
+
+        needs_retry = await function()
+
+        self.assertFalse(needs_retry)
+        completion_query, completion_args = pool.connection.executed[0]
+        self.assertIn("recovered_verify_claim_until_epoch", completion_query)
+        self.assertEqual(completion_args[1], "54321.0")
+        self.assertEqual(notifications, [])
 
 if __name__ == "__main__":
     unittest.main()

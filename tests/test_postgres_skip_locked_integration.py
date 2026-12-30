@@ -1,6 +1,7 @@
 """Real PostgreSQL regression coverage for the production recovery queue SQL."""
 
 import ast
+import json
 import os
 from pathlib import Path
 import unittest
@@ -615,7 +616,9 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
             manual_review_sql = production_query(
                 "mark_recovered_order_for_manual_review", "execute"
             )
-            await connection.execute(manual_review_sql, 2, "discord_thread_not_found")
+            await connection.execute(
+                manual_review_sql, 2, "discord_thread_not_found", claimed[0]["claim_until_epoch"]
+            )
             manual_review = await connection.fetchrow(
                 "SELECT status, payload->>'recovered_verify_manual_review' AS marker, "
                 "payload->>'recovered_verify_manual_review_reason' AS reason "
@@ -1022,6 +1025,150 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 persisted["review_reason"],
                 "sandbox_passed_after_restart_deployment_not_resumed_token_unavailable",
             )
+        finally:
+            await connection.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
+            await connection.close()
+
+
+    async def test_render_recovery_final_link_rejects_replaced_claim_and_identity(self):
+        connection = await asyncpg.connect(os.environ["GROX_TEST_DATABASE_URL"])
+        schema = f"grox_render_recovery_fence_{uuid.uuid4().hex}"
+
+        try:
+            await connection.execute(f'CREATE SCHEMA "{schema}"')
+            await connection.execute(f'SET search_path TO "{schema}", public')
+            await connection.execute(
+                "CREATE TABLE grox_orders ("
+                "order_id BIGINT PRIMARY KEY, status TEXT NOT NULL, "
+                "payload JSONB NOT NULL, updated_at TIMESTAMPTZ)"
+            )
+            await connection.execute(
+                "INSERT INTO grox_orders (order_id, status, payload) VALUES "
+                "(1, 'INTERRUPTED', jsonb_build_object("
+                "'render_service_name', 'grox-order-1-abcdef', "
+                "'project_branch', 'generated-projects/order_1_abcdef', "
+                "'project_repo_path', 'generated_projects/order_1_abcdef', "
+                "'render_service_id', '', "
+                "'render_recovery_claim_until_epoch', '200.0'))"
+            )
+            update_sql = production_query_containing(
+                "recover_unlinked_render_services",
+                "execute",
+                "payload->>'render_recovery_claim_until_epoch' = $4::text",
+            )
+            args = (
+                1,
+                json.dumps({
+                    "render_service_id": "srv-1",
+                    "deployment_url": "https://service.onrender.com",
+                }),
+                "",
+                "100.0",
+                "grox-order-1-abcdef",
+                "generated-projects/order_1_abcdef",
+                "generated_projects/order_1_abcdef",
+            )
+            stale = await connection.execute(update_sql, *args)
+            self.assertTrue(stale.endswith(" 0"))
+            current = await connection.execute(
+                update_sql, *args[:3], "200.0", *args[4:]
+            )
+            self.assertTrue(current.endswith(" 1"))
+            persisted = await connection.fetchrow(
+                "SELECT status, payload->>'render_service_id' AS service_id "
+                "FROM grox_orders WHERE order_id = 1"
+            )
+            self.assertEqual(persisted["status"], "DEPLOYMENT_RECOVERED")
+            self.assertEqual(persisted["service_id"], "srv-1")
+        finally:
+            await connection.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
+            await connection.close()
+
+
+    async def test_recovered_render_completion_rejects_replaced_claim(self):
+        connection = await asyncpg.connect(os.environ["GROX_TEST_DATABASE_URL"])
+        schema = f"grox_render_verify_fence_{uuid.uuid4().hex}"
+
+        try:
+            await connection.execute(f'CREATE SCHEMA "{schema}"')
+            await connection.execute(f'SET search_path TO "{schema}", public')
+            await connection.execute(
+                "CREATE TABLE grox_orders ("
+                "order_id BIGINT PRIMARY KEY, status TEXT NOT NULL, "
+                "payload JSONB NOT NULL, updated_at TIMESTAMPTZ)"
+            )
+            await connection.execute(
+                "INSERT INTO grox_orders (order_id, status, payload) VALUES "
+                "(1, 'DEPLOYMENT_RECOVERED', jsonb_build_object("
+                "'status', 'DEPLOYMENT_RECOVERED', "
+                "'recovered_verify_claim_until_epoch', '200.0', "
+                "'render_service_id', 'srv-1', "
+                "'deployment_url', 'https://service.onrender.com', "
+                "'thread_id', '6001'))"
+            )
+            update_sql = production_query_containing(
+                "verify_recovered_render_orders",
+                "execute",
+                "payload->>'recovered_verify_claim_until_epoch' = $2::text",
+            )
+            args = (
+                1,
+                "100.0",
+                "srv-1",
+                "https://service.onrender.com",
+                "6001",
+            )
+            stale = await connection.execute(update_sql, *args)
+            self.assertTrue(stale.endswith(" 0"))
+            current = await connection.execute(
+                update_sql, 1, "200.0", "srv-1",
+                "https://service.onrender.com", "6001",
+            )
+            self.assertTrue(current.endswith(" 1"))
+            persisted = await connection.fetchrow(
+                "SELECT status, payload->>'status' AS payload_status "
+                "FROM grox_orders WHERE order_id = 1"
+            )
+            self.assertEqual(persisted["status"], "COMPLETED")
+            self.assertEqual(persisted["payload_status"], "COMPLETED")
+        finally:
+            await connection.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
+            await connection.close()
+
+
+    async def test_recovered_render_manual_review_rejects_replaced_claim(self):
+        connection = await asyncpg.connect(os.environ["GROX_TEST_DATABASE_URL"])
+        schema = f"grox_render_manual_fence_{uuid.uuid4().hex}"
+
+        try:
+            await connection.execute(f'CREATE SCHEMA "{schema}"')
+            await connection.execute(f'SET search_path TO "{schema}", public')
+            await connection.execute(
+                "CREATE TABLE grox_orders ("
+                "order_id BIGINT PRIMARY KEY, status TEXT NOT NULL, "
+                "payload JSONB NOT NULL, updated_at TIMESTAMPTZ)"
+            )
+            await connection.execute(
+                "INSERT INTO grox_orders (order_id, status, payload) VALUES "
+                "(1, 'DEPLOYMENT_RECOVERED', jsonb_build_object("
+                "'recovered_verify_claim_until_epoch', '200.0'))"
+            )
+            update_sql = production_query(
+                "mark_recovered_order_for_manual_review", "execute"
+            )
+            stale = await connection.execute(
+                update_sql, 1, "discord_thread_not_found", "100.0"
+            )
+            self.assertTrue(stale.endswith(" 0"))
+            current = await connection.execute(
+                update_sql, 1, "discord_thread_not_found", "200.0"
+            )
+            self.assertTrue(current.endswith(" 1"))
+            persisted = await connection.fetchrow(
+                "SELECT payload->>'recovered_verify_manual_review' AS manual_review "
+                "FROM grox_orders WHERE order_id = 1"
+            )
+            self.assertEqual(persisted["manual_review"], "true")
         finally:
             await connection.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
             await connection.close()
