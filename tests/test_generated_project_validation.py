@@ -532,7 +532,11 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_bot2_rejects_checkpoint_completion_not_atomic_with_lead(self):
         files = self.bot2_files("asyncpg")
         lines = files["main.py"].splitlines(keepends=True)
-        lines = [line for line in lines if "async with connection.transaction():" not in line]
+        lines = [
+            line.replace("async with connection.transaction():", "if True:")
+            if "async with connection.transaction():" in line else line
+            for line in lines
+        ]
         files["main.py"] = "".join(lines)
         errors = validate_generated_project(files, bot2=True, require_discord=True)
         self.assertTrue(any("одній транзакції" in error for error in errors))
