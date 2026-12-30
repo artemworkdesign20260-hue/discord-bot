@@ -2185,7 +2185,7 @@ async def release_orphaned_generated_discord_tokens() -> int:
 
 
 async def release_generated_discord_token(order_id: int, token: str) -> bool:
-    """Release a token reservation only when no Render service was created."""
+    """Release only when the order has no durable publication or deployment identity."""
     if db_pool is None:
         raise RuntimeError("Grox database is not initialized.")
     if not isinstance(token, str) or len(token) < 30:
@@ -2197,6 +2197,20 @@ async def release_generated_discord_token(order_id: int, token: str) -> bool:
             """
             DELETE FROM grox_discord_token_reservations
             WHERE token_fingerprint = $1 AND order_id = $2
+              AND EXISTS (
+                  SELECT 1
+                  FROM grox_orders AS orders
+                  WHERE orders.order_id = grox_discord_token_reservations.order_id
+                    AND orders.status NOT IN ('COMPLETED', 'DEPLOYMENT_RECOVERED')
+                    AND COALESCE(orders.payload->>'render_service_id', '') = ''
+                    AND COALESCE(orders.payload->>'deployment_url', '') = ''
+                    AND COALESCE(orders.payload->>'project_commit_sha', '') = ''
+                    AND NOT (
+                        orders.status = 'INTERRUPTED'
+                        AND COALESCE(orders.payload->>'error_stage', '') = 'render_create'
+                        AND COALESCE(orders.payload->>'render_service_name', '') <> ''
+                    )
+              )
             """,
             fingerprint,
             order_id,
