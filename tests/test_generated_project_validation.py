@@ -249,7 +249,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
                 "                if lease_lost.is_set():\n"
                 "                    raise RuntimeError('checkpoint lease lost')\n"
                 "                if classified and not duplicate:\n"
-                "                    await connection.execute(\"INSERT INTO leads (lead_id, dedupe_key, status) SELECT $1, $2, $3 WHERE EXISTS (SELECT 1 FROM processing_checkpoints WHERE event_key = $1 AND state = 'processing' AND lease_owner = $3 AND lease_until > clock_timestamp()) ON CONFLICT DO NOTHING\", checkpoint['event_key'], dedupe_key, 'new', worker_id)\n"
+                "                    await connection.execute(\"INSERT INTO leads (lead_id, dedupe_key, status) SELECT $1, $2, $3 WHERE EXISTS (SELECT 1 FROM processing_checkpoints WHERE event_key = $1 AND state = 'processing' AND lease_owner = $4 AND lease_until > clock_timestamp()) ON CONFLICT DO NOTHING\", checkpoint['event_key'], dedupe_key, 'new', worker_id)\n"
                 "                completed = await connection.fetchrow(\"UPDATE processing_checkpoints SET state = 'processed' WHERE event_key = $1 AND state = 'processing' AND lease_owner = $2 AND lease_until > clock_timestamp() RETURNING event_key\", checkpoint['event_key'], worker_id)\n"
                 "                if completed is None:\n"
                 "                    raise RuntimeError('checkpoint lease lost before commit')\n"
