@@ -8153,12 +8153,12 @@ def validate_generated_project(
             and node.func.attr == "sleep"
             for node in heartbeat_nodes
         )
-        heartbeat_cancels_owner = any(
+        heartbeat_signals_loss = any(
             isinstance(node, ast.Call)
             and isinstance(node.func, ast.Attribute)
-            and node.func.attr == "cancel"
+            and node.func.attr == "set"
             and isinstance(node.func.value, ast.Name)
-            and node.func.value.id == "owner_task"
+            and node.func.value.id == "lease_lost"
             for node in heartbeat_nodes
         )
         heartbeat_checks_lost_lease = any(
@@ -8174,9 +8174,9 @@ def validate_generated_project(
             and any(
                 isinstance(child, ast.Call)
                 and isinstance(child.func, ast.Attribute)
-                and child.func.attr == "cancel"
+                and child.func.attr == "set"
                 and isinstance(child.func.value, ast.Name)
-                and child.func.value.id == "owner_task"
+                and child.func.value.id == "lease_lost"
                 for statement in node.body
                 for child in ast.walk(statement)
             )
@@ -8235,12 +8235,12 @@ def validate_generated_project(
             and heartbeat_has_sleep
             and heartbeat_has_fenced_update
             and heartbeat_checks_lost_lease
-            and heartbeat_cancels_owner
+            and heartbeat_signals_loss
             and processor_starts_heartbeat
             and processor_stops_heartbeat
         ):
             errors.append(
-                "Bot 2 має запускати періодичне поновлення lease через renew_checkpoint_lease(): heartbeat повинен циклічно поновлювати lease, перевіряти результат RETURNING і скасовувати основну задачу при втраті lease, запускатися після захоплення та скасовуватися у finally."
+                "Bot 2 має запускати періодичне поновлення lease через renew_checkpoint_lease(): heartbeat повинен циклічно поновлювати lease, перевіряти результат RETURNING і сигналізувати основній задачі про втрату lease, запускатися після захоплення та скасовуватися у finally."
             )
         if checkpoint_processor_exists and checkpoint_claim_lines and (
             not checkpoint_claim_owner_values
