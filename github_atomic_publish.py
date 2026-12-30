@@ -34,6 +34,8 @@ _SECRET_CONTENT_PATTERNS = (
     re.compile(r"gsk_[A-Za-z0-9]{20,}", re.IGNORECASE),
     re.compile(r"sk-(?:proj|ant)-[A-Za-z0-9_-]{20,}", re.IGNORECASE),
     re.compile(r"sk-[A-Za-z0-9]{20,}", re.IGNORECASE),
+    re.compile(r"sk-proj-[A-Za-z0-9_-]{20,}", re.IGNORECASE),
+    re.compile(r"sk-ant-[A-Za-z0-9_-]{20,}", re.IGNORECASE),
     re.compile(r"xox[baprs]-[A-Za-z0-9-]{10,}", re.IGNORECASE),
     re.compile(r"AKIA[0-9A-Z]{16}"),
     re.compile(r"AIza[0-9A-Za-z_-]{35}"),
