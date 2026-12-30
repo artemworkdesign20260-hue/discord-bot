@@ -7959,10 +7959,10 @@ def validate_generated_project(
             and candidate.func.attr in {"execute", "executemany"}
             and candidate.args
             and (sql := static_sql(candidate.args[0]))
-            and re.search(r"\\bupdate\\s+processing_checkpoints\\b", sql, re.IGNORECASE)
-            and re.search(r"\\bset\\b[^;]*\\bstate\\s*=\\s*['\\\"](?:processed|completed|done)['\\\"]", sql, re.IGNORECASE)
-            and re.search(r"\\blease_owner\\s*=\\s*\\$\\d+", sql, re.IGNORECASE)
-            and not re.search(r"\\blease_until\\s*>\\s*now\\s*\\(\\s*\\)", sql, re.IGNORECASE)
+            and re.search(r"\bupdate\s+processing_checkpoints\b", sql, re.IGNORECASE)
+            and re.search(r"""\bset\b[^;]*\bstate\s*=\s*['"](?:processed|completed|done)['"]""", sql, re.IGNORECASE)
+            and re.search(r"\blease_owner\s*=\s*\$\d+", sql, re.IGNORECASE)
+            and not re.search(r"\blease_until\s*>\s*now\s*\(\s*\)", sql, re.IGNORECASE)
             for candidate in processor_nodes
         ) if checkpoint_processor is not None else False
         if checkpoint_processor_exists and completion_without_live_lease:
