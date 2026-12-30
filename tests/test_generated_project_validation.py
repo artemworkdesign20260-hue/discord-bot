@@ -2668,7 +2668,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_bot2_rejects_recovery_not_wired_into_startup(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
-            "    await recover_incomplete_checkpoints()\\n",
+            "    await recover_incomplete_checkpoints()\n",
             "",
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
@@ -2680,7 +2680,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_bot2_rejects_message_handler_without_checkpoint_persistence(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
-            "    await persist_message_and_checkpoint(message)\\n",
+            "    await persist_message_and_checkpoint(message)\n",
             "",
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
@@ -2704,8 +2704,8 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_bot2_rejects_recovery_without_replaying_checkpoints(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
-            "            await process_checkpoint(checkpoint)\\n",
-            "            pass # checkpoint replay removed\\n",
+            "            await process_checkpoint(checkpoint)\n",
+            "            pass # checkpoint replay removed\n",
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
         self.assertTrue(any(
