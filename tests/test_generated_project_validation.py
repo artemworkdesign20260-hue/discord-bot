@@ -2009,15 +2009,18 @@ class GeneratedProjectValidationTests(unittest.TestCase):
 
     def test_rejects_uninvoked_nested_transaction_helper(self):
         files = self.bot2_files("asyncpg")
-        files["main.py"] = files["main.py"].replace(
-            "        async with connection.transaction():\n"
-            "            await connection.execute('INSERT INTO leads (lead_id, status) VALUES ($1, $2) ON CONFLICT DO NOTHING', str(message.id), 'new')\n"
-            "            await connection.execute('INSERT INTO processing_checkpoints (event_key, state) VALUES ($1, $2) ON CONFLICT DO NOTHING', str(message.id), 'processed')",
-            "        async def deferred_writes():\n"
-            "            async with connection.transaction():\n"
-            "                await connection.execute('INSERT INTO leads (lead_id, status) VALUES ($1, $2) ON CONFLICT DO NOTHING', str(message.id), 'new')\n"
-            "                await connection.execute('INSERT INTO processing_checkpoints (event_key, state) VALUES ($1, $2) ON CONFLICT DO NOTHING', str(message.id), 'processed')",
-        )
+        lines = files["main.py"].splitlines(keepends=True)
+        transaction_index = next(i for i, line in enumerate(lines) if "async with connection.transaction():" in line)
+        lead_line = next(line for line in lines if "INSERT INTO leads" in line and "str(message.id)" in line)
+        checkpoint_line = next(line for line in lines if "INSERT INTO processing_checkpoints" in line and "str(message.id)" in line)
+        lines = [line for line in lines if line not in {lead_line, checkpoint_line}]
+        transaction_index = next(i for i, line in enumerate(lines) if "async with connection.transaction():" in line)
+        lines[transaction_index:transaction_index + 1] = [
+            "        async def deferred_writes():" + chr(10),
+            lead_line,
+            checkpoint_line,
+        ]
+        files["main.py"] = "".join(lines)
         errors = validate_generated_project(files, bot2=True, require_discord=True)
         self.assertTrue(any("транзакції" in error for error in errors))
 
