@@ -9449,17 +9449,10 @@ def validate_generated_project(
         processor_starts_heartbeat_after_claim = False
         if checkpoint_processor is not None:
             processor_nodes_for_heartbeat = list(reachable_executable_nodes(checkpoint_processor))
-            claim_call_lines = [
-                node.lineno for node in processor_nodes_for_heartbeat
-                if isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Attribute)
-                and node.func.attr in {"fetchrow", "fetch"}
-                and node.args
-                and (claim_sql := static_sql(node.args[0]))
-                and re.search(r"\bupdate\s+processing_checkpoints\b", claim_sql, re.IGNORECASE)
-                and re.search(r"\bset\b[^;]*\bstate\s*=\s*['\"]processing['\"]", claim_sql, re.IGNORECASE)
-                and re.search(r"\breturning\s+event_key\b", claim_sql, re.IGNORECASE)
-            ]
+            # Reuse the already validated atomic-claim locations. A second,
+            # weaker SQL parser here can reject valid parameterized/aliased
+            # connection calls and drift from the canonical claim contract.
+            claim_call_lines = checkpoint_claim_lines
             claim_guard_lines_for_heartbeat = [
                 line for line in checkpoint_claim_guard_lines
             ]
