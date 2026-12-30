@@ -289,13 +289,13 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             )
             files["main.py"] = files["main.py"].replace(
                 'if __name__ == "__main__":',
-                "async def recover_checkpoint_loop():\\n"
-                "    while True:\\n"
-                "        await asyncio.sleep(30)\\n"
-                "        try:\\n"
-                "            await recover_incomplete_checkpoints()\\n"
-                "        except Exception:\\n"
-                "            logger.exception('checkpoint recovery sweep failed')\\n\\n"
+                "async def recover_checkpoint_loop():\n"
+                "    while True:\n"
+                "        await asyncio.sleep(30)\n"
+                "        try:\n"
+                "            await recover_incomplete_checkpoints()\n"
+                "        except Exception:\n"
+                "            logger.exception('checkpoint recovery sweep failed')\n\n"
                 'if __name__ == "__main__":',
                 1,
             )
@@ -304,13 +304,13 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_bot2_requires_background_retry_for_live_checkpoint_leases(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
-            "async def recover_checkpoint_loop():\\n"
-            "    while True:\\n"
-            "        await asyncio.sleep(30)\\n"
-            "        try:\\n"
-            "            await recover_incomplete_checkpoints()\\n"
-            "        except Exception:\\n"
-            "            logger.exception('checkpoint recovery sweep failed')\\n",
+            "async def recover_checkpoint_loop():\n"
+            "    while True:\n"
+            "        await asyncio.sleep(30)\n"
+            "        try:\n"
+            "            await recover_incomplete_checkpoints()\n"
+            "        except Exception:\n"
+            "            logger.exception('checkpoint recovery sweep failed')\n",
             "",
         ).replace(
             "    recovery_task = asyncio.create_task(recover_checkpoint_loop())\\n",
