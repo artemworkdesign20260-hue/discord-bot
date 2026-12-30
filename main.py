@@ -9096,13 +9096,11 @@ def validate_generated_project(
             for node in heartbeat_nodes
         )
         def executable_handler_nodes(handler):
-            pending = list(handler.body)
-            while pending:
-                node = pending.pop()
-                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
-                    continue
-                yield node
-                pending.extend(ast.iter_child_nodes(node))
+            # Reuse the validator's control-flow-aware traversal so a signal
+            # hidden behind an unreachable branch cannot satisfy this guard.
+            yield from reachable_executable_nodes(
+                ast.AsyncFunctionDef(body=handler.body)
+            )
 
         heartbeat_handles_errors = any(
             isinstance(node, ast.Try)
