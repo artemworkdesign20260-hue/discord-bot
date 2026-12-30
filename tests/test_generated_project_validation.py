@@ -2807,13 +2807,13 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_bot2_rejects_recovery_holding_pool_connection_during_replay(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
-            "    pending = await pool.fetch(\""SELECT event_key, guild_id, channel_id, message_id, content FROM processing_checkpoints WHERE state IN ('pending', 'processing')\"")\\n"
-            "    for checkpoint in pending:\\n"
-            "        await process_checkpoint(checkpoint)\\n",
-            "    async with pool.acquire() as connection:\\n"
-            "        pending = await connection.fetch(\""SELECT event_key, guild_id, channel_id, message_id, content FROM processing_checkpoints WHERE state IN ('pending', 'processing')\"")\\n"
-            "        for checkpoint in pending:\\n"
-            "            await process_checkpoint(checkpoint)\\n",
+            "    pending = await pool.fetch(\"SELECT event_key, guild_id, channel_id, message_id, content FROM processing_checkpoints WHERE state IN ('pending', 'processing')\")\n"
+            "    for checkpoint in pending:\n"
+            "        await process_checkpoint(checkpoint)\n",
+            "    async with pool.acquire() as connection:\n"
+            "        pending = await connection.fetch(\"SELECT event_key, guild_id, channel_id, message_id, content FROM processing_checkpoints WHERE state IN ('pending', 'processing')\")\n"
+            "        for checkpoint in pending:\n"
+            "            await process_checkpoint(checkpoint)\n",
             1,
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
@@ -2821,7 +2821,6 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             any("не повинна утримувати pool.acquire()" in error for error in errors),
             msg=repr(errors),
         )
-
     def test_bot2_rejects_recovery_not_wired_into_startup(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
