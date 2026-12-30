@@ -264,6 +264,26 @@ class SandboxRecoveryTests(unittest.IsolatedAsyncioTestCase):
         quarantine_sql, _quarantine_args = connection.execute_calls[0]
         self.assertIn("invalid_sandbox_run_identity", quarantine_sql)
 
+    def test_final_checkpoint_update_types_json_values_explicitly(self):
+        source_path = Path(__file__).resolve().parents[1] / "main.py"
+        tree = ast.parse(source_path.read_text(encoding="utf-8"))
+        function = next(
+            node for node in tree.body
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "recover_interrupted_sandbox_checkpoints"
+        )
+        source = ast.get_source_segment(
+            source_path.read_text(encoding="utf-8"), function
+        )
+        for fragment in (
+            "'sandbox_status', $3::text",
+            "'sandbox_run_id', $4::bigint",
+            "'sandbox_run_url', $5::text",
+            "'sandbox_recovery_manual_review_reason', $6::text",
+        ):
+            with self.subTest(fragment=fragment):
+                self.assertIn(fragment, source)
+
     def test_save_order_preserves_sandbox_recovery_lease_and_fairness_metadata(self):
         sql = production_save_order_sql()
         for key in (
