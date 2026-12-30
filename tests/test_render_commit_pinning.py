@@ -203,6 +203,18 @@ class RenderCommitPinningTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(session.post_calls, [])
 
+    async def test_null_nested_deploy_lookup_blocks_new_post(self):
+        session = FakeSession([
+            FakeResponse(payload={"autoDeployTrigger": "off"}),
+            FakeResponse(payload={"deploy": None}),
+        ], post_response=FakeResponse(payload=deploy(SHA, status="created")))
+        trigger = load_trigger(session)
+
+        with self.assertRaisesRegex(RuntimeError, "omitted the deployment object"):
+            await trigger("srv-test", SHA)
+
+        self.assertEqual(session.post_calls, [])
+
     async def test_invalid_sha_fails_before_network(self):
         session = FakeSession([])
         trigger = load_trigger(session)
