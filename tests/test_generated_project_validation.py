@@ -403,6 +403,15 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         errors = validate_generated_project(files, bot2=True, require_discord=True)
         self.assertTrue(any("main() має викликати recover_incomplete_checkpoints()" in error for error in errors))
 
+    def test_bot2_rejects_missing_checkpoint_processor_function(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "async def process_checkpoint(checkpoint):\n    return checkpoint\n",
+            "",
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("має реалізувати process_checkpoint(checkpoint)" in error for error in errors))
+
     def test_bot2_rejects_recovery_that_does_not_replay_each_checkpoint(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
