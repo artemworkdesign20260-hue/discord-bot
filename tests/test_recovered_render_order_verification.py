@@ -150,8 +150,8 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
             readiness_calls.append((url, kwargs))
             return readiness
 
-        async def notify(thread, message):
-            notifications.append(message)
+        async def notify(order, thread):
+            notifications.append(f"completed {order.order_id}")
 
         async def quarantine_invalid_recovered_orders():
             return 0
