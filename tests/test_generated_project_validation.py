@@ -218,6 +218,10 @@ class GeneratedProjectValidationTests(unittest.TestCase):
                 "        for checkpoint in pending:\n"
                 "            await process_checkpoint(checkpoint)\n"
                 "async def process_checkpoint(checkpoint):\n"
+                "    classified = classify_lead(checkpoint['content'])\n"
+                "    duplicate = is_duplicate_lead(checkpoint['event_key'], set())\n"
+                "    if classified and not duplicate:\n"
+                "        await pool.execute(\"INSERT INTO leads (lead_id, status) VALUES ($1, $2) ON CONFLICT DO NOTHING\", checkpoint['event_key'], 'new')\n"
                 "    await pool.execute(\"UPDATE processing_checkpoints SET state = 'processed' WHERE event_key = $1\", checkpoint['event_key'])\n"
                 "    return checkpoint\n"
             )
@@ -432,6 +436,18 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
         self.assertTrue(any("незавершеному стані pending/processing" in error for error in errors))
+
+    def test_bot2_rejects_checkpoint_processor_that_skips_classification_and_deduplication(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "    classified = classify_lead(checkpoint['content'])\\n",
+            "",
+        ).replace(
+            "    duplicate = is_duplicate_lead(checkpoint['event_key'], set())\\n",
+            "",
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("реально класифікувати подію" in error for error in errors))
 
     def test_bot2_rejects_checkpoint_processor_that_does_not_mark_completion(self):
         files = self.bot2_files("asyncpg")
