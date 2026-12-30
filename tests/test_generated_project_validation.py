@@ -368,11 +368,11 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_bot2_rejects_recovery_sweep_handler_that_exits_retry_loop(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
-            "        except Exception:\\n"
-            "            logger.exception('checkpoint recovery sweep failed')\\n",
-            "        except Exception:\\n"
-            "            logger.exception('checkpoint recovery sweep failed')\\n"
-            "            return\\n",
+            "        except Exception:\n"
+            "            logger.exception('checkpoint recovery sweep failed')\n",
+            "        except Exception:\n"
+            "            logger.exception('checkpoint recovery sweep failed')\n"
+            "            return\n",
             1,
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
