@@ -120,7 +120,7 @@ class RenderCommitPinningTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(result["commit"]["id"], SHA)
         self.assertEqual(session.post_calls, [])
-        self.assertEqual(len(session.get_calls), 3)
+        self.assertEqual(len(session.get_calls), 2)
 
     async def test_missing_exact_commit_triggers_specific_sha(self):
         session = FakeSession(
@@ -157,7 +157,7 @@ class RenderCommitPinningTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(result["commit"]["id"], SHA)
         self.assertEqual(len(session.post_calls), 1)
-        self.assertEqual(len(session.get_calls), 2)
+        self.assertEqual(len(session.get_calls), 3)
 
     async def test_enabled_autodeploy_is_disabled_and_verified_before_deploy(self):
         session = FakeSession(
