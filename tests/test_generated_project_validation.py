@@ -2224,7 +2224,8 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         files = self.bot2_files("asyncpg")
         lines = files["main.py"].splitlines(keepends=True)
         lead_line = next(line for line in lines if "INSERT INTO leads" in line)
-        lines = [line for line in lines if line != lead_line]
+        lead_index = lines.index(lead_line)
+        lines[lead_index] = "                    pass" + chr(10)
         processor_index = next(i for i, line in enumerate(lines) if line.startswith("async def process_checkpoint("))
         return_index = next(
             i for i in range(processor_index, len(lines))
@@ -2253,7 +2254,8 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         files = self.bot2_files("asyncpg")
         lines = files["main.py"].splitlines(keepends=True)
         lead_line = next(line for line in lines if "INSERT INTO leads" in line)
-        lines = [line for line in lines if line != lead_line]
+        lead_index = lines.index(lead_line)
+        lines[lead_index] = "                    pass" + chr(10)
         processor_index = next(i for i, line in enumerate(lines) if line.startswith("async def process_checkpoint("))
         transaction_index = next(
             i for i in range(processor_index, len(lines))
