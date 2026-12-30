@@ -7837,18 +7837,41 @@ def validate_generated_project(
                     sql = static_sql(sql_node)
                     if sql:
                         function_sql.append(sql)
-            has_transaction = any(
-                isinstance(call, ast.Call)
-                and isinstance(call.func, ast.Attribute)
-                and call.func.attr == "transaction"
-                for call in ast.walk(function)
-            )
-            if (
-                has_transaction
-                and any(re.search(r"\binsert\s+into\s+leads\b", sql) for sql in function_sql)
-                and any(re.search(r"\binsert\s+into\s+processing_checkpoints\b", sql) for sql in function_sql)
-            ):
-                atomic_message_persistence = True
+            # Both writes must be descendants of the SAME transaction
+            # context manager. A transaction call elsewhere in the function
+            # must not make unrelated, non-atomic writes pass validation.
+            for context in ast.walk(function):
+                if not isinstance(context, (ast.With, ast.AsyncWith)):
+                    continue
+                transaction_context = any(
+                    isinstance(item.context_expr, ast.Call)
+                    and isinstance(item.context_expr.func, ast.Attribute)
+                    and item.context_expr.func.attr == "transaction"
+                    for item in context.items
+                )
+                if not transaction_context:
+                    continue
+                transaction_sql = []
+                for call in ast.walk(ast.Module(body=context.body, type_ignores=[])):
+                    if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Attribute):
+                        continue
+                    if call.func.attr not in {"execute", "executemany"}:
+                        continue
+                    sql_node = call.args[0] if call.args else next(
+                        (keyword.value for keyword in call.keywords if keyword.arg in {"query", "sql"}),
+                        None,
+                    )
+                    if sql_node is not None:
+                        sql = static_sql(sql_node)
+                        if sql:
+                            transaction_sql.append(sql)
+                if (
+                    any(re.search(r"\binsert\s+into\s+leads\b", sql) for sql in transaction_sql)
+                    and any(re.search(r"\binsert\s+into\s+processing_checkpoints\b", sql) for sql in transaction_sql)
+                ):
+                    atomic_message_persistence = True
+                    break
+            if atomic_message_persistence:
                 break
         has_review_update = any(
             re.search(r"\bupdate\s+leads\s+set\b", sql)
