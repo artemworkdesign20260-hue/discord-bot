@@ -7784,6 +7784,11 @@ def validate_generated_project(
             re.search(r"\b(?:insert\s+into|update)\s+processing_checkpoints\b", sql)
             for sql in message_sql
         )
+        has_pending_checkpoint_insert = any(
+            re.search(r"\binsert\s+into\s+processing_checkpoints\b", sql)
+            and re.search(r"""['"](?:pending|processing)['"]""", sql, re.IGNORECASE)
+            for sql in message_sql
+        )
         has_startup_checkpoint_recovery = any(
             re.search(r"\bselect\b", sql)
             and re.search(r"\bfrom\s+processing_checkpoints\b", sql)
@@ -7970,6 +7975,10 @@ def validate_generated_project(
         if not has_checkpoint_table or not has_checkpoint_write:
             errors.append(
                 "Bot 2 має створювати processing_checkpoints і записувати контрольні точки з обробника повідомлень."
+            )
+        if not has_pending_checkpoint_insert:
+            errors.append(
+                "Bot 2 має створювати кожну нову контрольну точку в незавершеному стані pending/processing, а не одразу позначати її завершеною."
             )
         if not has_startup_checkpoint_recovery:
             errors.append(
