@@ -7827,20 +7827,20 @@ def validate_generated_project(
             for sql in message_sql
         )
         has_checkpoint_identity_insert = any(
-            re.search(r"\\binsert\\s+into\\s+processing_checkpoints\\b", sql, re.IGNORECASE)
-            and all(re.search(rf"\\b{column}\\b", sql, re.IGNORECASE) for column in required_checkpoint_identity_columns)
+            re.search(r"\binsert\s+into\s+processing_checkpoints\b", sql, re.IGNORECASE)
+            and all(re.search(rf"\b{column}\b", sql, re.IGNORECASE) for column in required_checkpoint_identity_columns)
             for sql in message_sql
         )
         has_recovery_payload = any(
-            re.search(r"\\bselect\\b[^;]*\\b(?:content|payload|message_content|event_payload)\\b", sql, re.IGNORECASE)
-            and re.search(r"\\bfrom\\s+processing_checkpoints\\b", sql, re.IGNORECASE)
+            re.search(r"\bselect\b[^;]*\b(?:content|payload|message_content|event_payload)\b", sql, re.IGNORECASE)
+            and re.search(r"\bfrom\s+processing_checkpoints\b", sql, re.IGNORECASE)
             for sql in startup_sql
         )
         has_recovery_identity = any(
-            re.search(r"\\bselect\\b[^;]*\\bguild_id\\b", sql, re.IGNORECASE)
-            and re.search(r"\\bchannel_id\\b", sql, re.IGNORECASE)
-            and re.search(r"\\bmessage_id\\b", sql, re.IGNORECASE)
-            and re.search(r"\\bfrom\\s+processing_checkpoints\\b", sql, re.IGNORECASE)
+            re.search(r"\bselect\b[^;]*\bguild_id\b", sql, re.IGNORECASE)
+            and re.search(r"\bchannel_id\b", sql, re.IGNORECASE)
+            and re.search(r"\bmessage_id\b", sql, re.IGNORECASE)
+            and re.search(r"\bfrom\s+processing_checkpoints\b", sql, re.IGNORECASE)
             for sql in startup_sql
         )
         payload_message_reachable = set()
@@ -7934,22 +7934,41 @@ def validate_generated_project(
                     and isinstance(candidate.func, ast.Attribute)
                     and candidate.func.attr in {"execute", "executemany"}
                     and candidate.args
-                    and re.search(
-                        r"\\binsert\\s+into\\s+processing_checkpoints\\b",
-                        static_sql(candidate.args[0]),
-                        re.IGNORECASE,
-                    )
                 ):
                     continue
-                argument_paths = [
-                    attribute_path(node)
-                    for argument in candidate.args[1:]
-                    for node in ast.walk(argument)
-                    if isinstance(node, (ast.Name, ast.Attribute))
-                ]
-                has_guild_id = any(path in {"guild_id", "message.guild.id"} or path.endswith(".guild.id") for path in argument_paths if path)
-                has_channel_id = any(path in {"channel_id", "message.channel.id"} or path.endswith(".channel.id") for path in argument_paths if path)
-                has_message_id = any(path in {"message_id", "message.id"} or path.endswith(".message.id") for path in argument_paths if path)
+                insert_match = re.search(
+                    r"\binsert\s+into\s+processing_checkpoints\s*\(([^)]*)\)\s*values\s*\(([^)]*)\)",
+                    static_sql(candidate.args[0]),
+                    re.IGNORECASE | re.DOTALL,
+                )
+                if insert_match is None:
+                    continue
+                columns = [column.strip().strip('"').casefold() for column in insert_match.group(1).split(",")]
+                values = [value.strip() for value in insert_match.group(2).split(",")]
+                if not required_checkpoint_identity_columns.issubset(set(columns)):
+                    continue
+                identity_paths = {}
+                for column in required_checkpoint_identity_columns:
+                    column_index = columns.index(column)
+                    if column_index >= len(values):
+                        continue
+                    parameter_match = re.fullmatch(r"\$(\d+)", values[column_index])
+                    if parameter_match is None:
+                        continue
+                    argument_index = int(parameter_match.group(1))
+                    if argument_index < 1 or argument_index >= len(candidate.args):
+                        continue
+                    identity_paths[column] = {
+                        attribute_path(node)
+                        for node in ast.walk(candidate.args[argument_index])
+                        if isinstance(node, (ast.Name, ast.Attribute))
+                    }
+                guild_paths = identity_paths.get("guild_id", set())
+                channel_paths = identity_paths.get("channel_id", set())
+                message_paths = identity_paths.get("message_id", set())
+                has_guild_id = any(path == "guild_id" or path.endswith(".guild.id") for path in guild_paths if path)
+                has_channel_id = any(path == "channel_id" or path.endswith(".channel.id") for path in channel_paths if path)
+                has_message_id = any(path == "message_id" or path.endswith(".message.id") or path == "message.id" for path in message_paths if path)
                 if has_guild_id and has_channel_id and has_message_id:
                     has_checkpoint_identity_values = True
                     break
