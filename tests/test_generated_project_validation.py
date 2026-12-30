@@ -691,6 +691,26 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         errors = validate_generated_project(files, bot2=True, require_discord=True)
         self.assertTrue(any("унікальний worker_id" in error for error in errors))
 
+    def test_bot2_rejects_checkpoint_claim_without_assigning_new_owner(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "lease_owner = $2, ",
+            "",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("атомарно захоплювати" in error for error in errors))
+
+    def test_bot2_rejects_checkpoint_claim_without_extending_lease(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "lease_until = clock_timestamp() + INTERVAL '2 minutes', ",
+            "",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("атомарно захоплювати" in error for error in errors))
+
     def test_bot2_rejects_checkpoint_completion_not_atomic_with_lead(self):
         files = self.bot2_files("asyncpg")
         lines = files["main.py"].splitlines(keepends=True)
