@@ -2513,26 +2513,29 @@ async def deliver_completion_notification(order: Order, thread) -> bool:
     message = completed_message(order)
     async with completion_notification_lock:
         async with db_pool.acquire() as connection:
-            await connection.execute(
+            queued = await connection.execute(
                 """
                 UPDATE grox_orders
-                SET status = 'COMPLETED',
-                    payload = jsonb_set(
-                        jsonb_set(
-                            COALESCE(payload, '{}'::jsonb),
-                            '{status}', to_jsonb('COMPLETED'::text), TRUE
-                        ),
-                        '{completion_notification_status}',
-                        to_jsonb('pending'::text), TRUE
-                    ) || jsonb_build_object(
-                        'completion_notification_marker', $2::text,
-                        'completion_notification_queued_at', NOW()
-                    ),
-                    updated_at = NOW()
+                SET payload = jsonb_set(
+                    COALESCE(payload, '{}'::jsonb),
+                    '{completion_notification_status}',
+                    to_jsonb('pending'::text), TRUE
+                ) || jsonb_build_object(
+                    'completion_notification_marker', $2::text,
+                    'completion_notification_queued_at', NOW()
+                ),
+                updated_at = NOW()
                 WHERE order_id = $1
+                  AND status = 'COMPLETED'
                 """,
                 order.order_id, marker,
             )
+        if not queued.endswith(" 1"):
+            print(
+                f"[COMPLETION OUTBOX] Order #{order.order_id} is no longer completed; "
+                "notification was not sent."
+            )
+            return False
 
         # A previous send may have succeeded immediately before a process crash.
         # Search recent thread history before retrying to avoid duplicate delivery.
