@@ -8609,6 +8609,12 @@ def validate_generated_project(
         checkpoint_claim_precedes_processing = False
         if checkpoint_processor is not None:
             processor_nodes = list(reachable_executable_nodes(checkpoint_processor))
+            awaited_processor_call_ids = {
+                id(awaited.value)
+                for awaited in ast.walk(checkpoint_processor)
+                if isinstance(awaited, ast.Await)
+                and isinstance(awaited.value, ast.Call)
+            }
             for candidate in processor_nodes:
                 if isinstance(candidate, ast.If):
                     test = candidate.test
@@ -8643,6 +8649,7 @@ def validate_generated_project(
                     isinstance(candidate, ast.Call)
                     and isinstance(candidate.func, ast.Attribute)
                     and candidate.func.attr in {"execute", "executemany", "fetchrow"}
+                    and id(candidate) in awaited_processor_call_ids
                 ):
                     sql_node = candidate.args[0] if candidate.args else next(
                         (keyword.value for keyword in candidate.keywords if keyword.arg in {"query", "sql"}),
@@ -8693,6 +8700,7 @@ def validate_generated_project(
                     isinstance(candidate, ast.Call)
                     and isinstance(candidate.func, ast.Attribute)
                     and candidate.func.attr in {"execute", "executemany", "fetchrow"}
+                    and id(candidate) in awaited_processor_call_ids
                 ):
                     continue
                 sql_node = candidate.args[0] if candidate.args else next(
