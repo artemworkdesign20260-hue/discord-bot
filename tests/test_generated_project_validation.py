@@ -167,12 +167,16 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "    return is_guild_admin or user_id in moderator_user_ids or bool(set(role_ids) & set(moderator_role_ids))\n"
             "def test_lead_classification():\n"
             "    assert classify_lead('discord bot request')\n"
+            "    assert not classify_lead('unrelated chat')\n"
             "def test_deduplication():\n"
             "    assert is_duplicate_lead('lead-1', {'lead-1'})\n"
+            "    assert not is_duplicate_lead('lead-2', {'lead-1'})\n"
             "def test_minimum_member_filter():\n"
             "    assert meets_minimum_member_filter(500)\n"
+            "    assert not meets_minimum_member_filter(499)\n"
             "def test_moderator_authorization():\n"
             "    assert is_authorized_moderator(1, [], {1}, set())\n"
+            "    assert not is_authorized_moderator(2, [], {1}, set())\n"
             "def run_self_tests():\n"
             "    test_bot_status_label()\n"
             "    test_lead_classification()\n"
@@ -337,6 +341,31 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             require_discord=True,
         )
         self.assertTrue(any("self-test test_lead_classification" in error for error in errors))
+
+    def test_bot2_rejects_self_tests_without_negative_cases(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "    assert not classify_lead('unrelated chat')\n",
+            "",
+        ).replace(
+            "    assert not is_duplicate_lead('lead-2', {'lead-1'})\n",
+            "",
+        ).replace(
+            "    assert not meets_minimum_member_filter(499)\n",
+            "",
+        ).replace(
+            "    assert not is_authorized_moderator(2, [], {1}, set())\n",
+            "",
+        )
+        errors = validate_generated_project(
+            files,
+            bot2=True,
+            require_discord=True,
+        )
+        self.assertGreaterEqual(
+            sum("позитивний, і негативний випадок" in error for error in errors),
+            4,
+        )
 
     def test_bot2_rejects_self_test_without_cli_flag(self):
         files = self.bot2_files("asyncpg")
