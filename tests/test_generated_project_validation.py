@@ -845,6 +845,28 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             msg=repr(errors),
         )
 
+    def test_bot2_rejects_heartbeat_delay_only_on_error_path(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "        await asyncio.sleep(30)\\n",
+            "",
+            1,
+        ).replace(
+            "        except Exception:\\n"
+            "            lease_lost.set()\\n"
+            "            return\\n",
+            "        except Exception:\\n"
+            "            lease_lost.set()\\n"
+            "            await asyncio.sleep(30)\\n"
+            "            return\\n",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(
+            any("періодичне поновлення lease" in error for error in errors),
+            msg=repr(errors),
+        )
+
     def test_bot2_rejects_heartbeat_interval_that_can_outlive_lease(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
