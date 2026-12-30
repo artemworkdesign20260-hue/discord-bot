@@ -545,6 +545,16 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         errors = validate_generated_project(files, bot2=True, require_discord=True)
         self.assertTrue(any("одній транзакції" in error for error in errors))
 
+    def test_bot2_rejects_lead_insert_without_live_lease_guard(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            " WHERE EXISTS (SELECT 1 FROM processing_checkpoints WHERE event_key = $1 AND state = 'processing' AND lease_owner = $3 AND lease_until > NOW())",
+            "",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("одній транзакції" in error for error in errors))
+
     def test_bot2_rejects_checkpoint_completion_without_live_lease_fence(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
