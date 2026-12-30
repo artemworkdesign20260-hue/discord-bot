@@ -7812,8 +7812,8 @@ def validate_generated_project(
         checkpoint_payload_columns = {"content", "payload", "message_content", "event_payload"}
         required_checkpoint_identity_columns = {"guild_id", "channel_id", "message_id"}
         has_checkpoint_identity_columns = any(
-            re.search(r"\\bcreate\\s+table\\b[^;]*\\bprocessing_checkpoints\\b", sql, re.IGNORECASE)
-            and all(re.search(rf"\\b{column}\\b", sql, re.IGNORECASE) for column in required_checkpoint_identity_columns)
+            re.search(r"\bcreate\s+table\b[^;]*\bprocessing_checkpoints\b", sql, re.IGNORECASE)
+            and all(re.search(rf"\b{column}\b", sql, re.IGNORECASE) for column in required_checkpoint_identity_columns)
             for sql in startup_sql
         )
         has_checkpoint_payload_column = any(
