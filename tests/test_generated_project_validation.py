@@ -120,7 +120,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         )
         files["main.py"] = files["main.py"].replace(
             "import os\n",
-            "import os\nimport sys\nimport " + database_driver + "\n",
+            "import os\nimport sys\nimport uuid\nimport " + database_driver + "\n",
         )
         files["main.py"] = files["main.py"].replace(
             "intents = discord.Intents.default()\n",
