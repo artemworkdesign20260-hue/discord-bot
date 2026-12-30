@@ -1054,6 +1054,174 @@ async def mark_invalid_recovered_render_orders_for_manual_review():
                                THEN 'invalid_render_service_id'
                            WHEN COALESCE(candidate.payload->>'deployment_url', '') NOT LIKE 'https://%'
                                THEN 'invalid_deployment_url'
+                           WHEN COALESCE(candidate.payload->>'project_commit_sha', '') !~ '^[a-f0-9]{40}
+                               THEN 'reservation_count_not_one'
+                           WHEN COALESCE(reservation.bot_id, '') = ''
+                             OR reservation.bot_id ~ '[^0-9]'
+                             OR LENGTH(reservation.bot_id) NOT BETWEEN 17 AND 20
+                               THEN 'invalid_reserved_bot_id'
+                           ELSE 'invalid_recovered_order'
+                       END AS review_reason
+                FROM grox_orders AS candidate
+                CROSS JOIN LATERAL (
+                    SELECT COUNT(*) AS reservation_count, MIN(bot_id) AS bot_id
+                    FROM grox_discord_token_reservations
+                    WHERE order_id = candidate.order_id
+                ) AS reservation
+                WHERE candidate.status = 'DEPLOYMENT_RECOVERED'
+                  AND COALESCE(
+                      candidate.payload->'recovered_verify_manual_review',
+                      'false'::jsonb
+                  ) <> 'true'::jsonb
+                  AND NOT (
+                      jsonb_typeof(candidate.payload) = 'object'
+                      AND candidate.payload ?& ARRAY[
+                          'order_id', 'discord_message_id', 'client_id', 'client_name'
+                      ]
+                      AND candidate.payload->>'order_id' = candidate.order_id::text
+                      AND candidate.payload->>'discord_message_id' = candidate.discord_message_id::text
+                      AND candidate.payload->>'client_id' = candidate.client_id::text
+                      AND jsonb_typeof(candidate.payload->'client_name') = 'string'
+                      AND COALESCE(BTRIM(candidate.payload->>'client_name'), '') <> ''
+                      AND COALESCE(candidate.payload->>'thread_id', '') <> ''
+                      AND COALESCE(candidate.payload->>'thread_id', '') !~ '[^0-9]'
+                      AND jsonb_typeof(candidate.payload->'render_service_id') = 'string'
+                      AND COALESCE(BTRIM(candidate.payload->>'render_service_id'), '') <> ''
+                      AND candidate.payload->>'render_service_id' = BTRIM(candidate.payload->>'render_service_id')
+                      AND COALESCE(candidate.payload->>'deployment_url', '') LIKE 'https://%'
+                      AND COALESCE(candidate.payload->>'project_commit_sha', '') ~ '^[a-f0-9]{40}
+                      AND COALESCE(reservation.bot_id, '') <> ''
+                      AND reservation.bot_id !~ '[^0-9]'
+                      AND LENGTH(reservation.bot_id) BETWEEN 17 AND 20
+                  )
+                FOR UPDATE OF candidate SKIP LOCKED
+            )
+            UPDATE grox_orders AS o
+            SET payload = (
+                CASE
+                    WHEN jsonb_typeof(o.payload) = 'object' THEN o.payload
+                    ELSE jsonb_build_object('recovered_verify_original_payload', o.payload)
+                END
+            ) || jsonb_build_object(
+                'recovered_verify_manual_review', TRUE,
+                'recovered_verify_manual_review_reason', candidates.review_reason,
+                'recovered_verify_manual_review_at', NOW()
+            )
+            FROM candidates
+            WHERE o.order_id = candidates.order_id
+              AND o.status = 'DEPLOYMENT_RECOVERED'
+            RETURNING o.order_id, candidates.review_reason
+            """
+        )
+    for row in rows:
+        print(
+            f"[RENDER RECOVERY VERIFY] Order #{row['order_id']} moved to manual review "
+            f"({row['review_reason']}); no automatic identity guess or service action was made."
+        )
+    return len(rows)
+
+
+                               THEN 'invalid_project_commit_sha'
+                           WHEN reservation.reservation_count <> 1
+                               THEN 'reservation_count_not_one'
+                           WHEN COALESCE(reservation.bot_id, '') = ''
+                             OR reservation.bot_id ~ '[^0-9]'
+                             OR LENGTH(reservation.bot_id) NOT BETWEEN 17 AND 20
+                               THEN 'invalid_reserved_bot_id'
+                           ELSE 'invalid_recovered_order'
+                       END AS review_reason
+                FROM grox_orders AS candidate
+                CROSS JOIN LATERAL (
+                    SELECT COUNT(*) AS reservation_count, MIN(bot_id) AS bot_id
+                    FROM grox_discord_token_reservations
+                    WHERE order_id = candidate.order_id
+                ) AS reservation
+                WHERE candidate.status = 'DEPLOYMENT_RECOVERED'
+                  AND COALESCE(
+                      candidate.payload->'recovered_verify_manual_review',
+                      'false'::jsonb
+                  ) <> 'true'::jsonb
+                  AND NOT (
+                      jsonb_typeof(candidate.payload) = 'object'
+                      AND candidate.payload ?& ARRAY[
+                          'order_id', 'discord_message_id', 'client_id', 'client_name'
+                      ]
+                      AND candidate.payload->>'order_id' = candidate.order_id::text
+                      AND candidate.payload->>'discord_message_id' = candidate.discord_message_id::text
+                      AND candidate.payload->>'client_id' = candidate.client_id::text
+                      AND jsonb_typeof(candidate.payload->'client_name') = 'string'
+                      AND COALESCE(BTRIM(candidate.payload->>'client_name'), '') <> ''
+                      AND COALESCE(candidate.payload->>'thread_id', '') <> ''
+                      AND COALESCE(candidate.payload->>'thread_id', '') !~ '[^0-9]'
+                      AND jsonb_typeof(candidate.payload->'render_service_id') = 'string'
+                      AND COALESCE(BTRIM(candidate.payload->>'render_service_id'), '') <> ''
+                      AND candidate.payload->>'render_service_id' = BTRIM(candidate.payload->>'render_service_id')
+                      AND COALESCE(candidate.payload->>'deployment_url', '') LIKE 'https://%'
+                      AND reservation.reservation_count = 1
+                      AND COALESCE(reservation.bot_id, '') <> ''
+                      AND reservation.bot_id !~ '[^0-9]'
+                      AND LENGTH(reservation.bot_id) BETWEEN 17 AND 20
+                  )
+                FOR UPDATE OF candidate SKIP LOCKED
+            )
+            UPDATE grox_orders AS o
+            SET payload = (
+                CASE
+                    WHEN jsonb_typeof(o.payload) = 'object' THEN o.payload
+                    ELSE jsonb_build_object('recovered_verify_original_payload', o.payload)
+                END
+            ) || jsonb_build_object(
+                'recovered_verify_manual_review', TRUE,
+                'recovered_verify_manual_review_reason', candidates.review_reason,
+                'recovered_verify_manual_review_at', NOW()
+            )
+            FROM candidates
+            WHERE o.order_id = candidates.order_id
+              AND o.status = 'DEPLOYMENT_RECOVERED'
+            RETURNING o.order_id, candidates.review_reason
+            """
+        )
+    for row in rows:
+        print(
+            f"[RENDER RECOVERY VERIFY] Order #{row['order_id']} moved to manual review "
+            f"({row['review_reason']}); no automatic identity guess or service action was made."
+        )
+    return len(rows)
+
+
+                      AND reservation.reservation_count = 1
+                      AND COALESCE(reservation.bot_id, '') <> ''
+                      AND reservation.bot_id !~ '[^0-9]'
+                      AND LENGTH(reservation.bot_id) BETWEEN 17 AND 20
+                  )
+                FOR UPDATE OF candidate SKIP LOCKED
+            )
+            UPDATE grox_orders AS o
+            SET payload = (
+                CASE
+                    WHEN jsonb_typeof(o.payload) = 'object' THEN o.payload
+                    ELSE jsonb_build_object('recovered_verify_original_payload', o.payload)
+                END
+            ) || jsonb_build_object(
+                'recovered_verify_manual_review', TRUE,
+                'recovered_verify_manual_review_reason', candidates.review_reason,
+                'recovered_verify_manual_review_at', NOW()
+            )
+            FROM candidates
+            WHERE o.order_id = candidates.order_id
+              AND o.status = 'DEPLOYMENT_RECOVERED'
+            RETURNING o.order_id, candidates.review_reason
+            """
+        )
+    for row in rows:
+        print(
+            f"[RENDER RECOVERY VERIFY] Order #{row['order_id']} moved to manual review "
+            f"({row['review_reason']}); no automatic identity guess or service action was made."
+        )
+    return len(rows)
+
+
+                               THEN 'invalid_project_commit_sha'
                            WHEN reservation.reservation_count <> 1
                                THEN 'reservation_count_not_one'
                            WHEN COALESCE(reservation.bot_id, '') = ''
