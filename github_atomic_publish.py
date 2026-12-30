@@ -15,8 +15,9 @@ MAX_GITHUB_PUBLISH_TOTAL_BYTES = 5_242_880
 
 _SENSITIVE_FILE_PART_RE = re.compile(
     r"^(?:\.env(?:\..*)?|\.npmrc|\.pypirc|\.netrc|\.git-credentials|"
-    r"credentials(?:\..*)?|secrets?(?:\..*)?|service[-_]?account(?:\..*)?|"
-    r"id_(?:rsa|ed25519)|authorized_keys)$",
+    r"credentials(?:\..*)?|secrets?(?:\..*)?|tokens?(?:\..*)?|"
+    r"api[-_]?keys?(?:\..*)?|private[-_]?keys?(?:\..*)?|"
+    r"service[-_]?account(?:\..*)?|id_(?:rsa|ed25519)|authorized_keys)$",
     re.IGNORECASE,
 )
 _SENSITIVE_FILE_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".keystore")
@@ -44,6 +45,7 @@ def build_github_tree_entries(root_dir: str, files: dict[str, str]) -> list[dict
         or root.is_absolute()
         or any(part in {"", ".", ".."} for part in root_parts)
         or "\\" in root_dir
+        or any(ord(char) < 32 or ord(char) == 127 for char in root_dir)
     ):
         raise ValueError("Некоректний кореневий каталог проєкту.")
 
@@ -51,6 +53,8 @@ def build_github_tree_entries(root_dir: str, files: dict[str, str]) -> list[dict
         raise ValueError("Немає файлів для публікації в GitHub.")
     if len(files) > MAX_GITHUB_PUBLISH_FILES:
         raise ValueError("Проєкт містить забагато файлів для безпечної публікації.")
+    if any(not isinstance(filename, str) for filename in files):
+        raise ValueError("Назва файлу проєкту порожня або некоректна.")
 
     entries = []
     seen = set()
