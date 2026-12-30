@@ -363,6 +363,21 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             msg=repr(errors),
         )
 
+    def test_bot2_rejects_recovery_loop_with_unsafe_sleep_interval(self):
+        for delay in ("0", "3600"):
+            with self.subTest(delay=delay):
+                files = self.bot2_files("asyncpg")
+                files["main.py"] = files["main.py"].replace(
+                    "await asyncio.sleep(30)",
+                    f"await asyncio.sleep({delay})",
+                    1,
+                )
+                errors = validate_generated_project(files, bot2=True, require_discord=True)
+                self.assertTrue(
+                    any("фоновий recovery loop" in error for error in errors),
+                    msg=repr(errors),
+                )
+
     def test_bot2_rejects_recovery_loop_without_sweep_error_handling(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
