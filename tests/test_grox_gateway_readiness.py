@@ -49,6 +49,7 @@ def load_gateway_handlers(sync_error=None):
         "recovered_order_verification_task": None,
         "recovered_order_verification_requested": False,
         "order_tasks": set(),
+        "recover_uncertain_github_publications": lambda: asyncio.sleep(0, result=False),
         "recover_interrupted_sandbox_checkpoints": lambda: asyncio.sleep(0, result=False),
         "recover_unlinked_render_services": lambda: asyncio.sleep(0, result=False),
         "verify_recovered_render_orders": lambda: asyncio.sleep(0),
@@ -127,6 +128,24 @@ class GroxGatewayReadinessTests(unittest.TestCase):
         asyncio.run(run())
         self.assertTrue(namespace["discord_ready"])
 
+
+    def test_github_publication_recovery_retries_after_transient_failure(self):
+        namespace = load_gateway_handlers()
+        namespace["discord_ready"] = True
+        namespace["RECOVERED_ORDER_VERIFY_MAX_ATTEMPTS"] = 2
+        namespace["RECOVERED_ORDER_VERIFY_RETRY_DELAYS"] = (0,)
+        calls = []
+
+        async def recover_github_publication():
+            calls.append(True)
+            if len(calls) == 1:
+                raise RuntimeError("temporary verification failure")
+            return False
+
+        namespace["recover_uncertain_github_publications"] = recover_github_publication
+        asyncio.run(namespace["run_recovered_order_verification_with_retries"]())
+
+        self.assertEqual(len(calls), 2)
 
 if __name__ == "__main__":
     unittest.main()
