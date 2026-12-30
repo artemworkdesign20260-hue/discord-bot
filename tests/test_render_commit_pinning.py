@@ -179,6 +179,30 @@ class RenderCommitPinningTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(session.post_calls, [])
 
+    async def test_failed_initial_deploy_lookup_blocks_new_post(self):
+        session = FakeSession([
+            FakeResponse(payload={"autoDeployTrigger": "off"}),
+            FakeResponse(status=503, payload={"error": "temporary"}),
+        ], post_response=FakeResponse(payload=deploy(SHA, status="created")))
+        trigger = load_trigger(session)
+
+        with self.assertRaisesRegex(RuntimeError, "duplicate"):
+            await trigger("srv-test", SHA)
+
+        self.assertEqual(session.post_calls, [])
+
+    async def test_malformed_initial_deploy_lookup_blocks_new_post(self):
+        session = FakeSession([
+            FakeResponse(payload={"autoDeployTrigger": "off"}),
+            FakeResponse(payload={"unexpected": "shape"}),
+        ], post_response=FakeResponse(payload=deploy(SHA, status="created")))
+        trigger = load_trigger(session)
+
+        with self.assertRaisesRegex(RuntimeError, "invalid payload"):
+            await trigger("srv-test", SHA)
+
+        self.assertEqual(session.post_calls, [])
+
     async def test_invalid_sha_fails_before_network(self):
         session = FakeSession([])
         trigger = load_trigger(session)
