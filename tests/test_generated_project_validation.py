@@ -576,13 +576,13 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_bot2_rejects_heartbeat_exception_handler_that_only_defines_nested_signal(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
-            "        except Exception:\\n"
-            "            lease_lost.set()\\n"
-            "            return\\n",
-            "        except Exception:\\n"
-            "            def unused_signal():\\n"
-            "                lease_lost.set()\\n"
-            "            return\\n",
+            "        except Exception:\n"
+            "            lease_lost.set()\n"
+            "            return\n",
+            "        except Exception:\n"
+            "            def unused_signal():\n"
+            "                lease_lost.set()\n"
+            "            return\n",
             1,
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
