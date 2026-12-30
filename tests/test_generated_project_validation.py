@@ -521,7 +521,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "",
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
-        self.assertTrue(any("main() має викликати recover_incomplete_checkpoints()" in error for error in errors))
+        self.assertTrue(any("main() має викликати recover_incomplete_checkpoints()" in error for error in errors), msg=repr(errors))
 
     def test_bot2_rejects_missing_checkpoint_processor_function(self):
         files = self.bot2_files("asyncpg")
@@ -691,11 +691,11 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_bot2_rejects_heartbeat_interval_that_can_outlive_lease(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
-            "async def renew_checkpoint_lease(event_key, worker_id, lease_lost):\\n"
-            "    while True:\\n"
+            "async def renew_checkpoint_lease(event_key, worker_id, lease_lost):\n"
+            "    while True:\n"
             "        await asyncio.sleep(30)",
-            "async def renew_checkpoint_lease(event_key, worker_id, lease_lost):\\n"
-            "    while True:\\n"
+            "async def renew_checkpoint_lease(event_key, worker_id, lease_lost):\n"
+            "    while True:\n"
             "        await asyncio.sleep(180)",
             1,
         )
@@ -901,7 +901,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "",
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
-        self.assertTrue(any("незавершені processing_checkpoints" in error for error in errors))
+        self.assertTrue(any("незавершені processing_checkpoints" in error for error in errors), msg=repr(errors))
 
     def test_bot2_rejects_checkpoint_schema_without_recoverable_payload(self):
         files = self.bot2_files("asyncpg")
@@ -2894,7 +2894,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         self.assertTrue(any(
             "main() має викликати recover_incomplete_checkpoints()" in error
             for error in errors
-        ))
+        ), msg=repr(errors))
 
     def test_bot2_rejects_message_handler_without_checkpoint_persistence(self):
         files = self.bot2_files("asyncpg")
