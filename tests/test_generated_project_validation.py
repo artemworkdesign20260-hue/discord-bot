@@ -442,24 +442,33 @@ class GeneratedProjectValidationTests(unittest.TestCase):
 
     def test_bot2_rejects_checkpoint_completion_before_classification(self):
         files = self.bot2_files("asyncpg")
-        source = files["main.py"]
-        completion = "    await pool.execute(\\\"UPDATE processing_checkpoints SET state = 'processed' WHERE event_key = $1 AND state = 'processing' AND lease_owner = $2\\\", checkpoint['event_key'], 'worker-1')\\n"
-        classified = "    classified = classify_lead(checkpoint['content'])\\n"
-        duplicate = "    duplicate = is_duplicate_lead(checkpoint['event_key'], set())\\n"
-        self.assertIn(completion, source)
-        self.assertIn(classified, source)
-        self.assertIn(duplicate, source)
-        source = source.replace(completion, "", 1)
-        source = source.replace(classified, completion + classified, 1)
-        files["main.py"] = source
+        lines = files["main.py"].splitlines(keepends=True)
+        completion_index = next(
+            i for i, line in enumerate(lines)
+            if "UPDATE processing_checkpoints SET state = 'processed'" in line
+        )
+        classification_index = next(
+            i for i, line in enumerate(lines)
+            if "classified = classify_lead(" in line
+        )
+        completion_line = lines.pop(completion_index)
+        if completion_index < classification_index:
+            classification_index -= 1
+        lines.insert(classification_index, completion_line)
+        files["main.py"] = "".join(lines)
         errors = validate_generated_project(files, bot2=True, require_discord=True)
         self.assertTrue(any("реально класифікувати подію" in error for error in errors))
 
     def test_bot2_rejects_checkpoint_processor_without_atomic_lease_claim(self):
         files = self.bot2_files("asyncpg")
-        claim_line = "    claim = await pool.fetchrow(\\\"UPDATE processing_checkpoints SET state = 'processing', lease_owner = $2, lease_until = NOW() + INTERVAL '2 minutes' WHERE event_key = $1 AND state IN ('pending', 'processing') AND (lease_until IS NULL OR lease_until < NOW()) RETURNING event_key\\\", checkpoint['event_key'], 'worker-1')\\n"
-        self.assertIn(claim_line, files["main.py"])
-        files["main.py"] = files["main.py"].replace(claim_line, "", 1)
+        lines = files["main.py"].splitlines(keepends=True)
+        claim_index = next(
+            i for i, line in enumerate(lines)
+            if "claim = await pool.fetchrow(" in line
+            and "UPDATE processing_checkpoints" in line
+        )
+        lines.pop(claim_index)
+        files["main.py"] = "".join(lines)
         errors = validate_generated_project(files, bot2=True, require_discord=True)
         self.assertTrue(any("атомарно захоплювати" in error for error in errors))
 
