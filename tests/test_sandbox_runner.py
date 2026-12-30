@@ -107,6 +107,7 @@ class SandboxDispatchTests(unittest.IsolatedAsyncioTestCase):
             FakeResponse(200, {"workflow_runs": [{
                 "event": "repository_dispatch",
                 "name": "Grox sandbox self-test",
+                "path": ".github/workflows/grox-sandbox-self-test.yml",
                 "display_title": f"Grox sandbox self-test {REQUEST}",
                 "head_branch": "main",
                 "status": "completed",
@@ -134,6 +135,7 @@ class SandboxDispatchTests(unittest.IsolatedAsyncioTestCase):
             FakeResponse(200, {"workflow_runs": [{
                 "event": "repository_dispatch",
                 "name": "Grox sandbox self-test",
+                "path": ".github/workflows/grox-sandbox-self-test.yml",
                 "display_title": f"Grox sandbox self-test {REQUEST}",
                 "head_branch": "main",
                 "status": "completed",
@@ -170,6 +172,7 @@ class SandboxDispatchTests(unittest.IsolatedAsyncioTestCase):
             {
                 "event": "repository_dispatch",
                 "name": "Grox sandbox self-test",
+                "path": ".github/workflows/grox-sandbox-self-test.yml",
                 "display_title": f"Grox sandbox self-test other-{index}",
                 "head_branch": "main",
                 "status": "completed",
@@ -181,6 +184,7 @@ class SandboxDispatchTests(unittest.IsolatedAsyncioTestCase):
         target = {
             "event": "repository_dispatch",
             "name": "Grox sandbox self-test",
+                "path": ".github/workflows/grox-sandbox-self-test.yml",
             "display_title": f"Grox sandbox self-test {REQUEST}",
             "head_branch": "main",
             "status": "completed",
@@ -207,6 +211,7 @@ class SandboxDispatchTests(unittest.IsolatedAsyncioTestCase):
         in_progress = {
             "event": "repository_dispatch",
             "name": "Grox sandbox self-test",
+                "path": ".github/workflows/grox-sandbox-self-test.yml",
             "display_title": f"Grox sandbox self-test {REQUEST}",
             "head_branch": "main",
             "status": "in_progress",
@@ -239,6 +244,7 @@ class SandboxDispatchTests(unittest.IsolatedAsyncioTestCase):
             {
                 "event": "repository_dispatch",
                 "name": "Grox sandbox self-test",
+                "path": ".github/workflows/grox-sandbox-self-test.yml",
                 "display_title": f"Grox sandbox self-test {REQUEST}",
                 "head_branch": "main",
                 "status": "completed",
@@ -252,6 +258,7 @@ class SandboxDispatchTests(unittest.IsolatedAsyncioTestCase):
         duplicate = {
             "event": "repository_dispatch",
             "name": "Grox sandbox self-test",
+                "path": ".github/workflows/grox-sandbox-self-test.yml",
             "display_title": f"Grox sandbox self-test {REQUEST}",
             "head_branch": "main",
             "status": "completed",
@@ -279,6 +286,7 @@ class SandboxDispatchTests(unittest.IsolatedAsyncioTestCase):
                     FakeResponse(200, {"workflow_runs": [{
                         "event": "repository_dispatch",
                         "name": "Grox sandbox self-test",
+                "path": ".github/workflows/grox-sandbox-self-test.yml",
                         "display_title": f"Grox sandbox self-test {REQUEST}",
                         "head_branch": "main",
                         "status": "completed",
@@ -298,6 +306,7 @@ class SandboxDispatchTests(unittest.IsolatedAsyncioTestCase):
         in_progress = {
             "event": "repository_dispatch",
             "name": "Grox sandbox self-test",
+                "path": ".github/workflows/grox-sandbox-self-test.yml",
             "display_title": f"Grox sandbox self-test {REQUEST}",
             "head_branch": "main",
             "status": "in_progress",
@@ -320,6 +329,7 @@ class SandboxDispatchTests(unittest.IsolatedAsyncioTestCase):
         in_progress = {
             "event": "repository_dispatch",
             "name": "Grox sandbox self-test",
+                "path": ".github/workflows/grox-sandbox-self-test.yml",
             "display_title": f"Grox sandbox self-test {REQUEST}",
             "head_branch": "main",
             "status": "in_progress",
@@ -357,6 +367,7 @@ class SandboxDispatchTests(unittest.IsolatedAsyncioTestCase):
         duplicate = {
             "event": "repository_dispatch",
             "name": "Grox sandbox self-test",
+                "path": ".github/workflows/grox-sandbox-self-test.yml",
             "display_title": f"Grox sandbox self-test {REQUEST}",
             "head_branch": "main",
             "status": "completed",
@@ -379,6 +390,7 @@ class SandboxDispatchTests(unittest.IsolatedAsyncioTestCase):
             FakeResponse(200, {"workflow_runs": [{
                 "event": "repository_dispatch",
                 "name": "Grox sandbox self-test",
+                "path": ".github/workflows/grox-sandbox-self-test.yml",
                 "display_title": "Grox sandbox self-test another-request",
                 "head_branch": "main",
                 "status": "completed",
@@ -387,6 +399,7 @@ class SandboxDispatchTests(unittest.IsolatedAsyncioTestCase):
             FakeResponse(200, {"workflow_runs": [{
                 "event": "repository_dispatch",
                 "name": "Grox sandbox self-test",
+                "path": ".github/workflows/grox-sandbox-self-test.yml",
                 "display_title": f"Grox sandbox self-test {REQUEST}",
                 "head_branch": "main",
                 "status": "completed",
@@ -430,6 +443,60 @@ class SandboxDispatchTests(unittest.IsolatedAsyncioTestCase):
                 sleep=clock.sleep, monotonic=clock.monotonic,
             )
 
+
+    async def test_observe_only_ignores_same_named_run_from_another_workflow_file(self):
+        clock = FakeClock()
+        session = FakeSession(get_responses=[
+            FakeResponse(200, {"workflow_runs": [{
+                "event": "repository_dispatch",
+                "name": "Grox sandbox self-test",
+                "path": ".github/workflows/other.yml",
+                "display_title": f"Grox sandbox self-test {REQUEST}",
+                "head_branch": "main",
+                "status": "completed",
+                "conclusion": "success",
+                "id": 812,
+            }]}),
+        ])
+
+        with self.assertRaises(TimeoutError):
+            await run_generated_project_self_test(
+                session, API, HEADERS, REPO, BRANCH, PATH, COMMIT, REQUEST,
+                dispatch=False, timeout_seconds=1, poll_interval=1,
+                sleep=clock.sleep, monotonic=clock.monotonic,
+            )
+
+        self.assertEqual([call[0] for call in session.calls], ["GET"])
+
+    async def test_direct_poll_rejects_workflow_path_change(self):
+        clock = FakeClock()
+        in_progress = {
+            "event": "repository_dispatch",
+            "name": "Grox sandbox self-test",
+            "path": ".github/workflows/grox-sandbox-self-test.yml",
+            "display_title": f"Grox sandbox self-test {REQUEST}",
+            "head_branch": "main",
+            "status": "in_progress",
+            "id": 813,
+        }
+        changed = dict(
+            in_progress,
+            path=".github/workflows/other.yml",
+            status="completed",
+            conclusion="success",
+        )
+        session = FakeSession(get_responses=[
+            FakeResponse(200, {"workflow_runs": [in_progress]}),
+            FakeResponse(200, changed),
+        ])
+
+        with self.assertRaisesRegex(ValueError, "identity changed"):
+            await run_generated_project_self_test(
+                session, API, HEADERS, REPO, BRANCH, PATH, COMMIT, REQUEST,
+                dispatch=False, sleep=clock.sleep, monotonic=clock.monotonic,
+            )
+
+        self.assertEqual([call[0] for call in session.calls], ["GET", "GET"])
 
 if __name__ == "__main__":
     unittest.main()
