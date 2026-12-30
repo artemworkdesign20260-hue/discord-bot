@@ -7898,7 +7898,7 @@ def validate_generated_project(
                         and re.search(r"\bwhere\b[^;]*\bevent_key\b", sql)
                         and re.search(r"\bstate\s+in\s*\(\s*'pending'\s*,\s*'processing'", sql, re.IGNORECASE)
                         and re.search(r"\blease_owner\s*=\s*\$\d+", sql, re.IGNORECASE)
-                        and re.search(r"\blease_until\s+is\s+null\s+or\s+[^;]*\blease_until\s*<\s*now\s*\(\s*\)", sql, re.IGNORECASE)
+                        and re.search(r"\blease_until\s+is\s+null\s+or\s+[^;]*\blease_until\s*<\s*clock_timestamp\s*\(\s*\)", sql, re.IGNORECASE)
                         and re.search(r"\breturning\s+event_key\b", sql, re.IGNORECASE)
                     ):
                         checkpoint_claim_lines.append(candidate.lineno)
@@ -7982,7 +7982,7 @@ def validate_generated_project(
                     and re.search(r"\bwhere\s+exists\s*\(\s*select\s+1\s+from\s+processing_checkpoints\b", query, re.IGNORECASE)
                     and re.search(r"\bwhere\b(?:(?!\breturning\b)[^;])*\b(?:event_key|message_id|checkpoint_id)\b", query, re.IGNORECASE)
                     and re.search(r"\blease_owner\s*=\s*\$\d+", query, re.IGNORECASE)
-                    and re.search(r"\blease_until\s*>\s*now\s*\(\s*\)", query, re.IGNORECASE)
+                    and re.search(r"\blease_until\s*>\s*clock_timestamp\s*\(\s*\)", query, re.IGNORECASE)
                     for query in transaction_sql
                 )
                 fenced_completion = any(
@@ -7991,7 +7991,7 @@ def validate_generated_project(
                     and any(value in query.lower() for value in ("'processed'", "'completed'", "'done'"))
                     and re.search(r"\bwhere\b(?:(?!\breturning\b)[^;])*\b(?:event_key|message_id|checkpoint_id)\b", query, re.IGNORECASE)
                     and re.search(r"\blease_owner\s*=\s*\$\d+", query, re.IGNORECASE)
-                    and re.search(r"\blease_until\s*>\s*now\s*\(\s*\)", query, re.IGNORECASE)
+                    and re.search(r"\blease_until\s*>\s*clock_timestamp\s*\(\s*\)", query, re.IGNORECASE)
                     and re.search(r"\breturning\s+event_key\b", query, re.IGNORECASE)
                     for query in transaction_sql
                 )
@@ -8007,7 +8007,7 @@ def validate_generated_project(
             and re.search(r"\bupdate\s+processing_checkpoints\b", sql, re.IGNORECASE)
             and re.search(r"""\bset\b[^;]*\bstate\s*=\s*['"](?:processed|completed|done)['"]""", sql, re.IGNORECASE)
             and re.search(r"\blease_owner\s*=\s*\$\d+", sql, re.IGNORECASE)
-            and not re.search(r"\blease_until\s*>\s*now\s*\(\s*\)", sql, re.IGNORECASE)
+            and not re.search(r"\blease_until\s*>\s*clock_timestamp\s*\(\s*\)", sql, re.IGNORECASE)
             for candidate in processor_nodes
         ) if checkpoint_processor is not None else False
         if checkpoint_processor_exists and not checkpoint_completion_is_atomic_with_lead:
@@ -8016,7 +8016,7 @@ def validate_generated_project(
             )
         if checkpoint_processor_exists and completion_without_live_lease:
             errors.append(
-                "Завершення контрольної точки має вимагати lease_until > NOW(), щоб прострочений worker не міг позначити подію обробленою."
+                "Завершення контрольної точки має вимагати lease_until > clock_timestamp(), щоб прострочений worker не міг позначити подію обробленою."
             )
         replays_each_checkpoint = False
         if recovery_function is not None:
