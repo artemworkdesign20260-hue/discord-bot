@@ -8280,6 +8280,30 @@ def validate_generated_project(
                     processor_starts_heartbeat = True
                     break
         processor_stops_heartbeat = False
+        processor_awaits_heartbeat_cleanup = False
+        if checkpoint_processor is not None:
+            for node in executable_nodes(checkpoint_processor):
+                if not isinstance(node, ast.Try):
+                    continue
+                has_cancel = any(
+                    isinstance(child, ast.Call)
+                    and isinstance(child.func, ast.Attribute)
+                    and child.func.attr == "cancel"
+                    and isinstance(child.func.value, ast.Name)
+                    and child.func.value.id == "heartbeat"
+                    for statement in node.finalbody
+                    for child in ast.walk(statement)
+                )
+                awaits_task = any(
+                    isinstance(child, ast.Await)
+                    and isinstance(child.value, ast.Name)
+                    and child.value.id == "heartbeat"
+                    for statement in node.finalbody
+                    for child in ast.walk(statement)
+                )
+                if has_cancel and awaits_task:
+                    processor_awaits_heartbeat_cleanup = True
+                    break
         if checkpoint_processor is not None:
             for node in executable_nodes(checkpoint_processor):
                 if not isinstance(node, ast.Try):
@@ -8303,9 +8327,10 @@ def validate_generated_project(
             and heartbeat_signals_loss
             and processor_starts_heartbeat
             and processor_stops_heartbeat
+            and processor_awaits_heartbeat_cleanup
         ):
             errors.append(
-                "Bot 2 має запускати періодичне поновлення lease через renew_checkpoint_lease(): heartbeat повинен циклічно поновлювати lease, перевіряти RETURNING і сигналізувати про втрату lease також при помилках БД, запускатися після захоплення та скасовуватися у finally."
+                "Bot 2 має запускати періодичне поновлення lease через renew_checkpoint_lease(): heartbeat повинен циклічно поновлювати lease, перевіряти RETURNING і сигналізувати про втрату lease також при помилках БД, запускатися після захоплення та скасовуватися та очікувати завершення у finally."
             )
         if checkpoint_processor_exists and checkpoint_claim_lines and (
             not checkpoint_claim_owner_values
