@@ -8510,6 +8510,46 @@ def validate_generated_project(
             if checkpoint_completion_update_lines:
                 completion_line = min(checkpoint_completion_update_lines)
                 checkpoint_processor_marks_processed = True
+                completion_result_names = set()
+                for candidate in processor_nodes:
+                    if not isinstance(candidate, (ast.Assign, ast.AnnAssign)):
+                        continue
+                    value = candidate.value
+                    if not (
+                        isinstance(value, ast.Await)
+                        and isinstance(value.value, ast.Call)
+                        and isinstance(value.value.func, ast.Attribute)
+                        and value.value.func.attr == "fetchrow"
+                        and value.value.args
+                        and (completion_sql := static_sql(value.value.args[0]))
+                        and re.search(r"\\bupdate\\s+processing_checkpoints\\b", completion_sql, re.IGNORECASE)
+                        and re.search(r"""\\bset\\b[^;]*\\bstate\\s*=\\s*['"](?:processed|completed|done)['"]""", completion_sql, re.IGNORECASE)
+                    ):
+                        continue
+                    targets = candidate.targets if isinstance(candidate, ast.Assign) else [candidate.target]
+                    for target in targets:
+                        completion_result_names.update(
+                            node.id for node in ast.walk(target)
+                            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)
+                        )
+                completion_result_is_checked = any(
+                    isinstance(candidate, ast.If)
+                    and isinstance(candidate.test, ast.Compare)
+                    and isinstance(candidate.test.left, ast.Name)
+                    and candidate.test.left.id in completion_result_names
+                    and len(candidate.test.ops) == 1
+                    and isinstance(candidate.test.ops[0], ast.Is)
+                    and len(candidate.test.comparators) == 1
+                    and isinstance(candidate.test.comparators[0], ast.Constant)
+                    and candidate.test.comparators[0].value is None
+                    and any(
+                        isinstance(node, ast.Raise)
+                        for node in reachable_executable_nodes(
+                            ast.AsyncFunctionDef(body=candidate.body)
+                        )
+                    )
+                    for candidate in processor_nodes
+                )
                 checkpoint_processor_calls_classifier = any(
                     line < completion_line for line in classifier_call_lines
                 )
