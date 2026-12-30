@@ -143,6 +143,7 @@ def build_render_service_payload(
         "type": "web_service",
         "name": service_name,
         "ownerId": owner_id,
+        "autoDeployTrigger": "off",
         "repo": f"https://github.com/{repo}.git",
         "branch": branch,
         "rootDir": root_dir,
