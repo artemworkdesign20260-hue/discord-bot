@@ -7989,6 +7989,7 @@ def validate_generated_project(
                     re.search(r"\bupdate\s+processing_checkpoints\b", query, re.IGNORECASE)
                     and re.search(r"\bset\b[^;]*\bstate\s*=", query, re.IGNORECASE)
                     and any(value in query.lower() for value in ("'processed'", "'completed'", "'done'"))
+                    and re.search(r"\bwhere\b(?:(?!\breturning\b)[^;])*\b(?:event_key|message_id|checkpoint_id)\b", query, re.IGNORECASE)
                     and re.search(r"\blease_owner\s*=\s*\$\d+", query, re.IGNORECASE)
                     and re.search(r"\blease_until\s*>\s*now\s*\(\s*\)", query, re.IGNORECASE)
                     and re.search(r"\breturning\s+event_key\b", query, re.IGNORECASE)
@@ -8262,7 +8263,7 @@ def validate_generated_project(
                     heartbeat_sql
                     and re.search(r"\bupdate\s+processing_checkpoints\b", heartbeat_sql, re.IGNORECASE)
                     and re.search(r"\bset\b[^;]*\blease_until\s*=", heartbeat_sql, re.IGNORECASE)
-                    and re.search(r"\bwhere\b[^;]*\bevent_key\b", heartbeat_sql, re.IGNORECASE)
+                    and re.search(r"\bwhere\b(?:(?!\breturning\b)[^;])*\bevent_key\b", heartbeat_sql, re.IGNORECASE)
                     and re.search(r"\blease_owner\s*=", heartbeat_sql, re.IGNORECASE)
                     and re.search(r"\bstate\s*=\s*'processing'", heartbeat_sql, re.IGNORECASE)
                 ):
