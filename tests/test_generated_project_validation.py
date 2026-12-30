@@ -141,8 +141,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "async def on_message(message):\n"
             "    if not meets_minimum_member_filter(message.guild.member_count):\n"
             "        return\n"
-            "    await persist_lead(message)\n"
-            "    await persist_checkpoint(message)\n"
+            "    await persist_message_and_checkpoint(message)\n"
             "@bot.tree.command(name='approve_lead')\n"
             "async def approve_lead(interaction):\n"
             "    if not is_authorized_moderator(\n"
@@ -205,10 +204,11 @@ class GeneratedProjectValidationTests(unittest.TestCase):
                 "    return pool\n"
             )
             extra += (
-                "async def persist_lead(message):\n"
-                "    await pool.execute('INSERT INTO leads (lead_id, status) VALUES ($1, $2) ON CONFLICT DO NOTHING', str(message.id), 'new')\n"
-                "async def persist_checkpoint(message):\n"
-                "    await pool.execute('INSERT INTO processing_checkpoints (event_key, state) VALUES ($1, $2) ON CONFLICT DO NOTHING', str(message.id), 'processed')\n"
+                "async def persist_message_and_checkpoint(message):\n"
+                "    async with pool.acquire() as connection:\n"
+                "        async with connection.transaction():\n"
+                "            await connection.execute('INSERT INTO leads (lead_id, status) VALUES ($1, $2) ON CONFLICT DO NOTHING', str(message.id), 'new')\n"
+                "            await connection.execute('INSERT INTO processing_checkpoints (event_key, state) VALUES ($1, $2) ON CONFLICT DO NOTHING', str(message.id), 'processed')\n"
                 "async def persist_review_decision(interaction):\n"
                 "    await pool.execute('UPDATE leads SET status = $1, review_decision = $2, reviewed_by = $3 WHERE lead_id = $4', 'reviewed', 'approved', str(interaction.user.id), 'fixture')\n"
             )
@@ -389,13 +389,10 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_bot2_rejects_database_connection_without_persistent_writes(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
-            "    await pool.execute('INSERT INTO leads (lead_id, status) VALUES ($1, $2) ON CONFLICT DO NOTHING', str(message.id), 'new')\n",
+            "    await persist_message_and_checkpoint(message)\n",
             "",
         ).replace(
-            "    await pool.execute('INSERT INTO processing_checkpoints (event_key, state) VALUES ($1, $2) ON CONFLICT DO NOTHING', str(message.id), 'processed')\n",
-            "",
-        ).replace(
-            "    await pool.execute('UPDATE leads SET status = $1, review_decision = $2, reviewed_by = $3 WHERE lead_id = $4', 'reviewed', 'approved', str(interaction.user.id), 'fixture')\n",
+            "    await persist_review_decision(interaction)\n",
             "",
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
