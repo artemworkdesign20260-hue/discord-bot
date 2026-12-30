@@ -7833,6 +7833,8 @@ def validate_generated_project(
         checkpoint_claim_lines = []
         checkpoint_completion_owner_parameters = []
         checkpoint_claim_owner_parameters = []
+        checkpoint_claim_owner_values = []
+        checkpoint_completion_owner_values = []
         checkpoint_claim_guard_lines = []
         checkpoint_processor_calls_classifier = False
         checkpoint_processor_calls_deduplicator = False
@@ -7895,6 +7897,10 @@ def validate_generated_project(
                     ):
                         checkpoint_claim_lines.append(candidate.lineno)
                         checkpoint_claim_owner_parameters.append(int(claim_owner_match.group(1)))
+                        owner_index = int(claim_owner_match.group(1))
+                        checkpoint_claim_owner_values.append(
+                            candidate.args[owner_index] if len(candidate.args) > owner_index else None
+                        )
                 if not (
                     isinstance(candidate, ast.Call)
                     and isinstance(candidate.func, ast.Attribute)
@@ -7918,6 +7924,10 @@ def validate_generated_project(
                 ):
                     checkpoint_completion_update_lines.append(candidate.lineno)
                     checkpoint_completion_owner_parameters.append(int(completion_owner_match.group(1)))
+                    owner_index = int(completion_owner_match.group(1))
+                    checkpoint_completion_owner_values.append(
+                        candidate.args[owner_index] if len(candidate.args) > owner_index else None
+                    )
             if checkpoint_claim_lines:
                 claim_line = min(checkpoint_claim_lines)
                 checkpoint_processor_has_atomic_claim = True
@@ -8111,6 +8121,32 @@ def validate_generated_project(
             errors.append(
                 "process_checkpoint(checkpoint) має використовувати той самий параметр lease_owner під час захоплення та завершення контрольної точки."
             )
+        if checkpoint_processor_exists and checkpoint_claim_lines and (
+            not checkpoint_claim_owner_values
+            or not checkpoint_completion_owner_values
+            or not isinstance(checkpoint_claim_owner_values[0], ast.Name)
+            or not isinstance(checkpoint_completion_owner_values[0], ast.Name)
+            or checkpoint_claim_owner_values[0].id != checkpoint_completion_owner_values[0].id
+        ):
+            errors.append(
+                "process_checkpoint(checkpoint) має передавати один і той самий динамічний worker_id під час захоплення та завершення контрольної точки."
+            )
+        elif checkpoint_processor_exists and checkpoint_claim_owner_values:
+            owner_name = checkpoint_claim_owner_values[0].id
+            creates_unique_owner = any(
+                isinstance(node, ast.Assign)
+                and any(isinstance(target, ast.Name) and target.id == owner_name for target in node.targets)
+                and isinstance(node.value, ast.Attribute)
+                and node.value.attr == "hex"
+                and isinstance(node.value.value, ast.Call)
+                and isinstance(node.value.value.func, ast.Attribute)
+                and node.value.value.func.attr == "uuid4"
+                for node in executable_nodes(checkpoint_processor)
+            )
+            if not creates_unique_owner:
+                errors.append(
+                    "process_checkpoint(checkpoint) має створювати унікальний worker_id для кожного захоплення, а не використовувати спільний сталий ідентифікатор."
+                )
         if checkpoint_processor_exists and (
             not checkpoint_processor_calls_classifier
             or not checkpoint_processor_calls_deduplicator
