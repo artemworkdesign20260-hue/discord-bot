@@ -368,11 +368,11 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             with self.subTest(delay=delay):
                 files = self.bot2_files("asyncpg")
                 files["main.py"] = files["main.py"].replace(
-                    "async def recover_checkpoint_loop():\\n"
-                    "    while True:\\n"
+                    "async def recover_checkpoint_loop():\n"
+                    "    while True:\n"
                     "        await asyncio.sleep(30)",
-                    "async def recover_checkpoint_loop():\\n"
-                    "    while True:\\n"
+                    "async def recover_checkpoint_loop():\n"
+                    "    while True:\n"
                     f"        await asyncio.sleep({delay})",
                     1,
                 )
