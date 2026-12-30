@@ -8005,6 +8005,34 @@ def validate_generated_project(
         recovery_function_is_startup_reachable = (
             "recover_incomplete_checkpoints" in startup_reachable_names
         )
+        main_startup_function = storage_functions.get("main")
+        recovery_startup_line = min(
+            (
+                node.lineno
+                for node in executable_nodes(main_startup_function)
+                if isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id == "recover_incomplete_checkpoints"
+            ),
+            default=None,
+        ) if main_startup_function is not None else None
+        gateway_startup_line = min(
+            (
+                node.lineno
+                for node in executable_nodes(main_startup_function)
+                if isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "start"
+                and isinstance(node.func.value, ast.Name)
+                and node.func.value.id == "bot"
+            ),
+            default=None,
+        ) if main_startup_function is not None else None
+        recovery_runs_before_gateway = (
+            recovery_startup_line is not None
+            and gateway_startup_line is not None
+            and recovery_startup_line < gateway_startup_line
+        )
         recovery_function = storage_functions.get("recover_incomplete_checkpoints")
         checkpoint_processor = storage_functions.get("process_checkpoint")
         checkpoint_processor_exists = checkpoint_processor is not None
@@ -8644,6 +8672,10 @@ def validate_generated_project(
         if not recovery_function_is_startup_reachable:
             errors.append(
                 "main() має викликати recover_incomplete_checkpoints() до запуску приймання нових повідомлень."
+            )
+        elif not recovery_runs_before_gateway:
+            errors.append(
+                "main() має завершити виклик recover_incomplete_checkpoints() до bot.start(), щоб нові повідомлення не оброблялися паралельно зі startup recovery."
             )
         if not checkpoint_processor_exists:
             errors.append(
