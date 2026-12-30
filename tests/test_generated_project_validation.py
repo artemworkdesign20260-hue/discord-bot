@@ -231,13 +231,6 @@ class GeneratedProjectValidationTests(unittest.TestCase):
                 "    if pending:\n"
                 "        for checkpoint in pending:\n"
                 "            await process_checkpoint(checkpoint)\n"
-                "async def recover_checkpoint_loop():\n"
-                "    while True:\n"
-                "        await asyncio.sleep(30)\n"
-                "        try:\n"
-                "            await recover_incomplete_checkpoints()\n"
-                "        except Exception:\n"
-                "            logger.exception('checkpoint recovery sweep failed')\n"
                 "async def renew_checkpoint_lease(event_key, worker_id, lease_lost):\n"
                 "    while True:\n"
                 "        await asyncio.sleep(30)\n"
@@ -293,6 +286,18 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             files["main.py"] = files["main.py"].replace(
                 "async def main():\n",
                 "async def main():\n    await connect_database()\n    await recover_incomplete_checkpoints()\n    recovery_task = asyncio.create_task(recover_checkpoint_loop())\n",
+            )
+            files["main.py"] = files["main.py"].replace(
+                'if __name__ == "__main__":',
+                "async def recover_checkpoint_loop():\\n"
+                "    while True:\\n"
+                "        await asyncio.sleep(30)\\n"
+                "        try:\\n"
+                "            await recover_incomplete_checkpoints()\\n"
+                "        except Exception:\\n"
+                "            logger.exception('checkpoint recovery sweep failed')\\n\\n"
+                'if __name__ == "__main__":',
+                1,
             )
         return files
 
@@ -686,8 +691,12 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_bot2_rejects_heartbeat_interval_that_can_outlive_lease(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
-            "await asyncio.sleep(30)",
-            "await asyncio.sleep(180)",
+            "async def renew_checkpoint_lease(event_key, worker_id, lease_lost):\\n"
+            "    while True:\\n"
+            "        await asyncio.sleep(30)",
+            "async def renew_checkpoint_lease(event_key, worker_id, lease_lost):\\n"
+            "    while True:\\n"
+            "        await asyncio.sleep(180)",
             1,
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
