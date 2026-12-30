@@ -8108,12 +8108,9 @@ def validate_generated_project(
             function = storage_functions.get(function_name)
             if function is None:
                 continue
-            # Both writes must be descendants of the SAME transaction
-            # context manager. A transaction call elsewhere in the function
-            # must not make unrelated, non-atomic writes pass validation.
-            # Traverse only the executable body of this function. ast.walk()
-            # also descends into nested function/class definitions, which are
-            # not executed merely because their parent function is called.
+            # The original event payload and pending checkpoint must be
+            # committed together before processing starts. Lead insertion is
+            # checked separately with the fenced checkpoint completion below.
             pending_scope = list(function.body)
             while pending_scope:
                 context = pending_scope.pop()
@@ -8121,11 +8118,11 @@ def validate_generated_project(
                     continue
                 if isinstance(context, (ast.With, ast.AsyncWith)):
                     transaction_context = any(
-                    isinstance(item.context_expr, ast.Call)
-                    and isinstance(item.context_expr.func, ast.Attribute)
-                    and item.context_expr.func.attr == "transaction"
-                    for item in context.items
-                )
+                        isinstance(item.context_expr, ast.Call)
+                        and isinstance(item.context_expr.func, ast.Attribute)
+                        and item.context_expr.func.attr == "transaction"
+                        for item in context.items
+                    )
                     if transaction_context:
                         transaction_sql = []
                         pending_nodes = list(context.body)
@@ -8144,9 +8141,10 @@ def validate_generated_project(
                                         if sql:
                                             transaction_sql.append(sql)
                             pending_nodes.extend(ast.iter_child_nodes(node))
-                        if (
-                            any(re.search(r"\binsert\s+into\s+leads\b", sql) for sql in transaction_sql)
-                            and any(re.search(r"\binsert\s+into\s+processing_checkpoints\b", sql) for sql in transaction_sql)
+                        if any(
+                            re.search(r"\\binsert\\s+into\\s+processing_checkpoints\\b", sql, re.IGNORECASE)
+                            and re.search(r"\\b(?:content|payload|message_content|event_payload)\\b", sql, re.IGNORECASE)
+                            for sql in transaction_sql
                         ):
                             atomic_message_persistence = True
                             break
@@ -8442,7 +8440,7 @@ def validate_generated_project(
             )
         if not atomic_message_persistence:
             errors.append(
-                "Збереження ліда й контрольної точки має виконуватися разом у транзакції обробника Discord-повідомлення."
+                "Збереження payload повідомлення й pending checkpoint має виконуватися разом в одній транзакції обробника Discord-повідомлення; запис ліда та fenced completion перевіряються окремою транзакцією."
             )
         if not has_review_update:
             errors.append(
