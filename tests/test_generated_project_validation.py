@@ -2924,15 +2924,15 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_bot2_rejects_checkpoint_completion_failure_check_outside_transaction(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
-            "                if completed is None:\\n"
-            "                    raise RuntimeError('checkpoint lease lost before commit')\\n",
+            "                if completed is None:\n"
+            "                    raise RuntimeError('checkpoint lease lost before commit')\n",
             "",
             1,
         ).replace(
-            "        return checkpoint\\n",
-            "        if completed is None:\\n"
-            "            raise RuntimeError('checkpoint lease lost before commit')\\n"
-            "        return checkpoint\\n",
+            "        return checkpoint\n",
+            "        if completed is None:\n"
+            "            raise RuntimeError('checkpoint lease lost before commit')\n"
+            "        return checkpoint\n",
             1,
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
