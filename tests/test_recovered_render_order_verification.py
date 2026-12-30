@@ -120,6 +120,7 @@ def valid_row(**overrides):
         "thread_id": 6001,
         "render_service_id": "srv_generated_1",
         "deployment_url": "https://generated.example.onrender.com",
+        "project_commit_sha": "a" * 40,
         "status": "DEPLOYMENT_RECOVERED",
     }
     row = {"order_id": 3001, "payload": payload, "reservation_count": 1, "bot_id": "123456789012345678", "claim_until_epoch": "54321.0"}
