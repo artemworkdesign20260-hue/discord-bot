@@ -9135,7 +9135,9 @@ def validate_generated_project(
                 and isinstance(child.func.value, ast.Name)
                 and child.func.value.id == "lease_lost"
                 for statement in node.body
-                for child in ast.walk(statement)
+                for child in executable_handler_nodes(
+                    ast.ExceptHandler(body=[statement])
+                )
             )
             for node in heartbeat_nodes
         )
