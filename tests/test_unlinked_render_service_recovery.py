@@ -332,7 +332,7 @@ class UnlinkedRenderReconciliationTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("updated_at = NOW()", release_query)
         self.assertEqual(release_args, (3011, "12345.0"))
         query, args = pool.connection.executed[0]
-        self.assertIn("AND status = 'INTERRUPTED'", query)
+        self.assertIn("AND (status = 'INTERRUPTED' OR", query)
         self.assertIn("payload->>'render_recovery_claim_until_epoch' = $4", query)
         self.assertIn("payload->>'render_service_name' = $5", query)
         self.assertIn("payload->>'project_branch' = $6", query)
@@ -341,6 +341,60 @@ class UnlinkedRenderReconciliationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(args[0], 3011)
         self.assertEqual(args[2], "")
         self.assertEqual(args[3], "12345.0")
+
+    async def test_error_after_render_identity_persistence_is_reconciled(self):
+        row = {
+            "order_id": 3020,
+            "status": "ERROR",
+            "claim_until_epoch": "12346.0",
+            "payload": {
+                "error_stage": "persist_render_identity",
+                "render_service_name": "grox-order-3020-abcdef",
+                "project_branch": "generated-projects/order_3020_abcdef",
+                "project_repo_path": "generated_projects/order_3020_abcdef",
+                "render_service_id": "srv-3020",
+            },
+        }
+        function, namespace, pool, calls = self.make_recovery_namespace(
+            [row],
+            recovered={"id": "srv-3020", "url": "https://service.onrender.com"},
+        )
+
+        needs_retry = await function()
+
+        self.assertFalse(needs_retry)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(namespace["triggered_commits"], [("srv-3020", "a" * 40)])
+        recovery_query, _args = pool.connection.executed[0]
+        self.assertIn("status = 'ERROR'", recovery_query)
+        self.assertIn("persist_render_identity", recovery_query)
+        self.assertIn("SET status = 'DEPLOYMENT_RECOVERED'", recovery_query)
+
+    async def test_error_recovery_without_commit_sha_is_quarantined(self):
+        row = {
+            "order_id": 3021,
+            "status": "ERROR",
+            "claim_until_epoch": "12347.0",
+            "payload": {
+                "error_stage": "persist_render_identity",
+                "render_service_name": "grox-order-3021-abcdef",
+                "project_branch": "generated-projects/order_3021_abcdef",
+                "project_repo_path": "generated_projects/order_3021_abcdef",
+                "project_commit_sha": "",
+            },
+        }
+        function, namespace, pool, calls = self.make_recovery_namespace(
+            [row],
+            recovered={"id": "srv-3021", "url": "https://service.onrender.com"},
+        )
+
+        needs_retry = await function()
+
+        self.assertFalse(needs_retry)
+        self.assertEqual(calls, [])
+        self.assertEqual(namespace["triggered_commits"], [])
+        quarantine_query, _args = pool.connection.executed[0]
+        self.assertIn("missing_or_invalid_commit_sha", quarantine_query)
 
     async def test_recovery_reads_multiple_bounded_pages(self):
         def row(order_id):
