@@ -4871,8 +4871,14 @@ MANDATORY REQUIREMENTS:
    from moderator approval/rejection command paths only after authorization.
    Do not put demo writes only in startup/schema initialization. Use database
    transactions for coupled lead/checkpoint writes and make event handling
-   idempotent. On every startup, load unfinished checkpoint records (such as
-   pending or processing events) from PostgreSQL and safely resume/replay them
+   idempotent. While a checkpoint is processing, run a periodic lease-heartbeat
+   task that extends lease_until only when event_key, state, and lease_owner
+   still match. Start the heartbeat only after a successful atomic claim, stop
+   it in a finally block, and abort work if renewal fails or ownership is lost.
+   Never complete a checkpoint after losing its lease. Use a short heartbeat
+   interval relative to the lease TTL. On every startup, load unfinished
+   checkpoint records (such as pending or processing events) from PostgreSQL
+   and safely resume/replay them
    before accepting new Discord message work. Never silently mark unfinished
    events complete or discard them during recovery. Support PostgreSQL through
    DATABASE_URL (or BOT2_DATABASE_URL) for production; SQLite may be used for
@@ -8120,6 +8126,58 @@ def validate_generated_project(
         ):
             errors.append(
                 "process_checkpoint(checkpoint) має використовувати той самий параметр lease_owner під час захоплення та завершення контрольної точки."
+            )
+        heartbeat_function = storage_functions.get("renew_checkpoint_lease")
+        heartbeat_nodes = list(executable_nodes(heartbeat_function)) if heartbeat_function is not None else []
+        heartbeat_has_loop = any(isinstance(node, (ast.While, ast.AsyncFor, ast.For)) for node in heartbeat_nodes)
+        heartbeat_has_sleep = any(
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "sleep"
+            for node in heartbeat_nodes
+        )
+        heartbeat_has_fenced_update = False
+        if heartbeat_function is not None:
+            for node in heartbeat_nodes:
+                if not (
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr in {"execute", "fetchrow"}
+                ):
+                    continue
+                sql_node = node.args[0] if node.args else None
+                heartbeat_sql = static_sql(sql_node) if sql_node is not None else ""
+                if (
+                    heartbeat_sql
+                    and re.search(r"\\bupdate\\s+processing_checkpoints\\b", heartbeat_sql, re.IGNORECASE)
+                    and re.search(r"\\bset\\b[^;]*\\blease_until\\s*=", heartbeat_sql, re.IGNORECASE)
+                    and re.search(r"\\bwhere\\b[^;]*\\bevent_key\\b", heartbeat_sql, re.IGNORECASE)
+                    and re.search(r"\\blease_owner\\s*=", heartbeat_sql, re.IGNORECASE)
+                    and re.search(r"\\bstate\\s*=\\s*'processing'", heartbeat_sql, re.IGNORECASE)
+                ):
+                    heartbeat_has_fenced_update = True
+        processor_starts_heartbeat = False
+        if checkpoint_processor is not None:
+            for node in executable_nodes(checkpoint_processor):
+                if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute) or node.func.attr != "create_task":
+                    continue
+                if any(
+                    isinstance(child, ast.Call)
+                    and isinstance(child.func, ast.Name)
+                    and child.func.id == "renew_checkpoint_lease"
+                    for child in ast.walk(node)
+                ):
+                    processor_starts_heartbeat = True
+                    break
+        if checkpoint_processor_exists and not (
+            heartbeat_function is not None
+            and heartbeat_has_loop
+            and heartbeat_has_sleep
+            and heartbeat_has_fenced_update
+            and processor_starts_heartbeat
+        ):
+            errors.append(
+                "Bot 2 має запускати періодичне поновлення lease через renew_checkpoint_lease(): heartbeat повинен циклічно чекати, оновлювати lease_until з перевіркою event_key/state/lease_owner і запускатися як окреме завдання після захоплення."
             )
         if checkpoint_processor_exists and checkpoint_claim_lines and (
             not checkpoint_claim_owner_values
