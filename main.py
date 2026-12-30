@@ -8677,9 +8677,8 @@ def validate_generated_project(
                     and isinstance(candidate.test.comparators[0], ast.Constant)
                     and candidate.test.comparators[0].value is None
                     and any(
-                        isinstance(node, ast.Raise)
+                        isinstance(statement, ast.Raise)
                         for statement in candidate.body
-                        for node in ast.walk(statement)
                     )
                     for candidate in transaction_nodes
                 )
