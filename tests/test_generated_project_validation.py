@@ -196,7 +196,12 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         if database_driver == "asyncpg":
             extra += (
                 "async def connect_database():\n"
-                "    return await asyncpg.create_pool(DATABASE_URL)\n"
+                "    pool = await asyncpg.create_pool(DATABASE_URL)\n"
+                "    async with pool.acquire() as connection:\n"
+                "        await connection.execute('CREATE TABLE IF NOT EXISTS leads (lead_id TEXT PRIMARY KEY, status TEXT NOT NULL)')\n"
+                "        await connection.execute('INSERT INTO leads (lead_id, status) VALUES ($1, $2) ON CONFLICT DO NOTHING', 'fixture', 'new')\n"
+                "        await connection.execute('UPDATE leads SET status = $1 WHERE lead_id = $2', 'reviewed', 'fixture')\n"
+                "    return pool\n"
             )
             files["requirements.txt"] += "asyncpg==0.31.0\n"
         else:
@@ -366,6 +371,28 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             sum("позитивний, і негативний випадок" in error for error in errors),
             4,
         )
+
+    def test_bot2_rejects_database_connection_without_persistent_writes(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "        await connection.execute('INSERT INTO leads (lead_id, status) VALUES ($1, $2) ON CONFLICT DO NOTHING', 'fixture', 'new')\n",
+            "",
+        ).replace(
+            "        await connection.execute('UPDATE leads SET status = $1 WHERE lead_id = $2', 'reviewed', 'fixture')\n",
+            "",
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("INSERT INTO" in error for error in errors))
+        self.assertTrue(any("UPDATE PostgreSQL" in error for error in errors))
+
+    def test_bot2_accepts_postgres_dsn_keyword(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "asyncpg.create_pool(DATABASE_URL)",
+            "asyncpg.create_pool(dsn=DATABASE_URL)",
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertFalse(any("відкривати з'єднання PostgreSQL" in error for error in errors))
 
     def test_bot2_rejects_self_test_without_cli_flag(self):
         files = self.bot2_files("asyncpg")
