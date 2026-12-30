@@ -7918,9 +7918,20 @@ async def wait_for_generated_service_ready(
     health_path: str = "/",
     invite_permissions: int = 68608,
     expected_bot_id: str | int | None = None,
+    expected_commit_sha: str | None = None,
     max_wait_seconds: int | None = None,
 ) -> bool:
-    """Require a live Render deploy and a healthy application endpoint."""
+    """Require the exact published Git commit to be live and healthy."""
+    if (
+        not isinstance(expected_commit_sha, str)
+        or not re.fullmatch(r"[a-f0-9]{40}", expected_commit_sha)
+    ):
+        await notify_order_progress(
+            thread,
+            "❌ Не вдалося перевірити точну версію GitHub-коміту. "
+            "Готовність Render не підтверджена."
+        )
+        return False
     if health_path not in {"/", "/health"}:
         raise ValueError("Unsupported generated-service health path.")
     if not service_url or not service_id or not RENDER_API_KEY:
@@ -7964,6 +7975,20 @@ async def wait_for_generated_service_ready(
                     else:
                         deploy = {}
                     deploy_status = deploy.get("status") if isinstance(deploy, dict) else None
+                    deploy_commit = deploy.get("commit") if isinstance(deploy, dict) else None
+                    deployed_sha = (
+                        deploy_commit.get("id")
+                        if isinstance(deploy_commit, dict)
+                        else None
+                    )
+                    if deployed_sha != expected_commit_sha:
+                        last_problem = (
+                            "Render ще не запустив опублікований коміт "
+                            f"{expected_commit_sha}; поточний коміт: "
+                            f"{deployed_sha if isinstance(deployed_sha, str) else 'невідомий'}."
+                        )
+                        await asyncio.sleep(max(3, BOT2_HEALTH_POLL_INTERVAL))
+                        continue
                     if deploy_status in terminal_failures:
                         await notify_order_progress(thread,
                             "❌ **Render повідомив про невдалий деплой.**\n\n"
@@ -8437,6 +8462,108 @@ async def reconcile_render_service(
         raise RuntimeError("Render reconciliation candidate did not match the complete deployment identity.")
 
     return normalize_render_service_response(service, service_name)
+
+
+async def trigger_render_commit_deploy(
+    service_id: str,
+    expected_commit_sha: str,
+) -> dict:
+    """Trigger the exact published commit; reconcile ambiguous POST outcomes read-only."""
+    if not isinstance(service_id, str) or not service_id.strip():
+        raise ValueError("Render service ID is required for a pinned deployment.")
+    if not isinstance(expected_commit_sha, str) or not re.fullmatch(
+        r"[a-f0-9]{40}", expected_commit_sha
+    ):
+        raise ValueError("A full immutable Git commit SHA is required for Render deployment.")
+    if not RENDER_API_KEY:
+        raise RuntimeError("RENDER_API_KEY is unavailable for pinned deployment.")
+
+    headers = {
+        "Authorization": f"Bearer {RENDER_API_KEY}",
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+    }
+    api_url = (
+        "https://api.render.com/v1/services/"
+        + quote(service_id, safe="")
+        + "/deploys"
+    )
+    timeout = aiohttp.ClientTimeout(total=45)
+
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        async def latest_matching_deploy():
+            async with session.get(
+                api_url,
+                headers=headers,
+                params={"limit": 1},
+            ) as response:
+                if response.status != 200:
+                    return None
+                data = await response.json(content_type=None)
+            if isinstance(data, list) and data:
+                item = data[0]
+                deploy = item.get("deploy", item) if isinstance(item, dict) else {}
+            elif isinstance(data, dict):
+                deploy = data.get("deploy", data)
+            else:
+                deploy = {}
+            if not isinstance(deploy, dict):
+                return None
+            commit = deploy.get("commit")
+            if not isinstance(commit, dict) or commit.get("id") != expected_commit_sha:
+                return None
+            return deploy
+
+        existing = await latest_matching_deploy()
+        if existing is not None and existing.get("status") not in {
+            "build_failed", "update_failed", "pre_deploy_failed", "canceled", "deactivated"
+        }:
+            return existing
+
+        post_error = None
+        try:
+            async with session.post(
+                api_url,
+                headers=headers,
+                json={"commitId": expected_commit_sha},
+            ) as response:
+                body = await response.text()
+                if response.status not in (200, 201, 202):
+                    post_error = RuntimeError(
+                        f"Render pinned deploy request returned HTTP {response.status}."
+                    )
+                else:
+                    try:
+                        data = json.loads(body) if body else {}
+                    except json.JSONDecodeError:
+                        data = {}
+                    deploy = data.get("deploy", data) if isinstance(data, dict) else {}
+                    if isinstance(deploy, dict):
+                        commit = deploy.get("commit")
+                        if isinstance(commit, dict) and commit.get("id") == expected_commit_sha:
+                            return deploy
+        except asyncio.CancelledError:
+            raise
+        except (aiohttp.ClientError, asyncio.TimeoutError) as error:
+            post_error = error
+
+        # A timeout/5xx may mean Render accepted the request. Never blindly
+        # POST again: inspect the latest deploy for the exact commit first.
+        for _attempt in range(8):
+            await asyncio.sleep(2)
+            reconciled = await latest_matching_deploy()
+            if reconciled is not None and reconciled.get("status") not in {
+                "build_failed", "update_failed", "pre_deploy_failed", "canceled", "deactivated"
+            }:
+                return reconciled
+
+        if post_error is not None:
+            raise RuntimeError(
+                "Render did not confirm the requested immutable commit deployment."
+            ) from post_error
+        raise RuntimeError(
+            "Render accepted no verifiable deployment for the requested commit."
+        )
 
 
 async def deploy_project_to_render(
@@ -9063,6 +9190,16 @@ async def build_and_deploy_software_bot(
         order.error_stage = "persist_render_identity"
         raise
 
+    try:
+        await trigger_render_commit_deploy(
+            order.render_service_id,
+            order.project_commit_sha,
+        )
+    except Exception as error:
+        order.error_type = type(error).__name__
+        order.error_stage = "render_commit_deploy"
+        raise
+
     if bot2:
         # Use the same Render deploy-state check as every other generated bot;
         # Bot 2 exposes its health payload at /health rather than /.
@@ -9074,6 +9211,7 @@ async def build_and_deploy_software_bot(
             health_path="/health",
             invite_permissions=infer_invite_permissions(files),
             expected_bot_id=generated_bot_id,
+            expected_commit_sha=order.project_commit_sha,
         )
         if not ready:
             # Keep the already-created service linked to this order. A
@@ -9102,6 +9240,7 @@ async def build_and_deploy_software_bot(
         require_discord_ready=(generated_platform == "Discord"),
         invite_permissions=infer_invite_permissions(files),
         expected_bot_id=generated_bot_id,
+        expected_commit_sha=order.project_commit_sha,
     )
     if not ready:
         # Keep the already-created regular Discord service linked to this
