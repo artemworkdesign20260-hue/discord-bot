@@ -7987,6 +7987,7 @@ def validate_generated_project(
                 if not is_transaction:
                     continue
                 transaction_sql = []
+                transaction_calls = []
                 pending_transaction_nodes = list(context.body)
                 while pending_transaction_nodes:
                     child = pending_transaction_nodes.pop()
@@ -7997,14 +7998,21 @@ def validate_generated_project(
                             query = static_sql(child.args[0])
                             if query:
                                 transaction_sql.append(query)
+                                transaction_calls.append((query, child))
                     pending_transaction_nodes.extend(ast.iter_child_nodes(child))
+                expected_owner_parameter = checkpoint_claim_owner_parameters[0] if checkpoint_claim_owner_parameters else None
+                expected_owner_value = checkpoint_claim_owner_values[0] if checkpoint_claim_owner_values else None
                 guarded_lead_insert = any(
-                    re.search(r"\binsert\s+into\s+leads\b", query, re.IGNORECASE)
-                    and re.search(r"\bwhere\s+exists\s*\(\s*select\s+1\s+from\s+processing_checkpoints\b", query, re.IGNORECASE)
-                    and re.search(r"\bwhere\b(?:(?!\breturning\b)[^;])*\b(?:event_key|message_id|checkpoint_id)\b", query, re.IGNORECASE)
-                    and re.search(r"\blease_owner\s*=\s*\$\d+", query, re.IGNORECASE)
-                    and re.search(r"\blease_until\s*>\s*clock_timestamp\s*\(\s*\)", query, re.IGNORECASE)
-                    for query in transaction_sql
+                    re.search(r"\\binsert\\s+into\\s+leads\\b", query, re.IGNORECASE)
+                    and re.search(r"\\bwhere\\s+exists\\s*\\(\\s*select\\s+1\\s+from\\s+processing_checkpoints\\b", query, re.IGNORECASE)
+                    and re.search(r"\\bwhere\\b(?:(?!\\breturning\\b)[^;])*\\b(?:event_key|message_id|checkpoint_id)\\b", query, re.IGNORECASE)
+                    and expected_owner_parameter is not None
+                    and re.search(rf"\\blease_owner\\s*=\\s*\\$${expected_owner_parameter}\\b", query, re.IGNORECASE)
+                    and expected_owner_value is not None
+                    and len(call.args) > expected_owner_parameter
+                    and ast.dump(call.args[expected_owner_parameter]) == ast.dump(expected_owner_value)
+                    and re.search(r"\\blease_until\\s*>\\s*clock_timestamp\\s*\\(\\s*\\)", query, re.IGNORECASE)
+                    for query, call in transaction_calls
                 )
                 fenced_completion = any(
                     re.search(r"\bupdate\s+processing_checkpoints\b", query, re.IGNORECASE)
