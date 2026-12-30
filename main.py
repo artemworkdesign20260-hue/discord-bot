@@ -7122,6 +7122,16 @@ def validate_generated_project(
             for node in main_tree.body
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
         }
+        # Also inspect direct methods on Cog/classes, but never descend into
+        # nested helpers. Keep class-qualified keys so same-named commands
+        # in separate Cogs are all validated.
+        for class_node in main_tree.body:
+            if not isinstance(class_node, ast.ClassDef):
+                continue
+            for method in class_node.body:
+                if isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    function_map[f"{class_node.name}.{method.name}"] = method
+                    function_map.setdefault(method.name, method)
         def attribute_path(node):
             if isinstance(node, ast.Name):
                 return node.id
