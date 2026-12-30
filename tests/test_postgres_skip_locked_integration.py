@@ -1082,6 +1082,7 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 str(float(completion_claim) - 1),
                 "srv-3",
                 "https://service-3.onrender.com",
+                "completion-marker-3",
             )
             self.assertTrue(stale_completion.endswith(" 0"))
             accepted_completion = await connection.execute(
@@ -1090,6 +1091,7 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 completion_claim,
                 "srv-3",
                 "https://service-3.onrender.com",
+                "completion-marker-3",
             )
             self.assertTrue(accepted_completion.endswith(" 1"))
 
