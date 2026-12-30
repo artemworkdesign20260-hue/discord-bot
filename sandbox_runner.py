@@ -12,6 +12,7 @@ from github_atomic_publish import generated_project_branch
 
 _EVENT_TYPE = "grox_sandbox_self_test"
 _WORKFLOW_NAME = "Grox sandbox self-test"
+_WORKFLOW_PATH = ".github/workflows/grox-sandbox-self-test.yml"
 _REPO_RE = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 _PROJECT_PATH_RE = re.compile(
     r"generated_projects/order_[1-9][0-9]{0,17}_[a-f0-9]{6}"
@@ -144,6 +145,7 @@ async def run_generated_project_self_test(
                 or polled_run_id != observed_run_id
                 or matching.get("event") != "repository_dispatch"
                 or matching.get("name") != _WORKFLOW_NAME
+                or matching.get("path") != _WORKFLOW_PATH
                 or matching.get("display_title") != expected_title
                 or matching.get("head_branch") != "main"
             ):
@@ -180,6 +182,7 @@ async def run_generated_project_self_test(
                     if isinstance(run, dict)
                     and run.get("event") == "repository_dispatch"
                     and run.get("name") == _WORKFLOW_NAME
+                    and run.get("path") == _WORKFLOW_PATH
                     and run.get("display_title") == expected_title
                     and run.get("head_branch") == "main"
                 )
