@@ -209,7 +209,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
                 "    async with pool.acquire() as connection:\n"
                 "        async with connection.transaction():\n"
                 "            await connection.execute('INSERT INTO leads (lead_id, status) VALUES ($1, $2) ON CONFLICT DO NOTHING', str(message.id), 'new')\n"
-                "            await connection.execute('INSERT INTO processing_checkpoints (event_key, state) VALUES ($1, $2) ON CONFLICT DO NOTHING', str(message.id), 'pending')\n"
+                "            await connection.execute(\"INSERT INTO processing_checkpoints (event_key, state, lease_owner, lease_until) VALUES ($1, 'pending', NULL, NULL) ON CONFLICT DO NOTHING\", str(message.id))\n"
                 "async def persist_review_decision(interaction):\n"
                 "    await pool.execute('UPDATE leads SET status = $1, review_decision = $2, reviewed_by = $3 WHERE lead_id = $4', 'reviewed', 'approved', str(interaction.user.id), 'fixture')\n"
                 "async def recover_incomplete_checkpoints():\n"
