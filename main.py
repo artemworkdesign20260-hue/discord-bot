@@ -8446,22 +8446,34 @@ def validate_generated_project(
             list(reachable_executable_nodes(recovery_retry_function))
             if recovery_retry_function is not None else []
         )
+        # The retry delay must run on the normal path before each sweep.
+        # A sleep only in the exception handler still permits successful
+        # sweeps to spin continuously and overload the database.
         recovery_retry_has_loop = any(
             isinstance(node, ast.While)
-            and any(
-                isinstance(child, ast.Await)
-                and isinstance(child.value, ast.Call)
-                and isinstance(child.value.func, ast.Attribute)
-                and child.value.func.attr == "sleep"
-                for child in reachable_executable_nodes(node)
+            and (
+                sleep_indices := [
+                    index for index, statement in enumerate(node.body)
+                    if isinstance(statement, ast.Expr)
+                    and isinstance(statement.value, ast.Await)
+                    and isinstance(statement.value.value, ast.Call)
+                    and isinstance(statement.value.value.func, ast.Attribute)
+                    and statement.value.value.func.attr == "sleep"
+                ]
             )
-            and any(
-                isinstance(child, ast.Await)
-                and isinstance(child.value, ast.Call)
-                and isinstance(child.value.func, ast.Name)
-                and child.value.func.id == "recover_incomplete_checkpoints"
-                for child in reachable_executable_nodes(node)
+            and (
+                sweep_indices := [
+                    index for index, statement in enumerate(node.body)
+                    if any(
+                        isinstance(child, ast.Await)
+                        and isinstance(child.value, ast.Call)
+                        and isinstance(child.value.func, ast.Name)
+                        and child.value.func.id == "recover_incomplete_checkpoints"
+                        for child in ast.walk(statement)
+                    )
+                ]
             )
+            and min(sleep_indices) < min(sweep_indices)
             for node in recovery_retry_nodes
         )
         # A failed sweep must not terminate the background recovery task.
