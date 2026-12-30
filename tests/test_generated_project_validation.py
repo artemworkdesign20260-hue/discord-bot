@@ -343,6 +343,26 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         errors = validate_generated_project(files, bot2=True, require_discord=True)
         self.assertTrue(any("скасовувати recovery_task і await-ити її у finally" in error for error in errors))
 
+    def test_bot2_rejects_recovery_delay_only_on_error_path(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "        await asyncio.sleep(30)\\n",
+            "",
+            1,
+        ).replace(
+            "        except Exception:\\n"
+            "            logger.exception('checkpoint recovery sweep failed')\\n",
+            "        except Exception:\\n"
+            "            await asyncio.sleep(30)\\n"
+            "            logger.exception('checkpoint recovery sweep failed')\\n",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(
+            any("фоновий recovery loop" in error for error in errors),
+            msg=repr(errors),
+        )
+
     def test_bot2_rejects_recovery_loop_without_sweep_error_handling(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
