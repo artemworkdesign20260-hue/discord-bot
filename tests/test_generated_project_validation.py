@@ -694,7 +694,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_bot2_rejects_payload_passed_only_as_unused_sql_argument(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
-            "str(message.id), message.content)",
+            "message.id, message.content)",
             "message.id, 'placeholder', message.content)",
             1,
         )
