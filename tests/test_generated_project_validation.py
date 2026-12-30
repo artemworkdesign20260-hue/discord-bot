@@ -346,8 +346,11 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_bot2_rejects_recovery_delay_only_on_error_path(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
+            "async def recover_checkpoint_loop():\n"
+            "    while True:\n"
             "        await asyncio.sleep(30)\n",
-            "",
+            "async def recover_checkpoint_loop():\n"
+            "    while True:\n",
             1,
         ).replace(
             "        except Exception:\n"
