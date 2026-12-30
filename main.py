@@ -8522,14 +8522,73 @@ async def trigger_render_commit_deploy(
         "Accept": "application/json",
         "Content-Type": "application/json",
     }
-    api_url = (
+    service_url = (
         "https://api.render.com/v1/services/"
         + quote(service_id, safe="")
-        + "/deploys"
     )
+    api_url = service_url + "/deploys"
     timeout = aiohttp.ClientTimeout(total=45)
 
     async with aiohttp.ClientSession(timeout=timeout) as session:
+        async def ensure_autodeploy_disabled():
+            async with session.get(service_url, headers=headers) as response:
+                if response.status != 200:
+                    raise RuntimeError(
+                        f"Render service configuration lookup returned HTTP {response.status}."
+                    )
+                service_data = await response.json(content_type=None)
+            service = (
+                service_data.get("service", service_data)
+                if isinstance(service_data, dict)
+                else {}
+            )
+            if not isinstance(service, dict):
+                raise RuntimeError("Render service configuration response is invalid.")
+            if service.get("autoDeployTrigger") == "off" or service.get("autoDeploy") == "no":
+                return
+
+            async with session.patch(
+                service_url,
+                headers=headers,
+                json={"autoDeployTrigger": "off"},
+            ) as response:
+                if response.status != 200:
+                    raise RuntimeError(
+                        f"Could not disable Render autodeploys (HTTP {response.status})."
+                    )
+                updated_data = await response.json(content_type=None)
+            updated_service = (
+                updated_data.get("service", updated_data)
+                if isinstance(updated_data, dict)
+                else {}
+            )
+            if not isinstance(updated_service, dict) or not (
+                updated_service.get("autoDeployTrigger") == "off"
+                or updated_service.get("autoDeploy") == "no"
+            ):
+                # A successful PATCH response is not enough unless the setting
+                # is explicitly reflected; verify the persisted service config.
+                async with session.get(service_url, headers=headers) as response:
+                    if response.status != 200:
+                        raise RuntimeError(
+                            "Render autodeploy setting could not be verified after update."
+                        )
+                    verified_data = await response.json(content_type=None)
+                verified_service = (
+                    verified_data.get("service", verified_data)
+                    if isinstance(verified_data, dict)
+                    else {}
+                )
+                if not isinstance(verified_service, dict) or not (
+                    verified_service.get("autoDeployTrigger") == "off"
+                    or verified_service.get("autoDeploy") == "no"
+                ):
+                    raise RuntimeError(
+                        "Render autodeploy remains enabled; pinned deployment was blocked."
+                    )
+
+        await ensure_autodeploy_disabled()
+
         async def latest_matching_deploy():
             async with session.get(
                 api_url,
