@@ -394,6 +394,15 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             4,
         )
 
+    def test_bot2_rejects_recovery_helper_not_called_from_startup(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "    await recover_incomplete_checkpoints()\n",
+            "",
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("main() має викликати recover_incomplete_checkpoints()" in error for error in errors))
+
     def test_bot2_rejects_recovery_that_does_not_replay_each_checkpoint(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
