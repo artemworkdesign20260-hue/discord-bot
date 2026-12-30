@@ -8458,7 +8458,7 @@ def validate_generated_project(
                     and isinstance(item.context_expr.func, ast.Attribute)
                     and item.context_expr.func.attr == "acquire"
                     and isinstance(item.context_expr.func.value, ast.Name)
-                    and item.context_expr.func.value.id in {"pool", "db_pool"}
+                    and item.context_expr.func.value.id in recovery_pool_names
                     for item in recovery_node.items
                 )
                 if not acquires_pool_connection:
