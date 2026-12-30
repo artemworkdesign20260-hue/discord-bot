@@ -21,7 +21,7 @@ class RenderStartupRecoveryStatusTests(unittest.TestCase):
         ]
 
         self.assertTrue(sql)
-        self.assertTrue(any("WHERE (status = 'INTERRUPTED' OR" in query for query in sql))
+        self.assertTrue(any("WHERE (status = 'INTERRUPTED' OR" in query and "status = 'ERROR'" in query for query in sql))
 
     def test_recovery_update_cannot_overwrite_terminal_order_statuses(self):
         source_path = Path(__file__).resolve().parents[1] / "main.py"
@@ -40,7 +40,7 @@ class RenderStartupRecoveryStatusTests(unittest.TestCase):
         ]
 
         self.assertTrue(sql)
-        self.assertTrue(any("AND (status = 'INTERRUPTED' OR" in query for query in sql))
+        self.assertTrue(any("AND (status = 'INTERRUPTED' OR" in query and "status = 'ERROR'" in query for query in sql))
 
 
 if __name__ == "__main__":
