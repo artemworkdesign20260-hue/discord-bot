@@ -220,7 +220,9 @@ class GeneratedProjectValidationTests(unittest.TestCase):
                 "async def renew_checkpoint_lease(event_key, worker_id):\n"
                 "    while True:\n"
                 "        await asyncio.sleep(30)\n"
-                "        await pool.execute(\"UPDATE processing_checkpoints SET lease_until = NOW() + INTERVAL '2 minutes' WHERE event_key = $1 AND state = 'processing' AND lease_owner = $2\", event_key, worker_id)\n"
+                "        renewed = await pool.fetchrow(\\"UPDATE processing_checkpoints SET lease_until = NOW() + INTERVAL '2 minutes' WHERE event_key = $1 AND state = 'processing' AND lease_owner = $2 RETURNING event_key\\", event_key, worker_id)\\n"
+                "        if renewed is None:\\n"
+                "            raise RuntimeError('checkpoint lease lost')\\n"
                 "async def process_checkpoint(checkpoint):\n"
                 "    worker_id = uuid.uuid4().hex\n"
                 "    claim = await pool.fetchrow(\"UPDATE processing_checkpoints SET state = 'processing', lease_owner = $2, lease_until = NOW() + INTERVAL '2 minutes' WHERE event_key = $1 AND state IN ('pending', 'processing') AND (lease_until IS NULL OR lease_until < NOW()) RETURNING event_key\", checkpoint['event_key'], worker_id)\n"
@@ -498,6 +500,9 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             if "async def renew_checkpoint_lease(" not in line
             and "await asyncio.sleep(30)" not in line
             and "SET lease_until = NOW()" not in line
+            and "renewed = await pool.fetchrow(" not in line
+            and "if renewed is None:" not in line
+            and "checkpoint lease lost" not in line
             and "asyncio.create_task(renew_checkpoint_lease(" not in line
         ]
         files["main.py"] = "".join(lines)
