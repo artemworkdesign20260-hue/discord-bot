@@ -3060,6 +3060,20 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             msg=repr(errors),
         )
 
+    def test_bot2_rejects_recovery_query_that_bypasses_expired_lease_filter(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "AND (lease_until IS NULL OR lease_until <= clock_timestamp()))",
+            "AND (lease_until IS NULL OR lease_until <= clock_timestamp())) OR state = 'processing'",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(
+            any("лише processing checkpoint із відсутньою або простроченою lease" in error for error in errors),
+            msg=repr(errors),
+        )
+
+
     def test_bot2_rejects_recovery_lease_filter_hidden_in_sql_comment(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
