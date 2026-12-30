@@ -3234,6 +3234,19 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             for error in errors
         ), msg=repr(errors))
 
+    def test_bot2_rejects_unawaited_checkpoint_insert_in_persistence_transaction(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "await connection.execute(\"INSERT INTO processing_checkpoints",
+            "connection.execute(\"INSERT INTO processing_checkpoints",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(
+            any("атомарно збережені" in error for error in errors),
+            msg=repr(errors),
+        )
+
     def test_bot2_rejects_message_handler_without_checkpoint_persistence(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
