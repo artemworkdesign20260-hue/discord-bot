@@ -8650,6 +8650,9 @@ def validate_generated_project(
                         and re.search(r"\bwhere\b[^;]*\bevent_key\s*=\s*\$\d+", sql, re.IGNORECASE)
                         and re.search(r"\bstate\s+in\s*\(\s*'pending'\s*,\s*'processing'", sql, re.IGNORECASE)
                         and re.search(r"\blease_until\s+is\s+null\s+or\s+[^;]*\blease_until\s*<\s*clock_timestamp\s*\(\s*\)", sql, re.IGNORECASE)
+                        # Reject obvious tautologies that turn the lease-expiry
+                        # predicate into an unconditional claim of active work.
+                        and not re.search(r"\bor\s+\(?\s*(?:true\b|1\s*=\s*1\b)", sql, re.IGNORECASE)
                         and re.search(r"\breturning\s+event_key\b", sql, re.IGNORECASE)
                     ):
                         checkpoint_claim_lines.append(candidate.lineno)
