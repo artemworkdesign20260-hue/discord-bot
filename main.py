@@ -8544,9 +8544,8 @@ def validate_generated_project(
                     and candidate.test.comparators[0].value is None
                     and any(
                         isinstance(node, ast.Raise)
-                        for node in reachable_executable_nodes(
-                            ast.AsyncFunctionDef(body=candidate.body)
-                        )
+                        for statement in candidate.body
+                        for node in ast.walk(statement)
                     )
                     for candidate in processor_nodes
                 )
