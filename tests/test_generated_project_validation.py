@@ -395,8 +395,11 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_bot2_rejects_self_test_function_without_assertions(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
-            "    assert classify_lead('discord bot request')",
-            "    pass",
+            "    assert classify_lead('discord bot request')\n",
+            "",
+        ).replace(
+            "    assert not classify_lead('unrelated chat')\n",
+            "",
         )
         errors = validate_generated_project(
             files,
