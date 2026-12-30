@@ -8567,7 +8567,7 @@ def validate_generated_project(
                     and re.search(r"\blease_until\s*>\s*clock_timestamp\s*\(\s*\)", query, re.IGNORECASE)
                     for query, call in transaction_calls
                 )
-                fenced_completion = any(
+                fenced_completion_calls = [
                     re.search(r"\bupdate\s+processing_checkpoints\b", query, re.IGNORECASE)
                     and re.search(r"\bset\b[^;]*\bstate\s*=", query, re.IGNORECASE)
                     and any(value in query.lower() for value in ("'processed'", "'completed'", "'done'"))
@@ -8582,8 +8582,7 @@ def validate_generated_project(
                     and re.search(r"\blease_until\s*>\s*clock_timestamp\s*\(\s*\)", query, re.IGNORECASE)
                      and re.search(r"\breturning\s+event_key\b", query, re.IGNORECASE)
                     for query, call in transaction_calls
-                )
-                transaction_completion_result_names = set()
+                )                transaction_completion_result_names = set()
                 transaction_nodes = []
                 pending_result_nodes = list(context.body)
                 while pending_result_nodes:
@@ -8597,7 +8596,7 @@ def validate_generated_project(
                         continue
                     value = candidate.value
                     awaited_calls = [
-                        node for node in ast.walk(value)
+                        node.value for node in ast.walk(value)
                         if isinstance(node, ast.Await)
                         and isinstance(node.value, ast.Call)
                         and isinstance(node.value.func, ast.Attribute)
@@ -8605,11 +8604,9 @@ def validate_generated_project(
                         and node.value.args
                     ]
                     if not any(
-                        (result_sql := static_sql(call.value.args[0]))
-                        and re.search(r"\bupdate\s+processing_checkpoints\b", result_sql, re.IGNORECASE)
-                        and re.search(r"\breturning\s+event_key\b", result_sql, re.IGNORECASE)
-                        and re.search(r"""\bset\b[^;]*\bstate\s*=\s*['"](?:processed|completed|done)['"]""", result_sql, re.IGNORECASE)
+                        call is fenced_call
                         for call in awaited_calls
+                        for _, fenced_call in fenced_completion_calls
                     ):
                         continue
                     targets = candidate.targets if isinstance(candidate, ast.Assign) else [candidate.target]
