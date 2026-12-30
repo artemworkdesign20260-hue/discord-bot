@@ -288,6 +288,18 @@ class GeneratedProjectValidationTests(unittest.TestCase):
                 "async def main():\n    await connect_database()\n    await recover_incomplete_checkpoints()\n    recovery_task = asyncio.create_task(recover_checkpoint_loop())\n",
             )
             files["main.py"] = files["main.py"].replace(
+                '    await bot.start(os.getenv("DISCORD_TOKEN"))',
+                '    try:\\n'
+                '        await bot.start(os.getenv("DISCORD_TOKEN"))\\n'
+                '    finally:\\n'
+                '        recovery_task.cancel()\\n'
+                '        try:\\n'
+                '            await recovery_task\\n'
+                '        except asyncio.CancelledError:\\n'
+                '            pass',
+                1,
+            )
+            files["main.py"] = files["main.py"].replace(
                 'if __name__ == "__main__":',
                 "async def recover_checkpoint_loop():\n"
                 "    while True:\n"
@@ -300,6 +312,26 @@ class GeneratedProjectValidationTests(unittest.TestCase):
                 1,
             )
         return files
+
+    def test_bot2_rejects_recovery_task_without_shutdown_cancellation(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "        recovery_task.cancel()\\n",
+            "",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("скасовувати recovery_task і await-ити її у finally" in error for error in errors))
+
+    def test_bot2_rejects_recovery_task_without_shutdown_await(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "            await recovery_task\\n",
+            "",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("скасовувати recovery_task і await-ити її у finally" in error for error in errors))
 
     def test_bot2_requires_background_retry_for_live_checkpoint_leases(self):
         files = self.bot2_files("asyncpg")
