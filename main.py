@@ -8376,10 +8376,28 @@ def validate_generated_project(
                         dedupe_has_database_lookup = True
                         break
         processor_awaits_database_dedupe = False
+        processor_database_dedupe_line = None
         processor_derives_dedupe_key_from_content = False
+        processor_dedupe_key_line = None
         processor_inserts_same_dedupe_key = False
+        processor_lead_insert_line = None
+        processor_completion_line = None
         if checkpoint_processor is not None:
             processor_nodes_for_dedupe = list(executable_nodes(checkpoint_processor))
+            processor_completion_line = min(
+                (
+                    candidate.lineno
+                    for candidate in processor_nodes_for_dedupe
+                    if isinstance(candidate, ast.Call)
+                    and isinstance(candidate.func, ast.Attribute)
+                    and candidate.func.attr in {"execute", "executemany", "fetchrow"}
+                    and candidate.args
+                    and (completion_sql := static_sql(candidate.args[0]))
+                    and re.search(r"\\bupdate\\s+processing_checkpoints\\b", completion_sql, re.IGNORECASE)
+                    and re.search(r"""\\bset\\b[^;]*\\bstate\\s*=\\s*['"](?:processed|completed|done)['"]""", completion_sql, re.IGNORECASE)
+                ),
+                default=None,
+            )
             for candidate in processor_nodes_for_dedupe:
                 if not isinstance(candidate, ast.Await) or not isinstance(candidate.value, ast.Call):
                     continue
@@ -8392,6 +8410,7 @@ def validate_generated_project(
                     and call.args[0].id == "dedupe_key"
                 ):
                     processor_awaits_database_dedupe = True
+                    processor_database_dedupe_line = candidate.lineno
                     break
 
             dedupe_key_assignment_count = 0
@@ -8418,6 +8437,8 @@ def validate_generated_project(
                 if "dedupe_key" not in targets:
                     continue
                 dedupe_key_assignment_count += 1
+                if isinstance(candidate, (ast.Assign, ast.AnnAssign)):
+                    processor_dedupe_key_line = candidate.lineno
                 if (
                     not isinstance(value, ast.Call)
                     or not isinstance(value.func, ast.Name)
@@ -8480,8 +8501,17 @@ def validate_generated_project(
                     and candidate.args[argument_index].id == "dedupe_key"
                 ):
                     processor_inserts_same_dedupe_key = True
+                    processor_lead_insert_line = candidate.lineno
                     break
 
+        processor_dedupe_operations_in_order = (
+            processor_dedupe_key_line is not None
+            and processor_database_dedupe_line is not None
+            and processor_lead_insert_line is not None
+            and processor_completion_line is not None
+            and processor_dedupe_key_line < processor_database_dedupe_line
+            < processor_lead_insert_line < processor_completion_line
+        )
         dedupe_builder_is_normalized_content_hash = False
         dedupe_builder = storage_functions.get("build_dedupe_key")
         if dedupe_builder is not None:
@@ -8574,6 +8604,7 @@ def validate_generated_project(
             and processor_awaits_database_dedupe
             and processor_derives_dedupe_key_from_content
             and processor_inserts_same_dedupe_key
+            and processor_dedupe_operations_in_order
             and dedupe_builder_is_normalized_content_hash
             and has_unique_lead_dedupe_key
         ):
