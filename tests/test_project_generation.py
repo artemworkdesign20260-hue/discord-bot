@@ -346,6 +346,27 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
 
 
 
+    async def test_generated_project_pins_python_version_for_render(self):
+        async def fake_code(prompt, max_output_tokens, return_metadata):
+            return {"content": "import discord\\n", "finish_reason": "stop"}
+
+        async def fake_review(**kwargs):
+            return {"approved": True, "issues": []}
+
+        files = await generate_discord_project(
+            client_task="Створи Discord-бота.",
+            groq_request=lambda *args, **kwargs: None,
+            planning_request=_fake_plan,
+            code_request=fake_code,
+            review_request=fake_review,
+            validate_project=lambda files, **kwargs: [],
+            bot2=False,
+            special_requirements="",
+            max_task_length=5000,
+        )
+        self.assertEqual(files[".python-version"], "3.12.16\\n")
+        self.assertIn("Python 3.12.16", files["README.md"])
+
     async def test_groq_plans_before_gemini_and_plan_is_reviewed(self):
         events = []
         plan = await _fake_plan()
