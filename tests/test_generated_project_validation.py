@@ -365,6 +365,22 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             msg=repr(errors),
         )
 
+    def test_bot2_rejects_recovery_sweep_handler_that_exits_retry_loop(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "        except Exception:\\n"
+            "            logger.exception('checkpoint recovery sweep failed')\\n",
+            "        except Exception:\\n"
+            "            logger.exception('checkpoint recovery sweep failed')\\n"
+            "            return\\n",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(
+            any("перехоплювати Exception навколо кожного recovery sweep" in error for error in errors),
+            msg=repr(errors),
+        )
+
     def test_bot2_rejects_unrelated_exception_handler_for_recovery_sweep(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
