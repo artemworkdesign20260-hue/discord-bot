@@ -8649,7 +8649,7 @@ def validate_generated_project(
                         and re.search(r"\blease_until\s*=\s*clock_timestamp\s*\(\s*\)\s*\+", claim_set_clause, re.IGNORECASE)
                         and re.search(r"\bwhere\b[^;]*\bevent_key\s*=\s*\$\d+", sql, re.IGNORECASE)
                         and re.search(r"\bstate\s+in\s*\(\s*'pending'\s*,\s*'processing'", sql, re.IGNORECASE)
-                        and re.search(r"\blease_until\s+is\s+null\s+or\s+[^;]*\blease_until\s*<\s*clock_timestamp\s*\(\s*\)", sql, re.IGNORECASE)
+                        and re.search(r"\band\s*\(\s*lease_until\s+is\s+null\s+or\s+[^)]*\blease_until\s*<\s*clock_timestamp\s*\(\s*\)\s*\)", sql, re.IGNORECASE)
                         # The claim predicate needs exactly one OR: the
                         # parenthesized NULL-or-expired lease check. Any extra
                         # OR can weaken the guard and admit an active lease.
