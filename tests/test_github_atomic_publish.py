@@ -39,8 +39,17 @@ class GitHubAtomicPublishTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             build_github_tree_entries("generated_projects/order_1_x", {"main.py": b"bytes"})
 
+    def test_rejects_non_string_file_names_before_sorting(self):
+        with self.assertRaises(ValueError):
+            build_github_tree_entries("generated_projects/order_1_x", {"main.py": "ok", 1: "bad"})
+
+    def test_rejects_control_characters_in_project_root(self):
+        with self.assertRaises(ValueError):
+            build_github_tree_entries("generated_projects/order_1\nx", {"main.py": "ok"})
+
+
     def test_rejects_sensitive_file_paths(self):
-        for filename in (".env", ".env.production", "config/credentials.json", "secrets.txt", "private.pem", ".ssh/id_rsa"):
+        for filename in (".env", ".env.production", "config/credentials.json", "secrets.txt", "token.txt", "api_key.json", "private.pem", ".ssh/id_rsa"):
             with self.subTest(filename=filename):
                 with self.assertRaisesRegex(ValueError, "секретного файлу"):
                     build_github_tree_entries("generated_projects/order_1_x", {filename: "secret"})
