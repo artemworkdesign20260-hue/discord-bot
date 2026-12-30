@@ -2951,5 +2951,25 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         self.assertTrue(any("перевіряти результат fenced UPDATE всередині тієї самої транзакції" in error for error in errors))
 
 
+    def test_bot2_rejects_rollback_guard_in_separate_transaction(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "                if completed is None:\\n"
+            "                    raise RuntimeError('checkpoint lease lost before commit')\\n",
+            "",
+            1,
+        ).replace(
+            "        return checkpoint\\n",
+            "            async with connection.transaction():\\n"
+            "                other_completed = await connection.fetchrow(\\"UPDATE processing_checkpoints SET state = 'processed' WHERE event_key = $1 AND state = 'processing' AND lease_owner = $2 AND lease_until > clock_timestamp() RETURNING event_key\\", checkpoint['event_key'], worker_id)\\n"
+            "                if other_completed is None:\\n"
+            "                    raise RuntimeError('other transaction')\\n"
+            "        return checkpoint\\n",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("перевіряти результат fenced UPDATE всередині тієї самої транзакції" in error for error in errors))
+
+
 if __name__ == "__main__":
     unittest.main()
