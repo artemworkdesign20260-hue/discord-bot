@@ -8626,47 +8626,20 @@ async def _trigger_render_commit_deploy_unlocked(
 
         await ensure_autodeploy_disabled()
 
-        async def latest_matching_deploy():
-            async with session.get(
-                api_url,
-                headers=headers,
-                params={"limit": 1},
-            ) as response:
-                if response.status != 200:
-                    raise RuntimeError(
-                        f"Render deploy lookup returned HTTP {response.status}; "
-                        "a new deployment was blocked to avoid a duplicate."
-                    )
-                data = await response.json(content_type=None)
-            if isinstance(data, list):
-                if not data:
-                    return None
-                item = data[0]
-                if not isinstance(item, dict):
-                    raise RuntimeError("Render deploy lookup returned an invalid list item.")
-                deploy = item.get("deploy", item)
-            elif isinstance(data, dict):
-                if "deploy" in data:
-                    deploy = data.get("deploy")
-                elif "status" in data and "commit" in data:
-                    deploy = data
-                else:
-                    raise RuntimeError("Render deploy lookup returned an invalid payload.")
-            else:
-                raise RuntimeError("Render deploy lookup returned an invalid payload.")
-            known_statuses = {
-                "created",
-                "queued",
-                "build_in_progress",
-                "pre_deploy_in_progress",
-                "update_in_progress",
-                "live",
-                "deactivated",
-                "build_failed",
-                "pre_deploy_failed",
-                "update_failed",
-                "canceled",
-            }
+        known_statuses = {
+            "created",
+            "queued",
+            "build_in_progress",
+            "pre_deploy_in_progress",
+            "update_in_progress",
+            "live",
+            "deactivated",
+            "build_failed",
+            "pre_deploy_failed",
+            "update_failed",
+            "canceled",
+        }
+
         async def latest_matching_deploy():
             # Render returns newest deploys first, with a cursor on each item.
             # Scan a bounded history so a prior accepted request is not missed
@@ -8674,7 +8647,7 @@ async def _trigger_render_commit_deploy_unlocked(
             cursor = None
             seen_cursors = set()
             max_pages = 5
-            for page in range(max_pages):
+            for _page in range(max_pages):
                 params = {"limit": 100}
                 if cursor is not None:
                     params["cursor"] = cursor
@@ -8695,7 +8668,7 @@ async def _trigger_render_commit_deploy_unlocked(
                     return None
 
                 page_cursor = None
-                for index, item in enumerate(data):
+                for item in data:
                     if not isinstance(item, dict):
                         raise RuntimeError("Render deploy lookup returned an invalid list item.")
                     deploy = item.get("deploy")
@@ -8721,8 +8694,6 @@ async def _trigger_render_commit_deploy_unlocked(
                 seen_cursors.add(page_cursor)
                 cursor = page_cursor
 
-            # If another page exists, the expected commit might be older than
-            # the bounded scan. Do not mistake an incomplete search for absence.
             raise RuntimeError(
                 "Render deploy history exceeded the bounded reconciliation window; "
                 "a new deployment was blocked because the prior request may already exist."
