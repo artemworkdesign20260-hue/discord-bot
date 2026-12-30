@@ -102,6 +102,7 @@ class RenderReconciliationFlowTests(unittest.TestCase):
             "name": "grox-order-2001-ab12cd",
             "ownerId": "owner_123",
             "type": "web_service",
+            "autoDeployTrigger": "off",
             "repo": "https://github.com/owner/projects.git",
             "branch": "generated-projects/order_2001_ab12cd",
             "rootDir": "generated_projects/order_2001_ab12cd",
