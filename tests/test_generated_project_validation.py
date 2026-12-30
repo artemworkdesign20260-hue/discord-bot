@@ -2971,5 +2971,19 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         self.assertTrue(any("перевіряти результат fenced UPDATE всередині тієї самої транзакції" in error for error in errors))
 
 
+    def test_bot2_rejects_raise_for_unfenced_checkpoint_update_result(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "                if completed is None:\\n"
+            "                    raise RuntimeError('checkpoint lease lost before commit')\\n",
+            "                other_completed = await connection.fetchrow(\\"UPDATE processing_checkpoints SET state = 'processed' WHERE event_key = $1 AND state = 'processing' RETURNING event_key\\", checkpoint['event_key'])\\n"
+            "                if other_completed is None:\\n"
+            "                    raise RuntimeError('unfenced completion result')\\n",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("перевіряти результат fenced UPDATE всередині тієї самої транзакції" in error for error in errors))
+
+
 if __name__ == "__main__":
     unittest.main()
