@@ -8424,6 +8424,45 @@ def validate_generated_project(
                     pending_recovery_nodes.extend(ast.iter_child_nodes(nested))
                 if recovery_holds_pool_connection_during_replay:
                     break
+        recovery_retry_function = storage_functions.get("recover_checkpoint_loop")
+        recovery_retry_nodes = (
+            list(reachable_executable_nodes(recovery_retry_function))
+            if recovery_retry_function is not None else []
+        )
+        recovery_retry_has_loop = any(
+            isinstance(node, ast.While)
+            and any(
+                isinstance(child, ast.Await)
+                and isinstance(child.value, ast.Call)
+                and isinstance(child.value.func, ast.Attribute)
+                and child.value.func.attr == "sleep"
+                for child in reachable_executable_nodes(node)
+            )
+            and any(
+                isinstance(child, ast.Await)
+                and isinstance(child.value, ast.Call)
+                and isinstance(child.value.func, ast.Name)
+                and child.value.func.id == "recover_incomplete_checkpoints"
+                for child in reachable_executable_nodes(node)
+            )
+            for node in recovery_retry_nodes
+        )
+        recovery_retry_started = (
+            main_startup_function is not None
+            and any(
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "create_task"
+                and any(
+                    isinstance(argument, ast.Call)
+                    and isinstance(argument.func, ast.Name)
+                    and argument.func.id == "recover_checkpoint_loop"
+                    for argument in node.args
+                )
+                for node in reachable_executable_nodes(main_startup_function)
+            )
+        )
+        has_checkpoint_recovery_retry = recovery_retry_has_loop and recovery_retry_started
         checkpoint_processor = storage_functions.get("process_checkpoint")
         checkpoint_processor_exists = checkpoint_processor is not None
         classifier_call_lines = []
@@ -9160,6 +9199,10 @@ def validate_generated_project(
         if recovery_holds_pool_connection_during_replay:
             errors.append(
                 "recover_incomplete_checkpoints() не повинна утримувати pool.acquire() під час replay: спочатку отримай checkpoint через pool.fetch(), відпусти з'єднання, потім викликай process_checkpoint(), щоб уникнути deadlock при вичерпанні пулу."
+            )
+        if has_startup_checkpoint_recovery and not has_checkpoint_recovery_retry:
+            errors.append(
+                "Bot 2 має запускати фоновий recovery loop із повторним пошуком pending/прострочених checkpoint після пропуску активної чужої lease; цикл повинен мати паузу та запускатися через asyncio.create_task до bot.start()."
             )
         if not recovery_function_is_startup_reachable:
             errors.append(
