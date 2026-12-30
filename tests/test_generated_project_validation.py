@@ -1049,7 +1049,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         files["main.py"] = "".join(lines)
         errors = validate_generated_project(files, bot2=True, require_discord=True)
         self.assertTrue(
-            any("одній транзакції" in error or "реальний запис ліда" in error for error in errors),
+            any("одній транзакції" in error or "реальне збереження лідів" in error for error in errors),
             msg=repr(errors),
         )
 
