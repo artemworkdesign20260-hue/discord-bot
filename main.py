@@ -7667,6 +7667,16 @@ def validate_generated_project(
             for node in ast.walk(main_tree_for_storage)
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
         }
+
+        def executable_nodes(function):
+            """Yield nodes executed in this function, excluding nested definitions."""
+            pending_nodes = list(function.body)
+            while pending_nodes:
+                node = pending_nodes.pop()
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                    continue
+                yield node
+                pending_nodes.extend(ast.iter_child_nodes(node))
         roots = {
             name for name in storage_functions
             if name in {"main", "on_message"}
@@ -7686,7 +7696,7 @@ def validate_generated_project(
             function = storage_functions.get(function_name)
             if function is None:
                 continue
-            for call in ast.walk(function):
+            for call in executable_nodes(function):
                 if (
                     isinstance(call, ast.Call)
                     and isinstance(call.func, ast.Name)
@@ -7719,29 +7729,25 @@ def validate_generated_project(
                         and call.func.id not in reachable_names
                     ):
                         pending_names.append(call.func.id)
-            node_ids = {
-                id(node)
-                for name in reachable_names
-                if name in storage_functions
-                for node in ast.walk(storage_functions[name])
-            }
             statements = []
-            for candidate in ast.walk(main_tree_for_storage):
-                if id(candidate) not in node_ids:
+            for name in reachable_names:
+                function = storage_functions.get(name)
+                if function is None:
                     continue
-                if not isinstance(candidate, ast.Call) or not isinstance(candidate.func, ast.Attribute):
-                    continue
-                if candidate.func.attr not in {"execute", "executemany"}:
-                    continue
-                sql_node = candidate.args[0] if candidate.args else next(
-                    (keyword.value for keyword in candidate.keywords if keyword.arg in {"query", "sql"}),
-                    None,
-                )
-                if sql_node is None:
-                    continue
-                sql = static_sql(sql_node)
-                if sql:
-                    statements.append(sql)
+                for candidate in executable_nodes(function):
+                    if not isinstance(candidate, ast.Call) or not isinstance(candidate.func, ast.Attribute):
+                        continue
+                    if candidate.func.attr not in {"execute", "executemany"}:
+                        continue
+                    sql_node = candidate.args[0] if candidate.args else next(
+                        (keyword.value for keyword in candidate.keywords if keyword.arg in {"query", "sql"}),
+                        None,
+                    )
+                    if sql_node is None:
+                        continue
+                    sql = static_sql(sql_node)
+                    if sql:
+                        statements.append(sql)
             return statements
 
         startup_sql = sql_for_reachable_functions({"main"})
@@ -7810,7 +7816,7 @@ def validate_generated_project(
             function = storage_functions.get(current_name)
             if function is None:
                 continue
-            for call in ast.walk(function):
+            for call in executable_nodes(function):
                 if (
                     isinstance(call, ast.Call)
                     and isinstance(call.func, ast.Name)
@@ -7824,7 +7830,7 @@ def validate_generated_project(
             if function is None:
                 continue
             function_sql = []
-            for call in ast.walk(function):
+            for call in executable_nodes(function):
                 if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Attribute):
                     continue
                 if call.func.attr not in {"execute", "executemany"}:
