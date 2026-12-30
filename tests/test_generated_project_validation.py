@@ -3243,7 +3243,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
         self.assertTrue(
-            any("атомарно збережені" in error for error in errors),
+            any("payload повідомлення й pending checkpoint" in error for error in errors),
             msg=repr(errors),
         )
 
