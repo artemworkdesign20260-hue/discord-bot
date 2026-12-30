@@ -2536,12 +2536,12 @@ class GeneratedProjectValidationTests(unittest.TestCase):
 
     def test_bot2_rejects_dedupe_lookup_after_terminating_try_finally(self):
         files = self.bot2_files("asyncpg")
-        original = "        duplicate = await is_duplicate_lead_in_database(dedupe_key)\\n"
+        original = "        duplicate = await is_duplicate_lead_in_database(dedupe_key)\n"
         replacement = (
-            "        try:\\n"
-            "            return None\\n"
-            "        finally:\\n"
-            "            return None\\n"
+            "        try:\n"
+            "            return None\n"
+            "        finally:\n"
+            "            return None\n"
             + original
         )
         files["main.py"] = files["main.py"].replace(original, replacement)
