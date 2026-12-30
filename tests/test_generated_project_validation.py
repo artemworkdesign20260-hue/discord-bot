@@ -3156,6 +3156,28 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         )
 
 
+    def test_bot2_rejects_heartbeat_started_before_checkpoint_claim(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "    claim = await pool.fetchrow(",
+            "    lease_lost = asyncio.Event()\n"
+            "    heartbeat = asyncio.create_task(renew_checkpoint_lease(checkpoint['event_key'], worker_id, lease_lost))\n"
+            "    claim = await pool.fetchrow(",
+            1,
+        ).replace(
+            "    lease_lost = asyncio.Event()\n"
+            "    heartbeat = asyncio.create_task(renew_checkpoint_lease(checkpoint['event_key'], worker_id, lease_lost))\n"
+            "    try:\n",
+            "    try:\n",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(
+            any("періодичне поновлення lease" in error for error in errors),
+            msg=repr(errors),
+        )
+
+
     def test_bot2_rejects_cancelled_error_handler_unrelated_to_recovery_task(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
