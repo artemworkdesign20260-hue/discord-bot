@@ -28,11 +28,13 @@ class FakeResponse:
 
 
 class FakeSession:
-    def __init__(self, get_responses, post_response=None):
+    def __init__(self, get_responses, post_response=None, patch_response=None):
         self.get_responses = list(get_responses)
         self.post_response = post_response
+        self.patch_response = patch_response
         self.get_calls = []
         self.post_calls = []
+        self.patch_calls = []
 
     async def __aenter__(self):
         return self
@@ -45,6 +47,12 @@ class FakeSession:
         if not self.get_responses:
             raise AssertionError("Unexpected GET " + url)
         return self.get_responses.pop(0)
+
+    def patch(self, url, **kwargs):
+        self.patch_calls.append((url, kwargs))
+        if self.patch_response is None:
+            raise AssertionError("Unexpected PATCH " + url)
+        return self.patch_response
 
     def post(self, url, **kwargs):
         self.post_calls.append((url, kwargs))
@@ -103,6 +111,7 @@ def deploy(commit_sha, status="live"):
 class RenderCommitPinningTests(unittest.IsolatedAsyncioTestCase):
     async def test_existing_exact_commit_is_reused_without_duplicate_deploy(self):
         session = FakeSession([
+            FakeResponse(payload={"autoDeployTrigger": "off"}),
             FakeResponse(payload=[deploy(SHA)]),
         ])
         trigger = load_trigger(session)
@@ -111,11 +120,14 @@ class RenderCommitPinningTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(result["commit"]["id"], SHA)
         self.assertEqual(session.post_calls, [])
-        self.assertEqual(len(session.get_calls), 1)
+        self.assertEqual(len(session.get_calls), 3)
 
     async def test_missing_exact_commit_triggers_specific_sha(self):
         session = FakeSession(
-            [FakeResponse(payload=[deploy("b" * 40)])],
+            [
+                FakeResponse(payload={"autoDeployTrigger": "off"}),
+                FakeResponse(payload=[deploy("b" * 40)]),
+            ],
             post_response=FakeResponse(payload=deploy(SHA, status="created")),
         )
         trigger = load_trigger(session)
@@ -133,6 +145,7 @@ class RenderCommitPinningTests(unittest.IsolatedAsyncioTestCase):
     async def test_ambiguous_post_is_reconciled_without_second_post(self):
         session = FakeSession(
             [
+                FakeResponse(payload={"autoDeployTrigger": "off"}),
                 FakeResponse(payload=[]),
                 FakeResponse(payload=[deploy(SHA, status="build_in_progress")]),
             ],
@@ -145,6 +158,26 @@ class RenderCommitPinningTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["commit"]["id"], SHA)
         self.assertEqual(len(session.post_calls), 1)
         self.assertEqual(len(session.get_calls), 2)
+
+    async def test_enabled_autodeploy_is_disabled_and_verified_before_deploy(self):
+        session = FakeSession(
+            [
+                FakeResponse(payload={"autoDeployTrigger": "commit"}),
+                FakeResponse(payload=[deploy(SHA)]),
+            ],
+            patch_response=FakeResponse(payload={"autoDeployTrigger": "off"}),
+        )
+        trigger = load_trigger(session)
+
+        result = await trigger("srv-test", SHA)
+
+        self.assertEqual(result["commit"]["id"], SHA)
+        self.assertEqual(len(session.patch_calls), 1)
+        self.assertEqual(
+            session.patch_calls[0][1]["json"],
+            {"autoDeployTrigger": "off"},
+        )
+        self.assertEqual(session.post_calls, [])
 
     async def test_invalid_sha_fails_before_network(self):
         session = FakeSession([])
