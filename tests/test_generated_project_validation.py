@@ -2524,7 +2524,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             i for i, line in enumerate(lines)
             if 'INSERT INTO processing_checkpoints' in line
         )
-        lines[index] = "                if False:" + chr(10) + "    " + lines[index]
+        lines[index] = "            if False:" + chr(10) + "    " + lines[index]
         files["main.py"] = "".join(lines)
         errors = validate_generated_project(files, bot2=True, require_discord=True)
         self.assertTrue(
