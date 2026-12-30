@@ -8171,7 +8171,15 @@ def validate_generated_project(
             and len(node.test.comparators) == 1
             and isinstance(node.test.comparators[0], ast.Constant)
             and node.test.comparators[0].value is None
-            and any(isinstance(child, ast.Raise) for statement in node.body for child in ast.walk(statement))
+            and any(
+                isinstance(child, ast.Call)
+                and isinstance(child.func, ast.Attribute)
+                and child.func.attr == "cancel"
+                and isinstance(child.func.value, ast.Name)
+                and child.func.value.id == "owner_task"
+                for statement in node.body
+                for child in ast.walk(statement)
+            )
             for node in heartbeat_nodes
         )
         heartbeat_has_fenced_update = False
