@@ -472,18 +472,19 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_bot2_rejects_checkpoint_completion_before_classification(self):
         files = self.bot2_files("asyncpg")
         lines = files["main.py"].splitlines(keepends=True)
-        completion_index = next(
-            i for i, line in enumerate(lines)
-            if "UPDATE processing_checkpoints SET state = 'processed'" in line
-        )
         classification_index = next(
             i for i, line in enumerate(lines)
             if "classified = classify_lead(" in line
         )
-        completion_line = lines.pop(completion_index)
-        if completion_index < classification_index:
-            classification_index -= 1
-        lines.insert(classification_index, completion_line)
+        lines.pop(classification_index)
+        completion_index = next(
+            i for i, line in enumerate(lines)
+            if "UPDATE processing_checkpoints SET state = 'processed'" in line
+        )
+        lines.insert(
+            completion_index + 1,
+            "                classified = classify_lead(checkpoint['content'])" + chr(10),
+        )
         files["main.py"] = "".join(lines)
         errors = validate_generated_project(files, bot2=True, require_discord=True)
         self.assertTrue(any("реально класифікувати подію" in error for error in errors))
@@ -527,7 +528,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         processor_start = source.index("async def process_checkpoint(", heartbeat_start)
         files["main.py"] = (
             source[:heartbeat_start]
-            + "async def renew_checkpoint_lease(event_key, worker_id, lease_lost):\\n    return None\\n"
+            + "async def renew_checkpoint_lease(event_key, worker_id, lease_lost):\n    return None\n"
             + source[processor_start:]
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
