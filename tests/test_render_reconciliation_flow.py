@@ -71,6 +71,7 @@ def load_reconcile_function():
             and service.get("name") == expected["service_name"]
             and service.get("ownerId") == expected["owner_id"]
             and service.get("type") == "web_service"
+            and service.get("autoDeployTrigger") == "off"
             and service.get("repo") == "https://github.com/owner/projects.git"
             and service.get("branch") == expected["branch"]
             and service.get("rootDir") == expected["root_dir"]
