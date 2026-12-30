@@ -1414,6 +1414,39 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             msg=repr(errors),
         )
 
+    def test_bot2_unban_nested_helper_cannot_supply_ban_existence_check(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] += (
+            "\n@bot.tree.command(name='unban')\n"
+            "async def unban(interaction, user):\n"
+            "    await interaction.guild.unban(user)\n"
+            "    async def unused_check():\n"
+            "        await interaction.guild.fetch_ban(user)\n"
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(
+            any("Команда /unban має перевіряти існування бану" in error for error in errors),
+            msg=repr(errors),
+        )
+
+    def test_bot2_clear_nested_helper_cannot_supply_input_and_permission_guards(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] += (
+            "\n@bot.tree.command(name='clear')\n"
+            "async def clear(interaction, count):\n"
+            "    await interaction.channel.purge(limit=count)\n"
+            "    async def unused_guard():\n"
+            "        if count < 1 or count > 100:\n"
+            "            raise ValueError('bad count')\n"
+            "        if not interaction.user.guild_permissions.manage_messages:\n"
+            "            raise PermissionError()\n"
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(
+            any("Команда /clear має перевіряти межі кількості 1–100" in error for error in errors),
+            msg=repr(errors),
+        )
+
     def test_bot2_rejects_an_unprotected_second_moderation_command(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] += (
