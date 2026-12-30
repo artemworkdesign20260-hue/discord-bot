@@ -3156,5 +3156,31 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         )
 
 
+    def test_bot2_rejects_cancelled_error_handler_unrelated_to_recovery_task(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "        recovery_task.cancel()\n"
+            "        try:\n"
+            "            await recovery_task\n"
+            "        except asyncio.CancelledError:\n"
+            "            pass",
+            "        recovery_task.cancel()\n"
+            "        try:\n"
+            "            await recovery_task\n"
+            "        except RuntimeError:\n"
+            "            pass\n"
+            "        try:\n"
+            "            await asyncio.sleep(0)\n"
+            "        except asyncio.CancelledError:\n"
+            "            pass",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(
+            any("скасовувати recovery_task і await-ити її у finally" in error for error in errors),
+            msg=repr(errors),
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
