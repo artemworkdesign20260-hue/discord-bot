@@ -336,8 +336,8 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_bot2_rejects_recovery_task_without_cancelled_error_handling(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
-            "except asyncio.CancelledError:",
-            "except RuntimeError:",
+            "            await recovery_task\\n        except asyncio.CancelledError:",
+            "            await recovery_task\\n        except RuntimeError:",
             1,
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
