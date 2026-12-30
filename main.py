@@ -8524,19 +8524,17 @@ async def trigger_render_commit_deploy(
     async with RENDER_DEPLOY_LOCK:
         lock_key = "grox:render-deploy:" + service_id
         async with db_pool.acquire() as connection:
-            await connection.execute(
-                "SELECT pg_advisory_lock(hashtextextended($1, 0))",
-                lock_key,
-            )
-            try:
+            # Transaction-scoped advisory locks are released by PostgreSQL on
+            # commit/rollback, even if the client is cancelled or the socket
+            # fails while the Render API request is in flight.
+            async with connection.transaction():
+                await connection.execute(
+                    "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+                    lock_key,
+                )
                 return await _trigger_render_commit_deploy_unlocked(
                     service_id,
                     expected_commit_sha,
-                )
-            finally:
-                await connection.execute(
-                    "SELECT pg_advisory_unlock(hashtextextended($1, 0))",
-                    lock_key,
                 )
 
 
