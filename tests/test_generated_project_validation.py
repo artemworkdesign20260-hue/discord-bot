@@ -560,6 +560,16 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         errors = validate_generated_project(files, bot2=True, require_discord=True)
         self.assertTrue(any("одній транзакції" in error for error in errors))
 
+    def test_bot2_rejects_lead_insert_with_wrong_lease_owner_parameter(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "lease_owner = $4 AND lease_until > clock_timestamp()) ON CONFLICT DO NOTHING",
+            "lease_owner = $3 AND lease_until > clock_timestamp()) ON CONFLICT DO NOTHING",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("одній транзакції" in error for error in errors))
+
     def test_bot2_rejects_lead_insert_without_live_lease_guard(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
