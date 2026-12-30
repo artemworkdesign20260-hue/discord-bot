@@ -7740,69 +7740,48 @@ def validate_generated_project(
                     definitely_exits = statement_exits(statement)
 
             def loop_has_break(loop):
+                def node_has_break(node):
+                    if isinstance(node, ast.Break):
+                        return True
+                    if isinstance(
+                        node,
+                        (
+                            ast.FunctionDef,
+                            ast.AsyncFunctionDef,
+                            ast.ClassDef,
+                            ast.Lambda,
+                            ast.For,
+                            ast.AsyncFor,
+                            ast.While,
+                        ),
+                    ):
+                        return False
+                    if isinstance(node, ast.If):
+                        truth = constant_truth(node.test)
+                        if truth is True:
+                            return block_has_break(node.body)
+                        if truth is False:
+                            return block_has_break(node.orelse)
+                        return (
+                            block_has_break(node.body)
+                            or block_has_break(node.orelse)
+                        )
+                    if isinstance(node, (ast.Try, ast.TryStar)):
+                        return (
+                            block_has_break(node.body)
+                            or any(block_has_break(handler.body) for handler in node.handlers)
+                            or block_has_break(node.finalbody)
+                            or (
+                                not block_exits(node.body)
+                                and block_has_break(node.orelse)
+                            )
+                        )
+                    if isinstance(node, ast.While) and constant_truth(node.test) is False:
+                        return block_has_break(node.orelse)
+                    return any(node_has_break(child) for child in ast.iter_child_nodes(node))
+
                 def block_has_break(statements):
-                    for statement in statements:
-                        if isinstance(statement, ast.Break):
-                            return True
-                        if isinstance(
-                            statement,
-                            (
-                                ast.FunctionDef,
-                                ast.AsyncFunctionDef,
-                                ast.ClassDef,
-                                ast.Lambda,
-                                ast.For,
-                                ast.AsyncFor,
-                                ast.While,
-                            ),
-                        ):
-                            continue
-                        if isinstance(statement, ast.If):
-                            truth = constant_truth(statement.test)
-                            if truth is True:
-                                if block_has_break(statement.body):
-                                    return True
-                            elif truth is False:
-                                if block_has_break(statement.orelse):
-                                    return True
-                            elif (
-                                block_has_break(statement.body)
-                                or block_has_break(statement.orelse)
-                            ):
-                                return True
-                            continue
-                        if isinstance(statement, (ast.Try, ast.TryStar)):
-                            if (
-                                block_has_break(statement.body)
-                                or any(
-                                    block_has_break(handler.body)
-                                    for handler in statement.handlers
-                                )
-                                or block_has_break(statement.finalbody)
-                            ):
-                                return True
-                            if not block_exits(statement.body) and block_has_break(statement.orelse):
-                                return True
-                            continue
-                        if isinstance(statement, ast.With):
-                            if block_has_break(statement.body):
-                                return True
-                            continue
-                        if isinstance(statement, ast.AsyncWith):
-                            if block_has_break(statement.body):
-                                return True
-                            continue
-                        if isinstance(statement, ast.While) and constant_truth(statement.test) is False:
-                            if block_has_break(statement.orelse):
-                                return True
-                            continue
-                        if any(
-                            isinstance(node, ast.Break)
-                            for node in ast.walk(statement)
-                            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda, ast.For, ast.AsyncFor, ast.While))
-                        ):
-                            return True
-                    return False
+                    return any(node_has_break(statement) for statement in statements)
 
                 return block_has_break(loop.body)
 
