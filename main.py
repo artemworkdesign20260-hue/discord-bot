@@ -7825,9 +7825,70 @@ def validate_generated_project(
             and re.search(r"\bfrom\s+processing_checkpoints\b", sql, re.IGNORECASE)
             for sql in startup_sql
         )
-        if not (has_checkpoint_payload_column and has_checkpoint_payload_insert and has_recovery_payload):
+        payload_message_reachable = set()
+        pending_payload_names = ["on_message"]
+        while pending_payload_names:
+            current_name = pending_payload_names.pop()
+            if current_name in payload_message_reachable:
+                continue
+            payload_message_reachable.add(current_name)
+            current_function = storage_functions.get(current_name)
+            if current_function is None:
+                continue
+            for nested_call in executable_nodes(current_function):
+                if (
+                    isinstance(nested_call, ast.Call)
+                    and isinstance(nested_call.func, ast.Name)
+                    and nested_call.func.id in storage_functions
+                    and nested_call.func.id not in payload_message_reachable
+                ):
+                    pending_payload_names.append(nested_call.func.id)
+
+        def contains_persisted_event_payload(node):
+            return any(
+                (
+                    isinstance(candidate, ast.Name)
+                    and candidate.id in {"content", "payload", "event_payload", "message_content"}
+                )
+                or (
+                    isinstance(candidate, ast.Attribute)
+                    and candidate.attr in {"content", "payload", "event_payload", "message_content"}
+                )
+                or (
+                    isinstance(candidate, ast.Subscript)
+                    and isinstance(candidate.slice, ast.Constant)
+                    and candidate.slice.value in {"content", "payload", "event_payload", "message_content"}
+                )
+                for candidate in ast.walk(node)
+            )
+
+        has_checkpoint_payload_value = False
+        for function_name in payload_message_reachable:
+            current_function = storage_functions.get(function_name)
+            if current_function is None:
+                continue
+            for candidate in executable_nodes(current_function):
+                if not (
+                    isinstance(candidate, ast.Call)
+                    and isinstance(candidate.func, ast.Attribute)
+                    and candidate.func.attr in {"execute", "executemany"}
+                    and candidate.args
+                    and re.search(
+                        r"\binsert\s+into\s+processing_checkpoints\b",
+                        static_sql(candidate.args[0]),
+                        re.IGNORECASE,
+                    )
+                ):
+                    continue
+                if any(contains_persisted_event_payload(argument) for argument in candidate.args[1:]):
+                    has_checkpoint_payload_value = True
+                    break
+            if has_checkpoint_payload_value:
+                break
+
+        if not (has_checkpoint_payload_column and has_checkpoint_payload_insert and has_checkpoint_payload_value and has_recovery_payload):
             errors.append(
-                "Bot 2 має зберігати в PostgreSQL вміст події разом із checkpoint та читати його під час startup recovery; одного event_key недостатньо для відновлення класифікації після перезапуску."
+                "Bot 2 має зберігати в PostgreSQL реальний вміст події разом із checkpoint та читати його під час startup recovery; одного event_key або сталого placeholder недостатньо."
             )
 
         startup_reachable_names = set()
