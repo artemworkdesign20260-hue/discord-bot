@@ -156,6 +156,8 @@ class GitHubAtomicPublishTests(unittest.TestCase):
             "ghp_" + "A" * 30,
             "gsk_" + "B" * 30,
             "sk-" + "C" * 30,
+            "sk-proj-" + "P" * 30,
+            "sk-ant-api03-" + "T" * 30,
             "xoxb-" + "D" * 20,
             "AKIA" + "A" * 16,
             "AIza" + "a" * 35,
