@@ -1,6 +1,7 @@
 import ast
 import asyncio
 import json
+import re
 from pathlib import Path
 import unittest
 
@@ -105,6 +106,7 @@ def load_deploy_function(state, reconciliation_result=None, reconciliation_error
         "aiohttp": state["aiohttp"],
         "asyncio": asyncio,
         "json": json,
+        "re": re,
         "quote": __import__("urllib.parse", fromlist=["quote"]).quote,
         "GITHUB_REPO": "owner/projects",
         "GITHUB_BRANCH": "main",
