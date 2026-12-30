@@ -26,6 +26,27 @@ _SENSITIVE_GENERATED_BASENAMES = {
     "id_ed25519",
 }
 
+# Defense in depth: publication must reject recognizable credential values
+# even when callers bypass the higher-level generated-project validator.
+_SECRET_CONTENT_PATTERNS = (
+    re.compile(r"github_pat_[A-Za-z0-9_]{20,}", re.IGNORECASE),
+    re.compile(r"gh[pousr]_[A-Za-z0-9]{20,}", re.IGNORECASE),
+    re.compile(r"gsk_[A-Za-z0-9]{20,}", re.IGNORECASE),
+    re.compile(r"sk-[A-Za-z0-9]{20,}", re.IGNORECASE),
+    re.compile(r"xox[baprs]-[A-Za-z0-9-]{10,}", re.IGNORECASE),
+    re.compile(r"AKIA[0-9A-Z]{16}"),
+    re.compile(r"AIza[0-9A-Za-z_-]{35}"),
+    re.compile(r"hf_[A-Za-z0-9]{20,}"),
+    re.compile(
+        r"(?<![A-Za-z0-9])[A-Za-z0-9_-]{24,}\\.[A-Za-z0-9_-]{6,}\\.[A-Za-z0-9_-]{20,}(?![A-Za-z0-9])"
+    ),
+    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
+)
+
+
+def _contains_credential_literal(content: str) -> bool:
+    return any(pattern.search(content) for pattern in _SECRET_CONTENT_PATTERNS)
+
 
 class GitHubPublicationOutcomeUncertain(RuntimeError):
     """The branch ref may have been published; retain its token reservation."""
@@ -77,6 +98,11 @@ def build_github_tree_entries(root_dir: str, files: dict[str, str]) -> list[dict
             raise ValueError(f"Некоректний шлях файлу проєкту: {filename!r}.")
         if not isinstance(content, str):
             raise ValueError(f"Вміст файлу {filename!r} має бути текстом.")
+        if _contains_credential_literal(content):
+            raise ValueError(
+                f"Публікацію заблоковано: у файлі {filename!r} знайдено рядок, "
+                "схожий на секрет або приватний ключ."
+            )
 
         basename = relative.name.casefold()
         if (
