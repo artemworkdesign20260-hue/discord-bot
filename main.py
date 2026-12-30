@@ -8447,6 +8447,30 @@ def validate_generated_project(
             )
             for node in recovery_retry_nodes
         )
+        # A failed sweep must not terminate the background recovery task.
+        # Require the replay await to be inside a try that catches Exception,
+        # so transient database/runtime failures are logged/handled and the
+        # while-loop can make another attempt.
+        recovery_retry_catches_sweep_errors = any(
+            isinstance(loop_node, ast.While)
+            and any(
+                isinstance(try_node, ast.Try)
+                and any(
+                    isinstance(handler.type, ast.Name)
+                    and handler.type.id == "Exception"
+                    for handler in try_node.handlers
+                )
+                and any(
+                    isinstance(body_node, ast.Await)
+                    and isinstance(body_node.value, ast.Call)
+                    and isinstance(body_node.value.func, ast.Name)
+                    and body_node.value.func.id == "recover_incomplete_checkpoints"
+                    for body_node in reachable_executable_nodes(try_node)
+                )
+                for try_node in reachable_executable_nodes(loop_node)
+            )
+            for loop_node in recovery_retry_nodes
+        )
         recovery_retry_started = (
             main_startup_function is not None
             and any(
