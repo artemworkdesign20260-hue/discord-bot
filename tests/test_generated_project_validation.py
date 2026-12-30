@@ -991,6 +991,16 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         errors = validate_generated_project(files, bot2=True, require_discord=True)
         self.assertTrue(any("той самий параметр lease_owner" in error for error in errors))
 
+    def test_bot2_rejects_heartbeat_lease_fence_hidden_in_sql_comment(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "AND lease_until > clock_timestamp() RETURNING event_key",
+            "/* AND lease_until > clock_timestamp() */ TRUE RETURNING event_key",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("renew_checkpoint_lease" in error for error in errors), msg=repr(errors))
+
     def test_bot2_rejects_heartbeat_that_renews_an_expired_lease(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
