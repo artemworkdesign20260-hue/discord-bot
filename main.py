@@ -4879,7 +4879,10 @@ MANDATORY REQUIREMENTS:
     test_lead_classification, test_deduplication,
     test_minimum_member_filter, test_moderator_authorization,
     and run_self_tests. Each test must use assert statements against the
-    corresponding real helper, and run_self_tests must call all four tests.
+    corresponding real helper with BOTH accepted and rejected cases:
+    positive and negative classification, duplicate and non-duplicate keys,
+    above-threshold and below-threshold guild sizes, and authorized and
+    unauthorized moderators. run_self_tests must call all four tests.
     Support "python main.py --self-test": run the self-tests and exit without
     connecting to Discord, Neon, or any external service. Normal startup
     must still use the required async main() and asyncio.run(main()) entrypoint.
@@ -7825,14 +7828,36 @@ def validate_generated_project(
                 errors.append(
                     f"Self-test {test_name}() має містити assert-перевірки."
                 )
-            if not any(
-                isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Name)
-                and node.func.id == helper_name
-                for node in ast.walk(test_node)
-            ):
+            helper_assertions = [
+                assertion for assertion in ast.walk(test_node)
+                if isinstance(assertion, ast.Assert)
+                and any(
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Name)
+                    and node.func.id == helper_name
+                    for node in ast.walk(assertion.test)
+                )
+            ]
+            if not helper_assertions:
                 errors.append(
                     f"Self-test {test_name}() має перевіряти реальну функцію {helper_name}()."
+                )
+            positive_assertion = any(
+                not (
+                    isinstance(assertion.test, ast.UnaryOp)
+                    and isinstance(assertion.test.op, ast.Not)
+                )
+                for assertion in helper_assertions
+            )
+            negative_assertion = any(
+                isinstance(assertion.test, ast.UnaryOp)
+                and isinstance(assertion.test.op, ast.Not)
+                for assertion in helper_assertions
+            )
+            if not positive_assertion or not negative_assertion:
+                errors.append(
+                    f"Self-test {test_name}() має перевіряти і позитивний, і негативний випадок "
+                    f"для {helper_name}()."
                 )
 
         runner_node = function_nodes.get("run_self_tests")
