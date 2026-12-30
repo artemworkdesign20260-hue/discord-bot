@@ -476,7 +476,6 @@ class RenderReconciliationIdentityTests(unittest.TestCase):
             "name": "grox-order-1001-wrong1",
             "ownerId": "owner_other",
             "type": "static_site",
-            "autoDeployTrigger": "commit",
             "repo": "https://github.com/owner/other-repo.git",
             "branch": "main",
             "rootDir": "generated_projects/other",
