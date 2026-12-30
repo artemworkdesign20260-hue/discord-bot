@@ -8469,7 +8469,7 @@ async def deploy_project_to_render(
         ) from error
 
     initial_deploy_id = data.get("deployId") if isinstance(data, dict) else None
-    if initial_deploy_id is None:
+    if not isinstance(initial_deploy_id, str) or not initial_deploy_id.strip():
         # With autodeploy disabled, explicitly request the exact commit that
         # passed Sandbox. A failed/ambiguous trigger never creates a second service.
         try:
