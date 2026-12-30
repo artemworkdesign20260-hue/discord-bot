@@ -218,6 +218,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
                 "        for checkpoint in pending:\n"
                 "            await process_checkpoint(checkpoint)\n"
                 "async def process_checkpoint(checkpoint):\n"
+                "    await pool.execute(\"UPDATE processing_checkpoints SET state = 'processed' WHERE event_key = $1\", checkpoint['event_key'])\n"
                 "    return checkpoint\n"
             )
             files["requirements.txt"] += "asyncpg==0.31.0\n"
@@ -420,6 +421,15 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
         self.assertTrue(any("повторно обробляти кожну незавершену подію" in error for error in errors))
+
+    def test_bot2_rejects_checkpoint_processor_that_does_not_mark_completion(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "    await pool.execute(\"UPDATE processing_checkpoints SET state = 'processed' WHERE event_key = $1\", checkpoint['event_key'])\n",
+            "    return checkpoint\n",
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("позначати контрольну точку як processed/completed" in error for error in errors))
 
     def test_bot2_rejects_missing_startup_recovery_for_incomplete_checkpoints(self):
         files = self.bot2_files("asyncpg")
