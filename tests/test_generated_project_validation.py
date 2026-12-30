@@ -719,6 +719,34 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         errors = validate_generated_project(files, bot2=True, require_discord=True)
         self.assertTrue(any("зареєстрованому on_message()" in error for error in errors))
 
+    def test_bot2_rejects_authorization_guard_hidden_in_uninvoked_nested_function(self):
+        files = self.bot2_files("asyncpg")
+        original = (
+            "    if not is_authorized_moderator(\n"
+            "        interaction.user.id,\n"
+            "        [role.id for role in interaction.user.roles],\n"
+            "        MODERATOR_USER_IDS,\n"
+            "        MODERATOR_ROLE_IDS,\n"
+            "        interaction.user.guild_permissions.administrator,\n"
+            "    ):\n"
+            "        return\n"
+        )
+        hidden = (
+            "    async def hidden_guard():\n"
+            "        if not is_authorized_moderator(\n"
+            "            interaction.user.id,\n"
+            "            [role.id for role in interaction.user.roles],\n"
+            "            MODERATOR_USER_IDS,\n"
+            "            MODERATOR_ROLE_IDS,\n"
+            "            interaction.user.guild_permissions.administrator,\n"
+            "        ):\n"
+            "            return\n"
+        )
+        self.assertIn(original, files["main.py"])
+        files["main.py"] = files["main.py"].replace(original, hidden, 1)
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("slash-команда модерації" in error for error in errors))
+
     def test_bot2_rejects_moderator_guard_with_only_nested_return(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
