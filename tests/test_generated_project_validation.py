@@ -522,18 +522,14 @@ class GeneratedProjectValidationTests(unittest.TestCase):
 
     def test_bot2_rejects_checkpoint_processor_without_lease_heartbeat(self):
         files = self.bot2_files("asyncpg")
-        lines = files["main.py"].splitlines(keepends=True)
-        lines = [
-            line for line in lines
-            if "async def renew_checkpoint_lease(" not in line
-            and "await asyncio.sleep(30)" not in line
-            and "SET lease_until = NOW()" not in line
-            and "renewed = await pool.fetchrow(" not in line
-            and "if renewed is None:" not in line
-            and "owner_task.cancel()" not in line
-            and "asyncio.create_task(renew_checkpoint_lease(" not in line
-        ]
-        files["main.py"] = "".join(lines)
+        source = files["main.py"]
+        heartbeat_start = source.index("async def renew_checkpoint_lease(")
+        processor_start = source.index("async def process_checkpoint(", heartbeat_start)
+        files["main.py"] = (
+            source[:heartbeat_start]
+            + "async def renew_checkpoint_lease(event_key, worker_id, lease_lost):\\n    return None\\n"
+            + source[processor_start:]
+        )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
         self.assertTrue(any("періодичне поновлення lease" in error for error in errors))
 
@@ -615,8 +611,8 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_bot2_rejects_checkpoint_completion_update_without_event_identity(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
-            "WHERE event_key = $1",
-            "WHERE TRUE",
+            "UPDATE processing_checkpoints SET state = 'processed' WHERE event_key = $1",
+            "UPDATE processing_checkpoints SET state = 'processed' WHERE TRUE",
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
         self.assertTrue(any("позначати контрольну точку як processed/completed" in error for error in errors))
