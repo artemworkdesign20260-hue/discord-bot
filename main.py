@@ -7698,33 +7698,92 @@ def validate_generated_project(
                 pending_nodes.extend(ast.iter_child_nodes(node))
 
         def reachable_executable_nodes(function):
-            """Skip statically unreachable literal-false branches in a function."""
+            """Yield nodes on statically reachable paths; stop after definite exits."""
+            def constant_truth(expression):
+                if isinstance(expression, ast.Constant):
+                    return bool(expression.value)
+                if isinstance(expression, ast.UnaryOp) and isinstance(expression.op, ast.Not):
+                    value = constant_truth(expression.operand)
+                    return None if value is None else not value
+                if isinstance(expression, ast.BoolOp):
+                    values = [constant_truth(value) for value in expression.values]
+                    if any(value is None for value in values):
+                        return None
+                    if isinstance(expression.op, ast.And):
+                        return all(values)
+                    if isinstance(expression.op, ast.Or):
+                        return any(values)
+                if isinstance(expression, ast.Compare) and len(expression.ops) == 1 and len(expression.comparators) == 1:
+                    left, right = expression.left, expression.comparators[0]
+                    if isinstance(left, ast.Constant) and isinstance(right, ast.Constant):
+                        a, b = left.value, right.value
+                        op = expression.ops[0]
+                        try:
+                            if isinstance(op, ast.Eq): return a == b
+                            if isinstance(op, ast.NotEq): return a != b
+                            if isinstance(op, ast.Lt): return a < b
+                            if isinstance(op, ast.LtE): return a <= b
+                            if isinstance(op, ast.Gt): return a > b
+                            if isinstance(op, ast.GtE): return a >= b
+                            if isinstance(op, ast.Is): return a is b
+                            if isinstance(op, ast.IsNot): return a is not b
+                        except (TypeError, ValueError):
+                            return None
+                return None
+
+            def visit_block(statements):
+                definitely_exits = False
+                for statement in statements:
+                    if definitely_exits:
+                        break
+                    yield from visit(statement)
+                    definitely_exits = statement_exits(statement)
+
+            def statement_exits(statement):
+                if isinstance(statement, (ast.Return, ast.Raise, ast.Break, ast.Continue)):
+                    return True
+                if isinstance(statement, ast.If) and statement.orelse:
+                    truth = constant_truth(statement.test)
+                    if truth is True:
+                        return block_exits(statement.body)
+                    if truth is False:
+                        return block_exits(statement.orelse)
+                    return block_exits(statement.body) and block_exits(statement.orelse)
+                return False
+
+            def block_exits(statements):
+                for statement in statements:
+                    if statement_exits(statement):
+                        return True
+                return False
+
             def visit(node):
                 if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
                     return
                 yield node
                 if isinstance(node, ast.If):
                     yield from visit(node.test)
-                    if isinstance(node.test, ast.Constant):
-                        branch = node.body if bool(node.test.value) else node.orelse
-                        for child in branch:
-                            yield from visit(child)
+                    truth = constant_truth(node.test)
+                    if truth is True:
+                        yield from visit_block(node.body)
+                    elif truth is False:
+                        yield from visit_block(node.orelse)
                     else:
-                        for child in node.body:
-                            yield from visit(child)
-                        for child in node.orelse:
-                            yield from visit(child)
+                        yield from visit_block(node.body)
+                        yield from visit_block(node.orelse)
                     return
-                if isinstance(node, ast.While) and isinstance(node.test, ast.Constant) and not bool(node.test.value):
+                if isinstance(node, ast.While):
                     yield from visit(node.test)
-                    for child in node.orelse:
-                        yield from visit(child)
+                    if constant_truth(node.test) is False:
+                        yield from visit_block(node.orelse)
+                    else:
+                        yield from visit_block(node.body)
+                        yield from visit_block(node.orelse)
                     return
                 for child in ast.iter_child_nodes(node):
                     yield from visit(child)
 
-            for statement in function.body:
-                yield from visit(statement)
+            yield from visit_block(function.body)
         roots = {
             name for name in storage_functions
             if name in {"main", "on_message"}
