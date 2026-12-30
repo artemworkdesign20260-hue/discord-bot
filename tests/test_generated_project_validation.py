@@ -771,6 +771,16 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         errors = validate_generated_project(files, bot2=True, require_discord=True)
         self.assertTrue(any("нормалізований хеш вмісту" in error for error in errors))
 
+    def test_bot2_rejects_dedupe_key_overwritten_with_discord_event_id(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "dedupe_key = build_dedupe_key(checkpoint['content'])\n        duplicate = await is_duplicate_lead_in_database(dedupe_key)",
+            "dedupe_key = build_dedupe_key(checkpoint['content'])\n        dedupe_key = checkpoint['event_key']\n        duplicate = await is_duplicate_lead_in_database(dedupe_key)",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("нормалізований хеш вмісту" in error for error in errors))
+
     def test_bot2_rejects_database_lookup_with_discord_event_id(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
