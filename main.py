@@ -12152,6 +12152,7 @@ async def main():
                 request_shutdown,
             )
         except (NotImplementedError, RuntimeError):
+            pass
 
         # Neon may be waking from autosuspend or briefly unavailable during
         # maintenance. Retry startup instead of exiting on the first failure.
