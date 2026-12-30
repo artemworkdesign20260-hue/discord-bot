@@ -8442,13 +8442,13 @@ def validate_generated_project(
                     if (
                         sql
                         and claim_owner_match
-                        and re.search(r"\bupdate\s+processing_checkpoints\b", completion_sql, re.IGNORECASE)
+                         and re.search(r"\bupdate\s+processing_checkpoints\b", sql, re.IGNORECASE)
                         and re.search(r"\bset\b[^;]*\bstate\s*=\s*'processing'", sql, re.IGNORECASE)
                         and re.search(r"\bwhere\b[^;]*\bevent_key\b", sql)
                         and re.search(r"\bstate\s+in\s*\(\s*'pending'\s*,\s*'processing'", sql, re.IGNORECASE)
                         and re.search(r"\blease_owner\s*=\s*\$\d+", sql, re.IGNORECASE)
                         and re.search(r"\blease_until\s+is\s+null\s+or\s+[^;]*\blease_until\s*<\s*clock_timestamp\s*\(\s*\)", sql, re.IGNORECASE)
-                        and re.search(r"\breturning\s+event_key\b", completion_sql, re.IGNORECASE)
+                         and re.search(r"\breturning\s+event_key\b", sql, re.IGNORECASE)
                     ):
                         checkpoint_claim_lines.append(candidate.lineno)
                         checkpoint_claim_owner_parameters.append(int(claim_owner_match.group(1)))
@@ -8627,7 +8627,7 @@ def validate_generated_project(
                     and len(call.args) > int(completion_owner_match.group(1))
                     and ast.dump(call.args[int(completion_owner_match.group(1))]) == ast.dump(expected_owner_value)
                     and re.search(r"\blease_until\s*>\s*clock_timestamp\s*\(\s*\)", query, re.IGNORECASE)
-                        and re.search(r"\breturning\s+event_key\b", completion_sql, re.IGNORECASE)
+                     and re.search(r"\breturning\s+event_key\b", query, re.IGNORECASE)
                     for query, call in transaction_calls
                 )
                 if guarded_lead_insert and fenced_completion:
@@ -8639,8 +8639,8 @@ def validate_generated_project(
             and candidate.func.attr in {"execute", "executemany", "fetchrow"}
             and candidate.args
             and (sql := static_sql(candidate.args[0]))
-                        and re.search(r"\bupdate\s+processing_checkpoints\b", completion_sql, re.IGNORECASE)
-                        and re.search(r"""\bset\b[^;]*\bstate\s*=\s*['"](?:processed|completed|done)['"]""", completion_sql, re.IGNORECASE)
+             and re.search(r"\bupdate\s+processing_checkpoints\b", sql, re.IGNORECASE)
+             and re.search(r"""\bset\b[^;]*\bstate\s*=\s*['"](?:processed|completed|done)['"]""", sql, re.IGNORECASE)
             and re.search(r"\blease_owner\s*=\s*\$\d+", sql, re.IGNORECASE)
             and not re.search(r"\blease_until\s*>\s*clock_timestamp\s*\(\s*\)", sql, re.IGNORECASE)
             for candidate in processor_nodes
@@ -9229,13 +9229,13 @@ def validate_generated_project(
                 )
                 if (
                     heartbeat_sql
-                        and re.search(r"\bupdate\s+processing_checkpoints\b", completion_sql, re.IGNORECASE)
+                     and re.search(r"\bupdate\s+processing_checkpoints\b", heartbeat_sql, re.IGNORECASE)
                     and re.search(r"\bset\b[^;]*\blease_until\s*=", heartbeat_sql, re.IGNORECASE)
                     and event_match is not None
                     and owner_match is not None
                     and re.search(r"\bstate\s*=\s*'processing'", heartbeat_sql, re.IGNORECASE)
                     and re.search(r"\blease_until\s*>\s*clock_timestamp\s*\(\s*\)", heartbeat_sql, re.IGNORECASE)
-                        and re.search(r"\breturning\s+event_key\b", completion_sql, re.IGNORECASE)
+                     and re.search(r"\breturning\s+event_key\b", heartbeat_sql, re.IGNORECASE)
                 ):
                     heartbeat_has_fenced_update = True
                     heartbeat_sql_binds_event_and_owner = (
