@@ -8016,6 +8016,16 @@ def validate_generated_project(
             ),
             default=None,
         ) if main_startup_function is not None else None
+        recovery_startup_is_awaited = (
+            main_startup_function is not None
+            and any(
+                isinstance(node, ast.Await)
+                and isinstance(node.value, ast.Call)
+                and isinstance(node.value.func, ast.Name)
+                and node.value.func.id == "recover_incomplete_checkpoints"
+                for node in executable_nodes(main_startup_function)
+            )
+        )
         gateway_startup_line = min(
             (
                 node.lineno
@@ -8030,6 +8040,7 @@ def validate_generated_project(
         ) if main_startup_function is not None else None
         recovery_runs_before_gateway = (
             recovery_startup_line is not None
+            and recovery_startup_is_awaited
             and gateway_startup_line is not None
             and recovery_startup_line < gateway_startup_line
         )
@@ -8675,7 +8686,7 @@ def validate_generated_project(
             )
         elif not recovery_runs_before_gateway:
             errors.append(
-                "main() має завершити виклик recover_incomplete_checkpoints() до bot.start(), щоб нові повідомлення не оброблялися паралельно зі startup recovery."
+                "main() має await-ити recover_incomplete_checkpoints() і завершити відновлення до bot.start(), щоб нові повідомлення не оброблялися паралельно зі startup recovery."
             )
         if not checkpoint_processor_exists:
             errors.append(
