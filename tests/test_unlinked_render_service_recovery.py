@@ -112,6 +112,9 @@ class UnlinkedRenderReconciliationTests(unittest.IsolatedAsyncioTestCase):
     def make_recovery_namespace(self, rows, recovered=None, reconcile_error=None):
         for row in rows:
             row.setdefault("claim_until_epoch", "12345.0")
+            payload = row.get("payload")
+            if isinstance(payload, dict):
+                payload.setdefault("project_commit_sha", "a" * 40)
         pool = FakePool(rows)
         calls = []
 
@@ -120,6 +123,12 @@ class UnlinkedRenderReconciliationTests(unittest.IsolatedAsyncioTestCase):
             if reconcile_error is not None:
                 raise reconcile_error
             return recovered
+
+        triggered_commits = []
+
+        async def trigger_commit(service_id, commit_sha):
+            triggered_commits.append((service_id, commit_sha))
+            return {"status": "live", "commit": {"id": commit_sha}}
 
         async def quarantine_invalid_orders():
             return 0
@@ -151,6 +160,8 @@ class UnlinkedRenderReconciliationTests(unittest.IsolatedAsyncioTestCase):
                 "root_dir": payload["project_repo_path"],
             },
             "reconcile_render_service": reconcile,
+            "trigger_render_commit_deploy": trigger_commit,
+            "triggered_commits": triggered_commits,
             "render_recovery_payload_updates": lambda service_id, url: {
                 "render_service_id": service_id,
                 "deployment_url": url,
