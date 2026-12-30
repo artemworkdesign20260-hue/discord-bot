@@ -9593,12 +9593,19 @@ async def process_order(
                     "========================================"
                 )
 
-                await retry_discord_request(thread.send,
-                    "❌ **Не вдалося завершити створення "
-                    "програмного бота.**\n\n"
-                    "🔒 Фінальна передача заблокована.\n\n"
-                    f"**Технічна причина:** `{safe_error}`"
-                )
+                if order.status == "INTERRUPTED":
+                    failure_message = (
+                        "⚠️ **Render не підтвердив результат створення сервісу однозначно.**\n\n"
+                        "Grox перевірить, чи сервіс уже створено, і не створюватиме дублікат. "
+                        "Не запускай це замовлення повторно, доки перевірка не завершиться."
+                    )
+                else:
+                    failure_message = (
+                        "❌ **Не вдалося завершити створення програмного бота.**\n\n"
+                        "🔒 Фінальна передача заблокована.\n\n"
+                        f"**Технічна причина:** `{safe_error}`"
+                    )
+                await retry_discord_request(thread.send, failure_message)
 
                 # An ambiguous Render create outcome must remain INTERRUPTED so
                 # startup reconciliation can find the already-created service.
