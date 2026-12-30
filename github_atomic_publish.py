@@ -6,6 +6,21 @@ updated only after GitHub has accepted the complete commit.
 from pathlib import PurePosixPath
 from urllib.parse import quote
 import re
+import unicodedata
+
+
+MAX_GITHUB_PUBLISH_FILES = 32
+MAX_GITHUB_PUBLISH_FILE_BYTES = 1_048_576
+MAX_GITHUB_PUBLISH_TOTAL_BYTES = 5_242_880
+
+_SENSITIVE_FILE_PART_RE = re.compile(
+    r"^(?:\.env(?:\..*)?|\.npmrc|\.pypirc|\.netrc|\.git-credentials|"
+    r"credentials(?:\..*)?|secrets?(?:\..*)?|tokens?(?:\..*)?|"
+    r"api[-_]?keys?(?:\..*)?|private[-_]?keys?(?:\..*)?|"
+    r"service[-_]?account(?:\..*)?|id_(?:rsa|ed25519)|authorized_keys)$",
+    re.IGNORECASE,
+)
+_SENSITIVE_FILE_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".keystore")
 
 
 class GitHubPublicationOutcomeUncertain(RuntimeError):
@@ -30,14 +45,21 @@ def build_github_tree_entries(root_dir: str, files: dict[str, str]) -> list[dict
         or root.is_absolute()
         or any(part in {"", ".", ".."} for part in root_parts)
         or "\\" in root_dir
+        or any(ord(char) < 32 or ord(char) == 127 for char in root_dir)
     ):
         raise ValueError("Некоректний кореневий каталог проєкту.")
 
     if not isinstance(files, dict) or not files:
         raise ValueError("Немає файлів для публікації в GitHub.")
+    if len(files) > MAX_GITHUB_PUBLISH_FILES:
+        raise ValueError("Проєкт містить забагато файлів для безпечної публікації.")
+    if any(not isinstance(filename, str) for filename in files):
+        raise ValueError("Назва файлу проєкту порожня або некоректна.")
 
     entries = []
     seen = set()
+    normalized_seen = set()
+    total_bytes = 0
     for filename, content in sorted(files.items()):
         if not isinstance(filename, str) or not filename.strip():
             raise ValueError("Назва файлу проєкту порожня або некоректна.")
@@ -48,14 +70,34 @@ def build_github_tree_entries(root_dir: str, files: dict[str, str]) -> list[dict
             or relative.is_absolute()
             or "\\" in filename
             or any(part in {"", ".", ".."} for part in raw_parts)
+            or any(ord(char) < 32 or ord(char) == 127 for char in filename)
         ):
             raise ValueError(f"Некоректний шлях файлу проєкту: {filename!r}.")
+        if any(
+            _SENSITIVE_FILE_PART_RE.fullmatch(part)
+            or part.casefold().endswith(_SENSITIVE_FILE_SUFFIXES)
+            for part in raw_parts
+        ):
+            raise ValueError(f"Публікацію потенційно секретного файлу заборонено: {filename!r}.")
         full_path = str(root / relative)
         if full_path in seen:
             raise ValueError(f"Повторний шлях файлу проєкту: {full_path}.")
+        normalized_path = unicodedata.normalize("NFC", full_path).casefold()
+        if normalized_path in normalized_seen:
+            raise ValueError(f"Шляхи файлів конфліктують без урахування регістру або Unicode: {full_path}.")
         if not isinstance(content, str):
             raise ValueError(f"Вміст файлу {filename!r} має бути текстом.")
+        try:
+            content_bytes = len(content.encode("utf-8"))
+        except UnicodeEncodeError as error:
+            raise ValueError(f"Вміст файлу {filename!r} не є коректним UTF-8 текстом.") from error
+        if content_bytes > MAX_GITHUB_PUBLISH_FILE_BYTES:
+            raise ValueError(f"Файл {filename!r} перевищує безпечний ліміт розміру.")
+        total_bytes += content_bytes
+        if total_bytes > MAX_GITHUB_PUBLISH_TOTAL_BYTES:
+            raise ValueError("Загальний розмір проєкту перевищує безпечний ліміт публікації.")
         seen.add(full_path)
+        normalized_seen.add(normalized_path)
         entries.append({
             "path": full_path,
             "mode": "100644",

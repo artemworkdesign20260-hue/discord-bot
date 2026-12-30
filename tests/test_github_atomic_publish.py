@@ -39,6 +39,61 @@ class GitHubAtomicPublishTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             build_github_tree_entries("generated_projects/order_1_x", {"main.py": b"bytes"})
 
+    def test_rejects_non_string_file_names_before_sorting(self):
+        with self.assertRaises(ValueError):
+            build_github_tree_entries("generated_projects/order_1_x", {"main.py": "ok", 1: "bad"})
+
+    def test_rejects_control_characters_in_project_root(self):
+        with self.assertRaises(ValueError):
+            build_github_tree_entries("generated_projects/order_1\nx", {"main.py": "ok"})
+
+
+    def test_rejects_sensitive_file_paths(self):
+        for filename in (".env", ".env.production", "config/credentials.json", "secrets.txt", "token.txt", "api_key.json", "private.pem", ".ssh/id_rsa"):
+            with self.subTest(filename=filename):
+                with self.assertRaisesRegex(ValueError, "секретного файлу"):
+                    build_github_tree_entries("generated_projects/order_1_x", {filename: "secret"})
+
+    def test_rejects_case_insensitive_path_collisions(self):
+        with self.assertRaisesRegex(ValueError, "конфліктують"):
+            build_github_tree_entries(
+                "generated_projects/order_1_x",
+                {"Config.py": "one", "config.py": "two"},
+            )
+
+    def test_rejects_unicode_normalization_path_collisions(self):
+        with self.assertRaisesRegex(ValueError, "конфліктують"):
+            build_github_tree_entries(
+                "generated_projects/order_1_x",
+                {"café.py": "one", "cafe\u0301.py": "two"},
+            )
+
+    def test_rejects_control_characters_in_paths(self):
+        with self.assertRaises(ValueError):
+            build_github_tree_entries("generated_projects/order_1_x", {"bad\nname.py": "bad"})
+
+    def test_rejects_too_many_files(self):
+        files = {f"file_{index}.py": "x" for index in range(33)}
+        with self.assertRaisesRegex(ValueError, "забагато файлів"):
+            build_github_tree_entries("generated_projects/order_1_x", files)
+
+    def test_rejects_oversized_individual_file(self):
+        with self.assertRaisesRegex(ValueError, "перевищує безпечний ліміт"):
+            build_github_tree_entries(
+                "generated_projects/order_1_x",
+                {"main.py": "x" * (1_048_576 + 1)},
+            )
+
+    def test_rejects_oversized_total_project(self):
+        files = {f"file_{index}.txt": "x" * 900_000 for index in range(6)}
+        with self.assertRaisesRegex(ValueError, "Загальний розмір"):
+            build_github_tree_entries("generated_projects/order_1_x", files)
+
+    def test_rejects_non_utf8_encodable_text(self):
+        with self.assertRaisesRegex(ValueError, "коректним UTF-8"):
+            build_github_tree_entries("generated_projects/order_1_x", {"main.py": "\ud800"})
+
+
     def test_rejects_invalid_project_root(self):
         with self.assertRaises(ValueError):
             build_github_tree_entries("../outside", {"main.py": "bad"})
