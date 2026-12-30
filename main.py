@@ -1609,6 +1609,7 @@ async def recover_uncertain_github_publications():
         try:
             await release_claim()
         except Exception:
+            pass
         raise
     except ValueError as error:
         async with db_pool.acquire() as connection:
@@ -1918,6 +1919,7 @@ async def recover_interrupted_sandbox_checkpoints():
         try:
             await release_claim()
         except Exception:
+            pass
         raise
     except ValueError:
         async with db_pool.acquire() as connection:
@@ -11812,6 +11814,7 @@ async def process_order(
                     f"Безпечна причина: `{safe_error}`"
                 )
             except Exception:
+                pass
 
     finally:
         if "order" in locals() and order is not None:
@@ -11988,6 +11991,7 @@ async def on_message(
                 "Не надсилай його повторно — це створить дублікати."
             )
         except Exception:
+            pass
         return
 
     # Reserve synchronously before scheduling process_order. This helper
@@ -12010,6 +12014,7 @@ async def on_message(
                 f"дочекайтеся закінчення поточних і спробуйте ще раз."
             )
         except Exception:
+            pass
         return
 
     recent_order_prompts[prompt_key] = (now, message.id)
