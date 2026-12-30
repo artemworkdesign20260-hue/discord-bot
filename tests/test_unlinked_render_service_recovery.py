@@ -317,7 +317,9 @@ class UnlinkedRenderReconciliationTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("updated_at = NOW()", release_query)
         self.assertEqual(release_args, (3011, "12345.0"))
         query, args = pool.connection.executed[0]
-        self.assertIn("AND status = 'INTERRUPTED'", query)
+        self.assertIn("status = 'INTERRUPTED'", query)
+        self.assertIn("status = 'ERROR'", query)
+        self.assertIn("persist_render_identity", query)
         self.assertIn("COALESCE(payload->>'render_service_id', '') = ''", query)
         self.assertIn("payload->>'render_service_id' = $3::text", query)
         self.assertIn("payload->>'render_recovery_claim_until_epoch' = $4::text", query)
