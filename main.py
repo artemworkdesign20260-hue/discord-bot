@@ -8003,15 +8003,15 @@ def validate_generated_project(
                 expected_owner_parameter = checkpoint_claim_owner_parameters[0] if checkpoint_claim_owner_parameters else None
                 expected_owner_value = checkpoint_claim_owner_values[0] if checkpoint_claim_owner_values else None
                 guarded_lead_insert = any(
-                    re.search(r"\\binsert\\s+into\\s+leads\\b", query, re.IGNORECASE)
-                    and re.search(r"\\bwhere\\s+exists\\s*\\(\\s*select\\s+1\\s+from\\s+processing_checkpoints\\b", query, re.IGNORECASE)
-                    and re.search(r"\\bwhere\\b(?:(?!\\breturning\\b)[^;])*\\b(?:event_key|message_id|checkpoint_id)\\b", query, re.IGNORECASE)
+                    re.search(r"\binsert\s+into\s+leads\b", query, re.IGNORECASE)
+                    and re.search(r"\bwhere\s+exists\s*\(\s*select\s+1\s+from\s+processing_checkpoints\b", query, re.IGNORECASE)
+                    and re.search(r"\bwhere\b(?:(?!\breturning\b)[^;])*\b(?:event_key|message_id|checkpoint_id)\b", query, re.IGNORECASE)
                     and expected_owner_parameter is not None
-                    and re.search(rf"\\blease_owner\\s*=\\s*\\$${expected_owner_parameter}\\b", query, re.IGNORECASE)
+                    and re.search(rf"\blease_owner\s*=\s*\${expected_owner_parameter}\b", query, re.IGNORECASE)
                     and expected_owner_value is not None
                     and len(call.args) > expected_owner_parameter
                     and ast.dump(call.args[expected_owner_parameter]) == ast.dump(expected_owner_value)
-                    and re.search(r"\\blease_until\\s*>\\s*clock_timestamp\\s*\\(\\s*\\)", query, re.IGNORECASE)
+                    and re.search(r"\blease_until\s*>\s*clock_timestamp\s*\(\s*\)", query, re.IGNORECASE)
                     for query, call in transaction_calls
                 )
                 fenced_completion = any(
@@ -8150,8 +8150,8 @@ def validate_generated_project(
                                             transaction_sql.append(sql)
                             pending_nodes.extend(ast.iter_child_nodes(node))
                         if any(
-                            re.search(r"\\binsert\\s+into\\s+processing_checkpoints\\b", sql, re.IGNORECASE)
-                            and re.search(r"\\b(?:content|payload|message_content|event_payload)\\b", sql, re.IGNORECASE)
+                            re.search(r"\binsert\s+into\s+processing_checkpoints\b", sql, re.IGNORECASE)
+                            and re.search(r"\b(?:content|payload|message_content|event_payload)\b", sql, re.IGNORECASE)
                             for sql in transaction_sql
                         ):
                             atomic_message_persistence = True
@@ -8173,10 +8173,10 @@ def validate_generated_project(
                 )
                 sql = static_sql(sql_node) if sql_node is not None else ""
                 if (
-                    re.search(r"\\bselect\\b", sql, re.IGNORECASE)
-                    and re.search(r"\\bfrom\\s+leads\\b", sql, re.IGNORECASE)
-                    and re.search(r"\\bwhere\\b", sql, re.IGNORECASE)
-                    and re.search(r"\\b(?:dedupe_key|lead_fingerprint)\\b", sql, re.IGNORECASE)
+                    re.search(r"\bselect\b", sql, re.IGNORECASE)
+                    and re.search(r"\bfrom\s+leads\b", sql, re.IGNORECASE)
+                    and re.search(r"\bwhere\b", sql, re.IGNORECASE)
+                    and re.search(r"\b(?:dedupe_key|lead_fingerprint)\b", sql, re.IGNORECASE)
                 ):
                     dedupe_has_database_lookup = True
                     break
@@ -8190,8 +8190,8 @@ def validate_generated_project(
                     processor_awaits_database_dedupe = True
                     break
         has_unique_lead_dedupe_key = any(
-            re.search(r"\\bcreate\\s+table\\b[^;]*\\bleads\\b", sql, re.IGNORECASE)
-            and re.search(r"\\b(?:dedupe_key|lead_fingerprint)\\b[^,;]*\\bunique\\b|\\bunique\\s*\\(\\s*(?:dedupe_key|lead_fingerprint)\\s*\\)", sql, re.IGNORECASE)
+            re.search(r"\bcreate\s+table\b[^;]*\bleads\b", sql, re.IGNORECASE)
+            and re.search(r"\b(?:dedupe_key|lead_fingerprint)\b[^,;]*\bunique\b|\bunique\s*\(\s*(?:dedupe_key|lead_fingerprint)\s*\)", sql, re.IGNORECASE)
             for sql in startup_sql
         )
         if not (dedupe_has_database_lookup and processor_awaits_database_dedupe and has_unique_lead_dedupe_key):
