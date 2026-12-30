@@ -384,12 +384,10 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_bot2_rejects_nested_return_in_recovery_sweep_handler(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
-            "        except Exception:\\n"
-            "            logger.exception('checkpoint recovery sweep failed')\\n",
-            "        except Exception:\\n"
+            "            logger.exception('checkpoint recovery sweep failed')",
             "            if should_stop:\\n"
             "                return\\n"
-            "            logger.exception('checkpoint recovery sweep failed')\\n",
+            "            logger.exception('checkpoint recovery sweep failed')",
             1,
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
