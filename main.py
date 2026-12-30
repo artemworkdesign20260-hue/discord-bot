@@ -9459,7 +9459,7 @@ def validate_generated_project(
                 sql_node = node.args[0] if node.args else None
                 heartbeat_sql = static_sql(sql_node) if sql_node is not None else ""
                 if heartbeat_sql:
-                    heartbeat_sql = re.sub(r"/\\*.*?\\*/|--[^\\r\\n]*", " ", heartbeat_sql, flags=re.DOTALL)
+                    heartbeat_sql = re.sub(r"/\*.*?\*/|--[^\r\n]*", " ", heartbeat_sql, flags=re.DOTALL)
                 event_match = re.search(
                     r"\bevent_key\s*=\s*\$(\d+)", heartbeat_sql, re.IGNORECASE
                 )
