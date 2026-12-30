@@ -8609,10 +8609,19 @@ async def trigger_render_commit_deploy(
                     raise RuntimeError("Render deploy lookup returned an invalid list item.")
                 deploy = item.get("deploy", item)
             elif isinstance(data, dict):
-                deploy = data.get("deploy", data)
+                if "deploy" in data:
+                    deploy = data.get("deploy")
+                elif "status" in data and "commit" in data:
+                    deploy = data
+                else:
+                    raise RuntimeError("Render deploy lookup returned an invalid payload.")
             else:
                 raise RuntimeError("Render deploy lookup returned an invalid payload.")
-            if not isinstance(deploy, dict):
+            if (
+                not isinstance(deploy, dict)
+                or not isinstance(deploy.get("status"), str)
+                or not isinstance(deploy.get("commit"), dict)
+            ):
                 raise RuntimeError("Render deploy lookup omitted the deployment object.")
             commit = deploy.get("commit")
             if not isinstance(commit, dict) or commit.get("id") != expected_commit_sha:
