@@ -9766,8 +9766,10 @@ async def process_order(
                 )
 
                 order.status = "ERROR"
-                order.error_type = type(error).__name__
-                order.error_stage = current_stage
+                # Preserve the precise inner stage (for example
+                # persist_render_identity) so startup recovery can select it.
+                order.error_type = order.error_type or type(error).__name__
+                order.error_stage = order.error_stage or current_stage
                 return
 
             if not success:
