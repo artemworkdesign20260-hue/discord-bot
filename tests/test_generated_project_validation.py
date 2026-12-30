@@ -209,7 +209,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
                 "    async with pool.acquire() as connection:\n"
                 "        async with connection.transaction():\n"
                 "            await connection.execute('INSERT INTO leads (lead_id, status) VALUES ($1, $2) ON CONFLICT DO NOTHING', str(message.id), 'new')\n"
-                "            await connection.execute('INSERT INTO processing_checkpoints (event_key, state) VALUES ($1, $2) ON CONFLICT DO NOTHING', str(message.id), 'processed')\n"
+                "            await connection.execute('INSERT INTO processing_checkpoints (event_key, state) VALUES ($1, $2) ON CONFLICT DO NOTHING', str(message.id), 'pending')\n"
                 "async def persist_review_decision(interaction):\n"
                 "    await pool.execute('UPDATE leads SET status = $1, review_decision = $2, reviewed_by = $3 WHERE lead_id = $4', 'reviewed', 'approved', str(interaction.user.id), 'fixture')\n"
                 "async def recover_incomplete_checkpoints():\n"
@@ -423,6 +423,15 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
         self.assertTrue(any("повторно обробляти кожну незавершену подію" in error for error in errors))
+
+    def test_bot2_rejects_new_checkpoint_marked_processed_immediately(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "'pending')",
+            "'processed')",
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("незавершеному стані pending/processing" in error for error in errors))
 
     def test_bot2_rejects_checkpoint_processor_that_does_not_mark_completion(self):
         files = self.bot2_files("asyncpg")
