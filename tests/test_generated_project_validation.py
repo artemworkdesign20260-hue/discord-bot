@@ -848,17 +848,17 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_bot2_rejects_heartbeat_delay_only_on_error_path(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
-            "        await asyncio.sleep(30)\\n",
+            "        await asyncio.sleep(30)\n",
             "",
             1,
         ).replace(
-            "        except Exception:\\n"
-            "            lease_lost.set()\\n"
-            "            return\\n",
-            "        except Exception:\\n"
-            "            lease_lost.set()\\n"
-            "            await asyncio.sleep(30)\\n"
-            "            return\\n",
+            "        except Exception:\n"
+            "            lease_lost.set()\n"
+            "            return\n",
+            "        except Exception:\n"
+            "            lease_lost.set()\n"
+            "            await asyncio.sleep(30)\n"
+            "            return\n",
             1,
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
