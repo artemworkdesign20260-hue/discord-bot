@@ -863,12 +863,12 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_bot2_rejects_database_deduplication_after_lead_insert(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
-            "        duplicate = await is_duplicate_lead_in_database(dedupe_key)\\n",
+            "        duplicate = await is_duplicate_lead_in_database(dedupe_key)\n",
             "",
             1,
         ).replace(
             "                completed = await connection.fetchrow(",
-            "                duplicate = await is_duplicate_lead_in_database(dedupe_key)\\n"
+            "                duplicate = await is_duplicate_lead_in_database(dedupe_key)\n"
             "                completed = await connection.fetchrow(",
             1,
         )
