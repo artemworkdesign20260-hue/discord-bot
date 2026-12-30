@@ -227,10 +227,17 @@ class GeneratedProjectValidationTests(unittest.TestCase):
                 "async def persist_review_decision(interaction):\n"
                 "    await pool.execute('UPDATE leads SET status = $1, review_decision = $2, reviewed_by = $3 WHERE lead_id = $4', 'reviewed', 'approved', str(interaction.user.id), 'fixture')\n"
                 "async def recover_incomplete_checkpoints():\n"
-                "    pending = await pool.fetch(\"SELECT event_key, guild_id, channel_id, message_id, content FROM processing_checkpoints WHERE state IN ('pending', 'processing')\")\n"
+                "    pending = await pool.fetch(\"SELECT event_key, guild_id, channel_id, message_id, content FROM processing_checkpoints WHERE state = 'pending' OR (state = 'processing' AND (lease_until IS NULL OR lease_until <= clock_timestamp()))\")\n"
                 "    if pending:\n"
                 "        for checkpoint in pending:\n"
                 "            await process_checkpoint(checkpoint)\n"
+                "async def recover_checkpoint_loop():\n"
+                "    while True:\n"
+                "        await asyncio.sleep(30)\n"
+                "        try:\n"
+                "            await recover_incomplete_checkpoints()\n"
+                "        except Exception:\n"
+                "            logger.exception('checkpoint recovery sweep failed')\n"
                 "async def renew_checkpoint_lease(event_key, worker_id, lease_lost):\n"
                 "    while True:\n"
                 "        await asyncio.sleep(30)\n"
@@ -285,9 +292,27 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         if database_driver == "asyncpg":
             files["main.py"] = files["main.py"].replace(
                 "async def main():\n",
-                "async def main():\n    await connect_database()\n    await recover_incomplete_checkpoints()\n",
+                "async def main():\n    await connect_database()\n    await recover_incomplete_checkpoints()\n    recovery_task = asyncio.create_task(recover_checkpoint_loop())\n",
             )
         return files
+
+    def test_bot2_requires_background_retry_for_live_checkpoint_leases(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "async def recover_checkpoint_loop():\\n"
+            "    while True:\\n"
+            "        await asyncio.sleep(30)\\n"
+            "        try:\\n"
+            "            await recover_incomplete_checkpoints()\\n"
+            "        except Exception:\\n"
+            "            logger.exception('checkpoint recovery sweep failed')\\n",
+            "",
+        ).replace(
+            "    recovery_task = asyncio.create_task(recover_checkpoint_loop())\\n",
+            "",
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("фоновий recovery loop" in error for error in errors))
 
     def test_rejects_regular_discord_bot_without_self_tests(self):
         files = self.valid_files()
