@@ -7924,6 +7924,7 @@ def validate_generated_project(
                     return
                 if isinstance(node, (ast.For, ast.AsyncFor)):
                     iterable = node.iter
+                    is_statically_invalid_range = False
                     is_statically_empty = (
                         isinstance(iterable, (ast.List, ast.Tuple, ast.Set))
                         and not iterable.elts
@@ -7951,6 +7952,7 @@ def validate_generated_project(
                             range_step = 1
                         else:
                             range_start, range_stop, range_step = range_values
+                        is_statically_invalid_range = range_step == 0
                         is_statically_empty = (
                             range_step > 0 and range_start >= range_stop
                         ) or (
@@ -7989,6 +7991,8 @@ def validate_generated_project(
                             range_step < 0 and range_start > range_stop
                         )
                     yield from visit(iterable)
+                    if is_statically_invalid_range:
+                        return
                     if is_statically_empty:
                         yield from visit_block(node.orelse)
                     else:
