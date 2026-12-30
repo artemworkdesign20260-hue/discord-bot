@@ -8510,12 +8510,34 @@ async def trigger_render_commit_deploy(
     service_id: str,
     expected_commit_sha: str,
 ) -> dict:
-    """Serialize Render deploy reconciliation within this Grox process."""
-    async with RENDER_DEPLOY_LOCK:
-        return await _trigger_render_commit_deploy_unlocked(
-            service_id,
-            expected_commit_sha,
+    """Serialize pinned deploy reconciliation across Grox processes via PostgreSQL."""
+    if not isinstance(service_id, str) or not service_id.strip():
+        raise ValueError("Render service ID is required for a pinned deployment.")
+    if db_pool is None:
+        raise RuntimeError(
+            "PostgreSQL is required to coordinate Render deployments safely."
         )
+
+    # Keep the process-local mutex to avoid needless database lock contention,
+    # then take a session advisory lock so another Grox instance cannot race
+    # the Render GET/POST reconciliation for this service.
+    async with RENDER_DEPLOY_LOCK:
+        lock_key = "grox:render-deploy:" + service_id
+        async with db_pool.acquire() as connection:
+            await connection.execute(
+                "SELECT pg_advisory_lock(hashtextextended($1, 0))",
+                lock_key,
+            )
+            try:
+                return await _trigger_render_commit_deploy_unlocked(
+                    service_id,
+                    expected_commit_sha,
+                )
+            finally:
+                await connection.execute(
+                    "SELECT pg_advisory_unlock(hashtextextended($1, 0))",
+                    lock_key,
+                )
 
 
 async def _trigger_render_commit_deploy_unlocked(
