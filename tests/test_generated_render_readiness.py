@@ -114,6 +114,7 @@ def load_readiness_function(responses):
         "asyncio": fake_asyncio,
         "aiohttp": fake_aiohttp,
         "json": json,
+        "re": __import__("re"),
         "quote": quote,
         "RENDER_API_KEY": "test-render-key",
         "BOT2_DEPLOY_WAIT_SECONDS": 1,
@@ -125,10 +126,10 @@ def load_readiness_function(responses):
     return namespace, fake_aiohttp, notifications
 
 
-def deploy_response(status="live", http_status=200):
+def deploy_response(status="live", http_status=200, commit_sha="a" * 40):
     return FakeResponse(
         status=http_status,
-        payload=[{"deploy": {"status": status}}],
+        payload=[{"deploy": {"status": status, "commit": {"id": commit_sha}}}],
     )
 
 
@@ -146,6 +147,7 @@ class GeneratedRenderReadinessTests(unittest.TestCase):
                 service_id="srv_test_123",
                 require_discord_ready=True,
                 expected_bot_id=expected_bot_id,
+                expected_commit_sha="a" * 40,
             )
         )
         return result, aiohttp.session.calls, notifications
@@ -164,6 +166,15 @@ class GeneratedRenderReadinessTests(unittest.TestCase):
         self.assertTrue(result)
         self.assertEqual(len(calls), 2)
         self.assertIn("Gateway готовий", notifications[-1])
+
+    def test_does_not_accept_healthy_service_running_a_different_commit(self):
+        result, calls, notifications = self.run_readiness([
+            deploy_response("live", commit_sha="b" * 40),
+        ])
+
+        self.assertFalse(result)
+        self.assertEqual(len(calls), 1)
+        self.assertIn("опублікований коміт", notifications[-1])
 
     def test_rejects_ready_gateway_with_wrong_application_identity(self):
         result, calls, notifications = self.run_readiness([
