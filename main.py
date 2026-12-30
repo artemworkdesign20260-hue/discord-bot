@@ -4861,7 +4861,13 @@ MANDATORY REQUIREMENTS:
    status, review decision, reviewer identity, and timestamps; create a
    processing_checkpoints table with a stable event/message key and progress
    state. Insert leads and checkpoints from the Discord message-processing
-   path. Update lead status, review decision, reviewer identity, and timestamp
+   path. Checkpoints must include lease_owner and lease_until fields. Claim each
+   event atomically with one conditional UPDATE that moves pending or expired
+   processing rows to processing, assigns a unique worker lease, and uses
+   RETURNING; only the worker holding that lease may mark the event complete.
+   Expired processing leases must be reclaimable after a crash. Never allow two
+   workers to process the same live lease concurrently.
+   Update lead status, review decision, reviewer identity, and timestamp
    from moderator approval/rejection command paths only after authorization.
    Do not put demo writes only in startup/schema initialization. Use database
    transactions for coupled lead/checkpoint writes and make event handling
@@ -7824,9 +7830,11 @@ def validate_generated_project(
         classifier_call_lines = []
         deduplicator_call_lines = []
         checkpoint_completion_update_lines = []
+        checkpoint_claim_lines = []
         checkpoint_processor_calls_classifier = False
         checkpoint_processor_calls_deduplicator = False
         checkpoint_processor_marks_processed = False
+        checkpoint_processor_has_atomic_claim = False
         if checkpoint_processor is not None:
             processor_nodes = list(executable_nodes(checkpoint_processor))
             for candidate in processor_nodes:
@@ -7835,6 +7843,26 @@ def validate_generated_project(
                         classifier_call_lines.append(candidate.lineno)
                     elif candidate.func.id == "is_duplicate_lead":
                         deduplicator_call_lines.append(candidate.lineno)
+                if (
+                    isinstance(candidate, ast.Call)
+                    and isinstance(candidate.func, ast.Attribute)
+                    and candidate.func.attr in {"execute", "executemany", "fetchrow"}
+                ):
+                    sql_node = candidate.args[0] if candidate.args else next(
+                        (keyword.value for keyword in candidate.keywords if keyword.arg in {"query", "sql"}),
+                        None,
+                    )
+                    sql = static_sql(sql_node) if sql_node is not None else None
+                    if (
+                        sql
+                        and re.search(r"\\bupdate\\s+processing_checkpoints\\b", sql)
+                        and re.search(r"\\bset\\b[^;]*\\bstate\\s*=\\s*['\\\"]processing['\\\"]", sql, re.IGNORECASE)
+                        and re.search(r"\\bwhere\\b[^;]*\\bevent_key\\b", sql)
+                        and re.search(r"\\bstate\\s+in\\s*\\(\\s*['\\\"]pending['\\\"]\\s*,\\s*['\\\"]processing['\\\"]", sql, re.IGNORECASE)
+                        and re.search(r"\\blease_until\\s+is\\s+null\\s+or\\s+[^;]*\\blease_until\\s*<\\s*now\\s*\\(\\s*\\)", sql, re.IGNORECASE)
+                        and re.search(r"\\breturning\\s+event_key\\b", sql, re.IGNORECASE)
+                    ):
+                        checkpoint_claim_lines.append(candidate.lineno)
                 if not (
                     isinstance(candidate, ast.Call)
                     and isinstance(candidate.func, ast.Attribute)
@@ -7852,8 +7880,12 @@ def validate_generated_project(
                     and re.search(r"\\bset\\b[^;]*\\bstate\\s*=", sql)
                     and re.search(r"""['"](?:processed|completed|done)['"]""", sql, re.IGNORECASE)
                     and re.search(r"\\bwhere\\b[^;]*\\b(?:event_key|message_id|checkpoint_id)\\b", sql)
+                    and re.search(r"\\blease_owner\\s*=\\s*\\$\\d+", sql, re.IGNORECASE)
                 ):
                     checkpoint_completion_update_lines.append(candidate.lineno)
+            if checkpoint_claim_lines:
+                claim_line = min(checkpoint_claim_lines)
+                checkpoint_processor_has_atomic_claim = True
             if checkpoint_completion_update_lines:
                 completion_line = min(checkpoint_completion_update_lines)
                 checkpoint_processor_marks_processed = True
@@ -8014,6 +8046,10 @@ def validate_generated_project(
         if checkpoint_processor_exists and not checkpoint_processor_marks_processed:
             errors.append(
                 "process_checkpoint(checkpoint) має після успішної обробки позначати контрольну точку як processed/completed у PostgreSQL."
+            )
+        if checkpoint_processor_exists and not checkpoint_processor_has_atomic_claim:
+            errors.append(
+                "process_checkpoint(checkpoint) має атомарно захоплювати pending або прострочену processing-контрольну точку через умовний UPDATE ... RETURNING із lease_until."
             )
         if checkpoint_processor_exists and (
             not checkpoint_processor_calls_classifier
