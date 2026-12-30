@@ -7995,7 +7995,7 @@ def validate_generated_project(
             current_function = storage_functions.get(current_name)
             if current_function is None:
                 continue
-            for nested_call in executable_nodes(current_function):
+            for nested_call in reachable_executable_nodes(current_function):
                 if (
                     isinstance(nested_call, ast.Call)
                     and isinstance(nested_call.func, ast.Name)
@@ -8027,7 +8027,7 @@ def validate_generated_project(
             current_function = storage_functions.get(function_name)
             if current_function is None:
                 continue
-            for candidate in executable_nodes(current_function):
+            for candidate in reachable_executable_nodes(current_function):
                 if not (
                     isinstance(candidate, ast.Call)
                     and isinstance(candidate.func, ast.Attribute)
@@ -8070,7 +8070,7 @@ def validate_generated_project(
             current_function = storage_functions.get(function_name)
             if current_function is None:
                 continue
-            for candidate in executable_nodes(current_function):
+            for candidate in reachable_executable_nodes(current_function):
                 if not (
                     isinstance(candidate, ast.Call)
                     and isinstance(candidate.func, ast.Attribute)
@@ -8132,7 +8132,7 @@ def validate_generated_project(
             startup_function = storage_functions.get(current_name)
             if startup_function is None:
                 continue
-            for call in executable_nodes(startup_function):
+            for call in reachable_executable_nodes(startup_function):
                 if (
                     isinstance(call, ast.Call)
                     and isinstance(call.func, ast.Name)
@@ -8147,7 +8147,7 @@ def validate_generated_project(
         recovery_startup_line = min(
             (
                 node.lineno
-                for node in executable_nodes(main_startup_function)
+                for node in reachable_executable_nodes(main_startup_function)
                 if isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Name)
                 and node.func.id == "recover_incomplete_checkpoints"
@@ -8161,13 +8161,13 @@ def validate_generated_project(
                 and isinstance(node.value, ast.Call)
                 and isinstance(node.value.func, ast.Name)
                 and node.value.func.id == "recover_incomplete_checkpoints"
-                for node in executable_nodes(main_startup_function)
+                for node in reachable_executable_nodes(main_startup_function)
             )
         )
         gateway_startup_line = min(
             (
                 node.lineno
-                for node in executable_nodes(main_startup_function)
+                for node in reachable_executable_nodes(main_startup_function)
                 if isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Attribute)
                 and node.func.attr == "start"
@@ -8409,7 +8409,7 @@ def validate_generated_project(
             )
         replays_each_checkpoint = False
         if recovery_function is not None:
-            for loop in executable_nodes(recovery_function):
+            for loop in reachable_executable_nodes(recovery_function):
                 if not isinstance(loop, (ast.For, ast.AsyncFor)):
                     continue
                 loop_target_names = {
@@ -8418,7 +8418,7 @@ def validate_generated_project(
                 }
                 if not loop_target_names:
                     continue
-                for candidate in executable_nodes(loop):
+                for candidate in reachable_executable_nodes(loop):
                     if (
                         isinstance(candidate, ast.Call)
                         and isinstance(candidate.func, ast.Name)
@@ -8527,7 +8527,7 @@ def validate_generated_project(
             else None
         )
         if dedupe_function is not None and dedupe_lookup_parameter is not None:
-            for candidate in executable_nodes(dedupe_function):
+            for candidate in reachable_executable_nodes(dedupe_function):
                 if not (isinstance(candidate, ast.Call) and isinstance(candidate.func, ast.Attribute)):
                     continue
                 if candidate.func.attr not in {"fetch", "fetchrow", "fetchval"}:
@@ -8884,7 +8884,7 @@ def validate_generated_project(
                 "process_checkpoint(checkpoint) має використовувати той самий параметр lease_owner під час захоплення та завершення контрольної точки."
             )
         heartbeat_function = storage_functions.get("renew_checkpoint_lease")
-        heartbeat_nodes = list(executable_nodes(heartbeat_function)) if heartbeat_function is not None else []
+        heartbeat_nodes = list(reachable_executable_nodes(heartbeat_function)) if heartbeat_function is not None else []
         heartbeat_has_loop = any(isinstance(node, (ast.While, ast.AsyncFor, ast.For)) for node in heartbeat_nodes)
         heartbeat_has_sleep = any(
             isinstance(node, ast.Call)
@@ -9121,7 +9121,7 @@ def validate_generated_project(
                 and isinstance(node.value.value, ast.Call)
                 and isinstance(node.value.value.func, ast.Attribute)
                 and node.value.value.func.attr == "uuid4"
-                for node in executable_nodes(checkpoint_processor)
+                for node in reachable_executable_nodes(checkpoint_processor)
             )
             if not creates_unique_owner:
                 errors.append(
