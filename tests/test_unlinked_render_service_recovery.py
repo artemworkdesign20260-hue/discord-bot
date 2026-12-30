@@ -170,6 +170,7 @@ class UnlinkedRenderReconciliationTests(unittest.IsolatedAsyncioTestCase):
             "GITHUB_REPO": "owner/projects",
             "aiohttp": FakeAiohttp(),
             "json": json,
+            "re": __import__("re"),
             "asyncio": asyncio,
             "re": __import__("re"),
             "validate_github_repo": lambda value: value,
