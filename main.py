@@ -7814,6 +7814,7 @@ def validate_generated_project(
             "recover_incomplete_checkpoints" in startup_reachable_names
         )
         recovery_function = storage_functions.get("recover_incomplete_checkpoints")
+        checkpoint_processor_exists = "process_checkpoint" in storage_functions
         replays_each_checkpoint = False
         if recovery_function is not None:
             for loop in executable_nodes(recovery_function):
@@ -7953,6 +7954,10 @@ def validate_generated_project(
         if not recovery_function_is_startup_reachable:
             errors.append(
                 "main() має викликати recover_incomplete_checkpoints() до запуску приймання нових повідомлень."
+            )
+        if not checkpoint_processor_exists:
+            errors.append(
+                "Bot 2 має реалізувати process_checkpoint(checkpoint) для відновлення незавершених подій."
             )
         if not replays_each_checkpoint:
             errors.append(
