@@ -481,6 +481,16 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         errors = validate_generated_project(files, bot2=True, require_discord=True)
         self.assertTrue(any("захоплення повернуло None" in error for error in errors))
 
+    def test_bot2_rejects_shared_static_checkpoint_worker_identity(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "worker_id = uuid.uuid4().hex",
+            "worker_id = 'worker-1'",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("унікальний worker_id" in error for error in errors))
+
     def test_bot2_rejects_checkpoint_completion_with_different_lease_parameter(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
