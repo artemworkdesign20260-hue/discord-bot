@@ -8530,9 +8530,9 @@ def validate_generated_project(
                         and value.value.func.attr == "fetchrow"
                         and value.value.args
                         and (completion_sql := static_sql(value.value.args[0]))
-                        and re.search(r"\\bupdate\\s+processing_checkpoints\\b", completion_sql, re.IGNORECASE)
-                        and re.search(r"""\\bset\\b[^;]*\\bstate\\s*=\\s*['"](?:processed|completed|done)['"]""", completion_sql, re.IGNORECASE)
-                        and re.search(r"\\breturning\\s+event_key\\b", completion_sql, re.IGNORECASE)
+                        and re.search(r"\bupdate\\s+processing_checkpoints\\b", completion_sql, re.IGNORECASE)
+                        and re.search(r"""\bset\\b[^;]*\\bstate\\s*=\\s*['"](?:processed|completed|done)['"]""", completion_sql, re.IGNORECASE)
+                        and re.search(r"\breturning\\s+event_key\\b", completion_sql, re.IGNORECASE)
                     ):
                         continue
                     targets = candidate.targets if isinstance(candidate, ast.Assign) else [candidate.target]
