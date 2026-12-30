@@ -8307,22 +8307,33 @@ async def deploy_project_to_render(
                 json={"commitId": project_commit_sha},
             ) as response:
                 deploy_body = await response.text()
-                if response.status not in (200, 201):
+                if response.status not in (200, 201, 202):
                     raise RenderServiceCreationError(
                         f"Render commit-pinned deploy failed HTTP {response.status}; response body omitted.",
                         creation_uncertain=True,
                     )
-            deploy_data = json.loads(deploy_body)
-            if not isinstance(deploy_data, dict) or not isinstance(deploy_data.get("id"), str):
+            if deploy_body.strip():
+                deploy_data = json.loads(deploy_body)
+                if not isinstance(deploy_data, dict):
+                    raise RenderServiceCreationError(
+                        "Render commit-pinned deploy returned an invalid response shape.",
+                        creation_uncertain=True,
+                    )
+                returned_commit = deploy_data.get("commit")
+                returned_sha = returned_commit.get("id") if isinstance(returned_commit, dict) else None
+                if returned_sha is not None and returned_sha != project_commit_sha:
+                    raise RenderServiceCreationError(
+                        "Render accepted a deploy for a different commit; readiness remains blocked.",
+                        creation_uncertain=True,
+                    )
+                if response.status != 202 and not isinstance(deploy_data.get("id"), str):
+                    raise RenderServiceCreationError(
+                        "Render commit-pinned deploy omitted its deployment ID.",
+                        creation_uncertain=True,
+                    )
+            elif response.status != 202:
                 raise RenderServiceCreationError(
-                    "Render commit-pinned deploy omitted its deployment ID.",
-                    creation_uncertain=True,
-                )
-            returned_commit = deploy_data.get("commit")
-            returned_sha = returned_commit.get("id") if isinstance(returned_commit, dict) else None
-            if returned_sha is not None and returned_sha != project_commit_sha:
-                raise RenderServiceCreationError(
-                    "Render accepted a deploy for a different commit; readiness remains blocked.",
+                    "Render commit-pinned deploy returned an empty response.",
                     creation_uncertain=True,
                 )
         except RenderServiceCreationError:
