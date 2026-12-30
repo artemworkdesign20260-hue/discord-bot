@@ -213,6 +213,11 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "async def main():",
             extra + "\nasync def main():",
         )
+        if database_driver == "asyncpg":
+            files["main.py"] = files["main.py"].replace(
+                "async def main():\n",
+                "async def main():\n    await connect_database()\n",
+            )
         return files
 
     def test_rejects_regular_discord_bot_without_self_tests(self):
@@ -382,6 +387,17 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "",
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("INSERT INTO" in error for error in errors))
+        self.assertTrue(any("UPDATE PostgreSQL" in error for error in errors))
+
+    def test_bot2_rejects_unreachable_postgres_write_helpers(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "    await connect_database()\n",
+            "",
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("CREATE TABLE" in error for error in errors))
         self.assertTrue(any("INSERT INTO" in error for error in errors))
         self.assertTrue(any("UPDATE PostgreSQL" in error for error in errors))
 
