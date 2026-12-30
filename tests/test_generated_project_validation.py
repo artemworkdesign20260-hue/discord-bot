@@ -217,8 +217,8 @@ class GeneratedProjectValidationTests(unittest.TestCase):
                 "        pending = await connection.fetch(\"SELECT event_key FROM processing_checkpoints WHERE state IN ('pending', 'processing')\")\n"
                 "        for checkpoint in pending:\n"
                 "            await process_checkpoint(checkpoint)\n"
-                "async def process_checkpoint(checkpoint):\\n"
-                "    return checkpoint\\n"
+                "async def process_checkpoint(checkpoint):\n"
+                "    return checkpoint\n"
             )
             files["requirements.txt"] += "asyncpg==0.31.0\n"
         else:
