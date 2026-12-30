@@ -1106,5 +1106,66 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
             await connection.close()
 
 
+    async def test_token_release_is_blocked_after_publication_or_render_identity_exists(self):
+        connection = await asyncpg.connect(os.environ["GROX_TEST_DATABASE_URL"])
+        schema = f"grox_token_release_guard_{uuid.uuid4().hex}"
+
+        try:
+            await connection.execute(f'CREATE SCHEMA "{schema}"')
+            await connection.execute(f'SET search_path TO "{schema}", public')
+            await connection.execute(
+                "CREATE TABLE grox_orders ("
+                "order_id BIGINT PRIMARY KEY, status TEXT NOT NULL, payload JSONB NOT NULL)"
+            )
+            await connection.execute(
+                "CREATE TABLE grox_discord_token_reservations ("
+                "token_fingerprint TEXT NOT NULL, order_id BIGINT NOT NULL)"
+            )
+            await connection.execute(
+                """
+                INSERT INTO grox_orders (order_id, status, payload)
+                VALUES
+                (1, 'ERROR', '{}'::jsonb),
+                (2, 'DEPLOYMENT_RECOVERED', jsonb_build_object(
+                    'render_service_id', 'srv-2'
+                )),
+                (3, 'INTERRUPTED', jsonb_build_object(
+                    'error_stage', 'render_create',
+                    'render_service_name', 'grox-order-3'
+                )),
+                (4, 'ERROR', jsonb_build_object(
+                    'project_commit_sha', repeat('a', 40)
+                )),
+                (5, 'COMPLETED', '{}'::jsonb)
+                """
+            )
+            await connection.execute(
+                "INSERT INTO grox_discord_token_reservations "
+                "(token_fingerprint, order_id) VALUES "
+                "('fp-1', 1), ('fp-2', 2), ('fp-3', 3), ('fp-4', 4), ('fp-5', 5)"
+            )
+
+            release_sql = production_query(
+                "release_generated_discord_token", "execute"
+            )
+            allowed = await connection.execute(release_sql, "fp-1", 1)
+            self.assertTrue(allowed.endswith(" 1"))
+            for fingerprint, order_id in (
+                ("fp-2", 2), ("fp-3", 3), ("fp-4", 4), ("fp-5", 5)
+            ):
+                blocked = await connection.execute(
+                    release_sql, fingerprint, order_id
+                )
+                self.assertTrue(blocked.endswith(" 0"))
+
+            remaining = await connection.fetchval(
+                "SELECT COUNT(*) FROM grox_discord_token_reservations"
+            )
+            self.assertEqual(remaining, 4)
+        finally:
+            await connection.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
+            await connection.close()
+
+
 if __name__ == "__main__":
     unittest.main()
