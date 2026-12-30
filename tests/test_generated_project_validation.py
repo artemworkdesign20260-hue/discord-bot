@@ -538,8 +538,8 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_bot2_rejects_heartbeat_with_wrong_event_key_sql_argument(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
-            "RETURNING event_key\\", event_key, worker_id)",
-            "RETURNING event_key\\", worker_id, worker_id)",
+            "RETURNING event_key\", event_key, worker_id)",
+            "RETURNING event_key\", worker_id, worker_id)",
             1,
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
@@ -548,8 +548,8 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_bot2_rejects_heartbeat_with_wrong_owner_sql_argument(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
-            "RETURNING event_key\\", event_key, worker_id)",
-            "RETURNING event_key\\", event_key, event_key)",
+            "RETURNING event_key\", event_key, worker_id)",
+            "RETURNING event_key\", event_key, event_key)",
             1,
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
