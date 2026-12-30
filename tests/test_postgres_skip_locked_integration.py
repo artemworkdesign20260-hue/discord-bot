@@ -65,6 +65,59 @@ def production_query_containing(function_name, method_name, marker):
     "requires asyncpg and GROX_TEST_DATABASE_URL",
 )
 class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_token_reservation_release_is_blocked_by_render_or_uncertain_state(self):
+        connection = await asyncpg.connect(os.environ["GROX_TEST_DATABASE_URL"])
+        schema = f"grox_token_release_render_guard_{uuid.uuid4().hex}"
+
+        try:
+            await connection.execute(f'CREATE SCHEMA "{schema}"')
+            await connection.execute(f'SET search_path TO "{schema}", public')
+            await connection.execute(
+                "CREATE TABLE grox_orders ("
+                "order_id BIGINT PRIMARY KEY, status TEXT NOT NULL, payload JSONB NOT NULL)"
+            )
+            await connection.execute(
+                "CREATE TABLE grox_discord_token_reservations ("
+                "token_fingerprint TEXT PRIMARY KEY, order_id BIGINT NOT NULL, bot_id TEXT NOT NULL UNIQUE)"
+            )
+            await connection.execute(
+                "INSERT INTO grox_orders (order_id, status, payload) VALUES "
+                "(1, 'ERROR', jsonb_build_object('error_stage', 'render_create', 'render_service_id', 'srv-1')), "
+                "(2, 'ERROR', jsonb_build_object('error_stage', 'persist_render_identity')), "
+                "(3, 'INTERRUPTED', jsonb_build_object('error_stage', 'render_create')), "
+                "(4, 'ERROR', jsonb_build_object('error_stage', 'sandbox_self_test')), "
+                "(5, 'ERROR', jsonb_build_object('error_stage', 'render_create')), "
+                "(6, 'COMPLETED', jsonb_build_object('error_stage', 'render_create'))"
+            )
+            await connection.execute(
+                "INSERT INTO grox_discord_token_reservations (token_fingerprint, order_id, bot_id) VALUES "
+                "('fp1', 1, '123456789012345671'), "
+                "('fp2', 2, '123456789012345672'), "
+                "('fp3', 3, '123456789012345673'), "
+                "('fp4', 4, '123456789012345674'), "
+                "('fp5', 5, '123456789012345675'), "
+                "('fp6', 6, '123456789012345676')"
+            )
+            release_sql = production_query("release_generated_discord_token", "execute")
+            for fingerprint, order_id, expected in (
+                ("fp1", 1, "DELETE 0"),
+                ("fp2", 2, "DELETE 0"),
+                ("fp3", 3, "DELETE 0"),
+                ("fp4", 4, "DELETE 1"),
+                ("fp5", 5, "DELETE 1"),
+                ("fp6", 6, "DELETE 0"),
+            ):
+                result = await connection.execute(release_sql, fingerprint, order_id)
+                self.assertEqual(result, expected, (fingerprint, order_id))
+            remaining = await connection.fetch(
+                "SELECT order_id FROM grox_discord_token_reservations ORDER BY order_id"
+            )
+            self.assertEqual([row["order_id"] for row in remaining], [1, 2, 3, 6])
+        finally:
+            await connection.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
+            await connection.close()
+
+
     async def test_sandbox_claim_handles_malformed_and_oversized_last_checked_epochs(self):
         connection = await asyncpg.connect(os.environ["GROX_TEST_DATABASE_URL"])
         schema = f"grox_sandbox_epoch_guard_{uuid.uuid4().hex}"
