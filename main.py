@@ -7774,7 +7774,44 @@ def validate_generated_project(
                     return
                 if isinstance(node, ast.While):
                     yield from visit(node.test)
-                    if constant_truth(node.test) is False:
+                    truth = constant_truth(node.test)
+                    if truth is False:
+                        yield from visit_block(node.orelse)
+                    elif truth is True:
+                        yield from visit_block(node.body)
+                    else:
+                        yield from visit_block(node.body)
+                        yield from visit_block(node.orelse)
+                    return
+                if isinstance(node, ast.IfExp):
+                    yield from visit(node.test)
+                    truth = constant_truth(node.test)
+                    if truth is True:
+                        yield from visit(node.body)
+                    elif truth is False:
+                        yield from visit(node.orelse)
+                    else:
+                        yield from visit(node.body)
+                        yield from visit(node.orelse)
+                    return
+                if isinstance(node, ast.BoolOp):
+                    for value in node.values:
+                        yield from visit(value)
+                        truth = constant_truth(value)
+                        if isinstance(node.op, ast.And) and truth is False:
+                            break
+                        if isinstance(node.op, ast.Or) and truth is True:
+                            break
+                    return
+                if isinstance(node, (ast.For, ast.AsyncFor)):
+                    iterable = node.iter
+                    is_statically_empty = (
+                        isinstance(iterable, (ast.List, ast.Tuple, ast.Set, ast.Dict))
+                        and not iterable.elts if not isinstance(iterable, ast.Dict)
+                        else isinstance(iterable, ast.Dict) and not iterable.keys
+                    )
+                    yield from visit(iterable)
+                    if is_statically_empty:
                         yield from visit_block(node.orelse)
                     else:
                         yield from visit_block(node.body)
