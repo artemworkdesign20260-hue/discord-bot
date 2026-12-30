@@ -2242,17 +2242,12 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_rejects_uninvoked_nested_transaction_helper(self):
         files = self.bot2_files("asyncpg")
         lines = files["main.py"].splitlines(keepends=True)
-        processor_index = next(i for i, line in enumerate(lines) if line.startswith("async def process_checkpoint("))
-        transaction_index = next(
-            i for i in range(processor_index, len(lines))
-            if "async with connection.transaction():" in lines[i]
-        )
         lead_line = next(line for line in lines if "INSERT INTO leads" in line)
         lines = [line for line in lines if line != lead_line]
         processor_index = next(i for i, line in enumerate(lines) if line.startswith("async def process_checkpoint("))
         transaction_index = next(
             i for i in range(processor_index, len(lines))
-            if "async with connection.transaction():" in line
+            if "async with connection.transaction():" in lines[i]
         )
         lines[transaction_index:transaction_index + 1] = [
             "                async def deferred_writes():" + chr(10),
