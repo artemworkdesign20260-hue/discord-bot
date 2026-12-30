@@ -9337,14 +9337,18 @@ def validate_generated_project(
 
         # Check that Bot 2's durable checkpoint helpers are actually wired
         # into startup, message ingestion, and recovery—not merely defined.
-        def direct_function_calls(function_node):
+        def awaited_function_calls(function_node):
             calls = set()
 
             def visit(node):
                 if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
                     return
-                if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
-                    calls.add(node.func.id)
+                if (
+                    isinstance(node, ast.Await)
+                    and isinstance(node.value, ast.Call)
+                    and isinstance(node.value.func, ast.Name)
+                ):
+                    calls.add(node.value.func.id)
                 for child in ast.iter_child_nodes(node):
                     visit(child)
 
@@ -9365,7 +9369,7 @@ def validate_generated_project(
         )
         for caller_name, callee_name, label in required_pipeline_edges:
             caller_node = top_level_function_nodes.get(caller_name)
-            if caller_node is None or callee_name not in direct_function_calls(caller_node):
+            if caller_node is None or callee_name not in awaited_function_calls(caller_node):
                 errors.append(
                     f"Bot 2 має реально з'єднувати {label}: "
                     f"{caller_name}() має викликати {callee_name}()."
