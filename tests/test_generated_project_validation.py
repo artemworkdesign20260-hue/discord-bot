@@ -474,12 +474,10 @@ class GeneratedProjectValidationTests(unittest.TestCase):
 
     def test_bot2_rejects_checkpoint_processor_that_ignores_failed_claim(self):
         files = self.bot2_files("asyncpg")
-        files["main.py"] = files["main.py"].replace(
-            "    if claim is None:\\n"
-            "        return None\\n",
-            "",
-            1,
-        )
+        lines = files["main.py"].splitlines(keepends=True)
+        guard_index = next(i for i, line in enumerate(lines) if line.strip() == "if claim is None:")
+        del lines[guard_index:guard_index + 2]
+        files["main.py"] = "".join(lines)
         errors = validate_generated_project(files, bot2=True, require_discord=True)
         self.assertTrue(any("захоплення повернуло None" in error for error in errors))
 
