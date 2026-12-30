@@ -1892,11 +1892,11 @@ async def recover_interrupted_sandbox_checkpoints():
             UPDATE grox_orders
             SET payload = (payload - 'sandbox_recovery_claim_until_epoch')
                 || jsonb_build_object(
-                    'sandbox_status', $3,
-                    'sandbox_run_id', $4,
-                    'sandbox_run_url', $5,
+                    'sandbox_status', $3::text,
+                    'sandbox_run_id', $4::bigint,
+                    'sandbox_run_url', $5::text,
                     'sandbox_recovery_manual_review', TRUE,
-                    'sandbox_recovery_manual_review_reason', $6,
+                    'sandbox_recovery_manual_review_reason', $6::text,
                     'sandbox_recovery_manual_review_at', NOW()
                 ),
                 updated_at = NOW()
