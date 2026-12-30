@@ -135,6 +135,56 @@ class GitHubAtomicPublishTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             build_github_tree_entries("generated/order_1_x", {".": "bad"})
 
+    def test_rejects_sensitive_secret_filenames(self):
+        for filename in (
+            ".env", ".env.production", "credentials.json",
+            "secrets.json", "service-account.json", "private.pem",
+            "private.key", "id_rsa",
+        ):
+            with self.subTest(filename=filename):
+                with self.assertRaises(ValueError):
+                    build_github_tree_entries("generated/order_1_x", {filename: "placeholder"})
+
+    def test_allows_environment_example_file(self):
+        entries = build_github_tree_entries(
+            "generated/order_1_x", {".env.example": "DISCORD_TOKEN=replace-me"}
+        )
+        self.assertEqual(entries[0]["path"], "generated/order_1_x/.env.example")
+
+    def test_rejects_case_insensitive_path_collisions(self):
+        with self.assertRaisesRegex(ValueError, "неоднозначний шлях"):
+            build_github_tree_entries(
+                "generated/order_1_x", {"Config.py": "one", "config.py": "two"}
+            )
+
+    def test_rejects_unicode_normalization_path_collisions(self):
+        with self.assertRaisesRegex(ValueError, "неоднозначний шлях"):
+            build_github_tree_entries(
+                "generated/order_1_x", {"é.py": "one", "e\\u0301.py": "two"}
+            )
+
+    def test_rejects_control_characters_in_paths(self):
+        with self.assertRaises(ValueError):
+            build_github_tree_entries("generated/order_1_x", {"bad\\x00name.py": "bad"})
+
+    def test_rejects_too_many_files(self):
+        files = {f"file_{index}.txt": "x" for index in range(65)}
+        with self.assertRaisesRegex(ValueError, "забагато файлів"):
+            build_github_tree_entries("generated/order_1_x", files)
+
+    def test_rejects_oversized_individual_file(self):
+        with self.assertRaisesRegex(ValueError, "перевищує дозволений розмір"):
+            build_github_tree_entries(
+                "generated/order_1_x", {"large.txt": "x" * (2 * 1024 * 1024 + 1)}
+            )
+
+    def test_rejects_oversized_total_project(self):
+        with self.assertRaisesRegex(ValueError, "Загальний розмір проєкту"):
+            build_github_tree_entries(
+                "generated/order_1_x",
+                {"a.txt": "a" * (3 * 1024 * 1024), "b.txt": "b" * (2 * 1024 * 1024 + 1)},
+            )
+
 class FakeResponse:
     def __init__(self, status, payload):
         import json
