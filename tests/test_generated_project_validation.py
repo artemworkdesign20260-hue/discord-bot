@@ -313,7 +313,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "            logger.exception('checkpoint recovery sweep failed')\n",
             "",
         ).replace(
-            "    recovery_task = asyncio.create_task(recover_checkpoint_loop())\\n",
+            "    recovery_task = asyncio.create_task(recover_checkpoint_loop())\n",
             "",
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
