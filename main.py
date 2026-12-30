@@ -8153,6 +8153,14 @@ def validate_generated_project(
             and node.func.attr == "sleep"
             for node in heartbeat_nodes
         )
+        heartbeat_cancels_owner = any(
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "cancel"
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id == "owner_task"
+            for node in heartbeat_nodes
+        )
         heartbeat_checks_lost_lease = any(
             isinstance(node, ast.If)
             and isinstance(node.test, ast.Compare)
@@ -8219,11 +8227,12 @@ def validate_generated_project(
             and heartbeat_has_sleep
             and heartbeat_has_fenced_update
             and heartbeat_checks_lost_lease
+            and heartbeat_cancels_owner
             and processor_starts_heartbeat
             and processor_stops_heartbeat
         ):
             errors.append(
-                "Bot 2 має запускати періодичне поновлення lease через renew_checkpoint_lease(): heartbeat повинен циклічно поновлювати lease, перевіряти результат RETURNING і зупиняти обробку при втраті lease, запускатися після захоплення та скасовуватися у finally."
+                "Bot 2 має запускати періодичне поновлення lease через renew_checkpoint_lease(): heartbeat повинен циклічно поновлювати lease, перевіряти результат RETURNING і скасовувати основну задачу при втраті lease, запускатися після захоплення та скасовуватися у finally."
             )
         if checkpoint_processor_exists and checkpoint_claim_lines and (
             not checkpoint_claim_owner_values
