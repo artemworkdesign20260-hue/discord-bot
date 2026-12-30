@@ -346,15 +346,15 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_bot2_rejects_recovery_delay_only_on_error_path(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
-            "        await asyncio.sleep(30)\\n",
+            "        await asyncio.sleep(30)\n",
             "",
             1,
         ).replace(
-            "        except Exception:\\n"
-            "            logger.exception('checkpoint recovery sweep failed')\\n",
-            "        except Exception:\\n"
-            "            await asyncio.sleep(30)\\n"
-            "            logger.exception('checkpoint recovery sweep failed')\\n",
+            "        except Exception:\n"
+            "            logger.exception('checkpoint recovery sweep failed')\n",
+            "        except Exception:\n"
+            "            await asyncio.sleep(30)\n"
+            "            logger.exception('checkpoint recovery sweep failed')\n",
             1,
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
