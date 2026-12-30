@@ -18,6 +18,7 @@ class FakeOrder:
     project_commit_sha: str | None = None
     status: str = "DEPLOYMENT_RECOVERED"
     task: str = "Create a Discord bot"
+    project_commit_sha: str = "a" * 40
 
 
 class FakeThread:
