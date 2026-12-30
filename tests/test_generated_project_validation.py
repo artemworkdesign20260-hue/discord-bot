@@ -413,12 +413,11 @@ class GeneratedProjectValidationTests(unittest.TestCase):
 
     def test_bot2_rejects_missing_checkpoint_processor_function(self):
         files = self.bot2_files("asyncpg")
-        files["main.py"] = files["main.py"].replace(
-            "async def process_checkpoint(checkpoint):\n"
-            "    await pool.execute(\"UPDATE processing_checkpoints SET state = 'processed' WHERE event_key = $1\", checkpoint['event_key'])\n"
-            "    return checkpoint\n",
-            "",
-        )
+        lines = files["main.py"].splitlines(keepends=True)
+        start = next(i for i, line in enumerate(lines) if line.startswith("async def process_checkpoint("))
+        end = next(i for i in range(start + 1, len(lines)) if lines[i].startswith("async def ") or lines[i].startswith("def "))
+        del lines[start:end]
+        files["main.py"] = "".join(lines)
         errors = validate_generated_project(files, bot2=True, require_discord=True)
         self.assertTrue(any("має реалізувати process_checkpoint(checkpoint)" in error for error in errors))
 
@@ -434,8 +433,9 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_bot2_rejects_new_checkpoint_marked_processed_immediately(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
-            "'pending')",
-            "'processed')",
+            "VALUES ($1, 'pending', NULL, NULL)",
+            "VALUES ($1, 'processed', NULL, NULL)",
+            1,
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
         self.assertTrue(any("незавершеному стані pending/processing" in error for error in errors))
@@ -474,22 +474,24 @@ class GeneratedProjectValidationTests(unittest.TestCase):
 
     def test_bot2_rejects_checkpoint_processor_that_skips_classification_and_deduplication(self):
         files = self.bot2_files("asyncpg")
-        files["main.py"] = files["main.py"].replace(
-            "    classified = classify_lead(checkpoint['content'])\\n",
-            "",
-        ).replace(
-            "    duplicate = is_duplicate_lead(checkpoint['event_key'], set())\\n",
-            "",
-        )
+        lines = files["main.py"].splitlines(keepends=True)
+        lines = [
+            line for line in lines
+            if "classified = classify_lead(" not in line
+            and "duplicate = is_duplicate_lead(" not in line
+        ]
+        files["main.py"] = "".join(lines)
         errors = validate_generated_project(files, bot2=True, require_discord=True)
         self.assertTrue(any("реально класифікувати подію" in error for error in errors))
 
     def test_bot2_rejects_checkpoint_processor_that_does_not_mark_completion(self):
         files = self.bot2_files("asyncpg")
-        files["main.py"] = files["main.py"].replace(
-            "    await pool.execute(\"UPDATE processing_checkpoints SET state = 'processed' WHERE event_key = $1\", checkpoint['event_key'])\n",
-            "    return checkpoint\n",
-        )
+        lines = files["main.py"].splitlines(keepends=True)
+        lines = [
+            line for line in lines
+            if "UPDATE processing_checkpoints SET state = 'processed'" not in line
+        ]
+        files["main.py"] = "".join(lines)
         errors = validate_generated_project(files, bot2=True, require_discord=True)
         self.assertTrue(any("позначати контрольну точку як processed/completed" in error for error in errors))
 
@@ -1982,19 +1984,16 @@ class GeneratedProjectValidationTests(unittest.TestCase):
 
     def test_rejects_lead_write_outside_transaction_even_if_function_opens_one(self):
         files = self.bot2_files("asyncpg")
-        files["main.py"] = files["main.py"].replace(
-            "        async with connection.transaction():\n"
-            "            await connection.execute('INSERT INTO leads (lead_id, status) VALUES ($1, $2) ON CONFLICT DO NOTHING', str(message.id), 'new')\n"
-            "            await connection.execute('INSERT INTO processing_checkpoints (event_key, state) VALUES ($1, $2) ON CONFLICT DO NOTHING', str(message.id), 'processed')",
-            "        async with connection.transaction():\n"
-            "            pass\n"
-            "        await connection.execute('INSERT INTO leads (lead_id, status) VALUES ($1, $2) ON CONFLICT DO NOTHING', str(message.id), 'new')\n"
-            "        await connection.execute('INSERT INTO processing_checkpoints (event_key, state) VALUES ($1, $2) ON CONFLICT DO NOTHING', str(message.id), 'processed')",
-        )
+        lines = files["main.py"].splitlines(keepends=True)
+        lead_line = next(line for line in lines if "INSERT INTO leads" in line and "str(message.id)" in line)
+        checkpoint_line = next(line for line in lines if "INSERT INTO processing_checkpoints" in line and "str(message.id)" in line)
+        lines = [line for line in lines if line not in {lead_line, checkpoint_line}]
+        transaction_index = next(i for i, line in enumerate(lines) if "async with connection.transaction():" in line)
+        lines.insert(transaction_index + 1, "            pass\\n")
+        lines.extend([lead_line, checkpoint_line])
+        files["main.py"] = "".join(lines)
         errors = validate_generated_project(files, bot2=True, require_discord=True)
         self.assertTrue(any("транзакції" in error for error in errors))
-
-
 
     def test_rejects_nested_uninvoked_storage_call_from_message_handler(self):
         files = self.bot2_files("asyncpg")
