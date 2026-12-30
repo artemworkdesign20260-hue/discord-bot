@@ -8401,15 +8401,26 @@ def validate_generated_project(
                     nested = pending_recovery_nodes.pop()
                     if isinstance(nested, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
                         continue
-                    if isinstance(nested, (ast.For, ast.AsyncFor)) and any(
-                        isinstance(call, ast.Call)
-                        and isinstance(call.func, ast.Name)
-                        and call.func.id == "process_checkpoint"
-                        for statement in nested.body
-                        for call in ast.walk(statement)
-                    ):
-                        recovery_holds_pool_connection_during_replay = True
-                        break
+                    if isinstance(nested, (ast.For, ast.AsyncFor)):
+                        loop_target_names = {
+                            target.id
+                            for target in ast.walk(nested.target)
+                            if isinstance(target, ast.Name)
+                        }
+                        loop_replays_checkpoint = any(
+                            isinstance(call, ast.Call)
+                            and isinstance(call.func, ast.Name)
+                            and call.func.id == "process_checkpoint"
+                            and any(
+                                isinstance(argument, ast.Name)
+                                and argument.id in loop_target_names
+                                for argument in call.args
+                            )
+                            for call in reachable_executable_nodes(nested)
+                        )
+                        if loop_replays_checkpoint:
+                            recovery_holds_pool_connection_during_replay = True
+                            break
                     pending_recovery_nodes.extend(ast.iter_child_nodes(nested))
                 if recovery_holds_pool_connection_during_replay:
                     break
