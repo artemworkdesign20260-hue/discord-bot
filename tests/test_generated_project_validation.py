@@ -558,8 +558,8 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_bot2_rejects_checkpoint_completion_without_live_lease_fence(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
-            " AND lease_until > NOW()",
-            "",
+            "AND lease_owner = $2 AND lease_until > NOW() RETURNING event_key",
+            "AND lease_owner = $2 RETURNING event_key",
             1,
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
@@ -568,8 +568,8 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_bot2_rejects_checkpoint_completion_with_different_lease_parameter(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
-            "AND lease_owner = $2",
-            "AND lease_owner = $3",
+            "AND lease_owner = $2 AND lease_until > NOW() RETURNING event_key",
+            "AND lease_owner = $3 AND lease_until > NOW() RETURNING event_key",
             1,
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
