@@ -109,6 +109,25 @@ class FakePool:
 
 
 class UnlinkedRenderReconciliationTests(unittest.IsolatedAsyncioTestCase):
+    def test_outer_order_handler_preserves_precise_inner_failure_stage(self):
+        source_path = Path(__file__).resolve().parents[1] / "main.py"
+        tree = ast.parse(source_path.read_text(encoding="utf-8"))
+        process_order = next(
+            node for node in tree.body
+            if isinstance(node, ast.AsyncFunctionDef) and node.name == "process_order"
+        )
+        source = ast.get_source_segment(
+            source_path.read_text(encoding="utf-8"), process_order
+        )
+        self.assertIn(
+            "order.error_stage = order.error_stage or current_stage",
+            source,
+        )
+        self.assertIn(
+            "order.error_type = order.error_type or type(error).__name__",
+            source,
+        )
+
     def make_recovery_namespace(self, rows, recovered=None, reconcile_error=None):
         for row in rows:
             row.setdefault("claim_until_epoch", "12345.0")
