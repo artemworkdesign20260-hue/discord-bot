@@ -1045,7 +1045,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         files = self.bot2_files("asyncpg")
         lines = files["main.py"].splitlines(keepends=True)
         index = next(i for i, line in enumerate(lines) if "INSERT INTO leads" in line)
-        lines[index] = "                    if False:\\n" + "    " + lines[index]
+        lines[index] = "                    if False:" + chr(10) + "    " + lines[index]
         files["main.py"] = "".join(lines)
         errors = validate_generated_project(files, bot2=True, require_discord=True)
         self.assertTrue(
