@@ -7611,13 +7611,81 @@ def validate_generated_project(
                     and node.func.id in postgres_callable_aliases
                 )
             )
-            and any(references_database_url(argument) for argument in node.args)
+            and (
+                any(references_database_url(argument) for argument in node.args)
+                or any(
+                    keyword.arg in {"dsn", "database", "url"}
+                    and references_database_url(keyword.value)
+                    for keyword in node.keywords
+                )
+            )
             for node in ast.walk(main_tree_for_storage)
         )
         if not uses_postgres_connection:
             errors.append(
                 "Bot 2 має відкривати з'єднання PostgreSQL саме з DATABASE_URL "
                 "або BOT2_DATABASE_URL, а не з жорстко заданою адресою чи іншим рядком."
+            )
+
+        # A pool connection alone is not durable lead storage. Require actual
+        # SQL writes to be issued through PostgreSQL execution methods, not
+        # merely SQL-looking strings or unused helper constants.
+        def static_sql(node):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                return node.value.strip().casefold()
+            if isinstance(node, ast.JoinedStr):
+                parts = [
+                    value.value for value in node.values
+                    if isinstance(value, ast.Constant) and isinstance(value.value, str)
+                ]
+                return " ".join(parts).strip().casefold()
+            if isinstance(node, ast.Name):
+                for candidate in ast.walk(main_tree_for_storage):
+                    if isinstance(candidate, (ast.Assign, ast.AnnAssign)):
+                        value = candidate.value
+                        targets = candidate.targets if isinstance(candidate, ast.Assign) else [candidate.target]
+                        if any(isinstance(target, ast.Name) and target.id == node.id for target in targets):
+                            resolved = static_sql(value) if value is not node else ""
+                            if resolved:
+                                return resolved
+            return ""
+
+        executed_sql = []
+        for candidate in ast.walk(main_tree_for_storage):
+            if not isinstance(candidate, ast.Call) or not isinstance(candidate.func, ast.Attribute):
+                continue
+            if candidate.func.attr not in {"execute", "executemany"}:
+                continue
+            sql_node = candidate.args[0] if candidate.args else next(
+                (keyword.value for keyword in candidate.keywords if keyword.arg in {"query", "sql"}),
+                None,
+            )
+            if sql_node is None:
+                continue
+            sql = static_sql(sql_node)
+            if sql:
+                executed_sql.append(sql)
+
+        has_schema_creation = any(
+            re.search(r"\bcreate\s+table\b", sql) for sql in executed_sql
+        )
+        has_insert = any(
+            re.search(r"\binsert\s+into\b", sql) for sql in executed_sql
+        )
+        has_update = any(
+            re.search(r"\bupdate\s+[a-z_][a-z0-9_]*\s+set\b", sql) for sql in executed_sql
+        )
+        if not has_schema_creation:
+            errors.append(
+                "Bot 2 має створювати або перевіряти схему PostgreSQL через виконуваний CREATE TABLE."
+            )
+        if not has_insert:
+            errors.append(
+                "Bot 2 має реально зберігати нові ліди через виконуваний INSERT INTO PostgreSQL."
+            )
+        if not has_update:
+            errors.append(
+                "Bot 2 має реально зберігати зміни статусу/рішень через виконуваний UPDATE PostgreSQL."
             )
 
     if main_tree_for_storage is not None:
