@@ -8458,6 +8458,12 @@ def validate_generated_project(
                 and any(
                     isinstance(handler.type, ast.Name)
                     and handler.type.id == "Exception"
+                    # A handler that exits or re-raises terminates the retry
+                    # loop instead of allowing the next recovery sweep.
+                    and not any(
+                        isinstance(statement, (ast.Return, ast.Raise, ast.Break, ast.Continue))
+                        for statement in handler.body
+                    )
                     for handler in try_node.handlers
                 )
                 and any(
