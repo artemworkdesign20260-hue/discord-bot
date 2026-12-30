@@ -73,7 +73,8 @@ class GitHubPublicationRecoveryTests(unittest.TestCase):
     def test_runtime_retry_loop_runs_github_verification_and_tracks_pending_work(self):
         source = function_source("run_recovered_order_verification_with_retries")
         self.assertIn("needs_github_retry = await recover_uncertain_github_publications()", source)
-        self.assertIn("or needs_github_retry", source)
+        self.assertIn("needs_github_retry", source)
+        self.assertIn("or needs_sandbox_retry", source)
 
     def test_updates_are_guarded_by_claim_and_expected_identity(self):
         source = function_source("recover_uncertain_github_publications")
