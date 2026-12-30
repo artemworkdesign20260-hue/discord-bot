@@ -868,22 +868,6 @@ async def recover_unlinked_render_services():
                             "Render identity; excluded from automatic retries for manual review."
                         )
                         continue
-                    try:
-                        recovered = await asyncio.wait_for(
-                            reconcile_render_service(
-                                session, api_url, headers,
-                                service_name=identity["service_name"], owner_id=owner_id,
-                                repo=repo, branch=identity["branch"], root_dir=identity["root_dir"],
-                            ),
-                            timeout=RENDER_RECOVERY_ORDER_TIMEOUT_SECONDS,
-                        )
-                        if recovered is None:
-                            retry_needed = True
-                            continue
-                        persisted_service_id = str(payload.get("render_service_id") or "").strip()
-                        recovered_service_id = str(recovered.get("id") or "").strip()
-                        if not recovered_service_id:
-                            raise RuntimeError("Render reconciliation returned no service ID.")
                         expected_commit_sha = payload.get("project_commit_sha")
                         if (
                             not isinstance(expected_commit_sha, str)
@@ -914,6 +898,22 @@ async def recover_unlinked_render_services():
                                 "commit SHA; moved to manual review."
                             )
                             continue
+                    try:
+                        recovered = await asyncio.wait_for(
+                            reconcile_render_service(
+                                session, api_url, headers,
+                                service_name=identity["service_name"], owner_id=owner_id,
+                                repo=repo, branch=identity["branch"], root_dir=identity["root_dir"],
+                            ),
+                            timeout=RENDER_RECOVERY_ORDER_TIMEOUT_SECONDS,
+                        )
+                        if recovered is None:
+                            retry_needed = True
+                            continue
+                        persisted_service_id = str(payload.get("render_service_id") or "").strip()
+                        recovered_service_id = str(recovered.get("id") or "").strip()
+                        if not recovered_service_id:
+                            raise RuntimeError("Render reconciliation returned no service ID.")
                         if persisted_service_id and persisted_service_id != recovered_service_id:
                             async with db_pool.acquire() as connection:
                                 await connection.execute(
