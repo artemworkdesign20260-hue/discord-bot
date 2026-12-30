@@ -8191,11 +8191,17 @@ def validate_generated_project(
                     re.search(r"\bupdate\s+processing_checkpoints\b", query, re.IGNORECASE)
                     and re.search(r"\bset\b[^;]*\bstate\s*=", query, re.IGNORECASE)
                     and any(value in query.lower() for value in ("'processed'", "'completed'", "'done'"))
-                    and re.search(r"\bwhere\b(?:(?!\breturning\b)[^;])*\b(?:event_key|message_id|checkpoint_id)\b", query, re.IGNORECASE)
-                    and re.search(r"\blease_owner\s*=\s*\$\d+", query, re.IGNORECASE)
+                    and re.search(r"\bwhere\b(?:(?!\breturning\b)[^;])*\bevent_key\b", query, re.IGNORECASE)
+                    and (completion_event_match := re.search(r"\bevent_key\s*=\s*\$(\d+)", query, re.IGNORECASE)) is not None
+                    and len(call.args) > int(completion_event_match.group(1))
+                    and is_checkpoint_event_key_argument(call.args[int(completion_event_match.group(1))])
+                    and (completion_owner_match := re.search(r"\blease_owner\s*=\s*\$(\d+)", query, re.IGNORECASE)) is not None
+                    and expected_owner_value is not None
+                    and len(call.args) > int(completion_owner_match.group(1))
+                    and ast.dump(call.args[int(completion_owner_match.group(1))]) == ast.dump(expected_owner_value)
                     and re.search(r"\blease_until\s*>\s*clock_timestamp\s*\(\s*\)", query, re.IGNORECASE)
                     and re.search(r"\breturning\s+event_key\b", query, re.IGNORECASE)
-                    for query in transaction_sql
+                    for query, call in transaction_calls
                 )
                 if guarded_lead_insert and fenced_completion:
                     checkpoint_completion_is_atomic_with_lead = True
