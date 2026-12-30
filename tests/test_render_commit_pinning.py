@@ -78,6 +78,8 @@ class FakeTransaction:
 class FakeConnection:
     def __init__(self):
         self.execute_calls = []
+        self.fetchval_calls = []
+        self.lock_acquired = True
         self.transaction_started = 0
         self.transaction_finished = 0
         self.transaction_error = False
@@ -88,6 +90,10 @@ class FakeConnection:
     async def execute(self, query, *args):
         self.execute_calls.append((query, args))
         return "SELECT 1"
+
+    async def fetchval(self, query, *args):
+        self.fetchval_calls.append((query, args))
+        return self.lock_acquired
 
 
 class FakeAcquire:
@@ -172,13 +178,13 @@ class RenderCommitPinningTests(unittest.IsolatedAsyncioTestCase):
 
         await trigger("srv-test", SHA)
 
-        self.assertEqual(len(pool.connection.execute_calls), 1)
-        self.assertIn("pg_advisory_xact_lock", pool.connection.execute_calls[0][0])
+        self.assertEqual(len(pool.connection.fetchval_calls), 1)
+        self.assertIn("pg_try_advisory_xact_lock", pool.connection.fetchval_calls[0][0])
         self.assertEqual(pool.connection.transaction_started, 1)
         self.assertEqual(pool.connection.transaction_finished, 1)
         self.assertFalse(pool.connection.transaction_error)
         self.assertEqual(
-            pool.connection.execute_calls[0][1],
+            pool.connection.fetchval_calls[0][1],
             ("grox:render-deploy:srv-test",),
         )
 
@@ -193,11 +199,27 @@ class RenderCommitPinningTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(RuntimeError, "duplicate"):
             await trigger("srv-test", SHA)
 
-        self.assertEqual(len(pool.connection.execute_calls), 1)
-        self.assertIn("pg_advisory_xact_lock", pool.connection.execute_calls[0][0])
+        self.assertEqual(len(pool.connection.fetchval_calls), 1)
+        self.assertIn("pg_try_advisory_xact_lock", pool.connection.fetchval_calls[0][0])
         self.assertEqual(pool.connection.transaction_started, 1)
         self.assertEqual(pool.connection.transaction_finished, 1)
         self.assertTrue(pool.connection.transaction_error)
+        self.assertEqual(session.post_calls, [])
+
+    async def test_busy_cross_process_lock_fails_closed_without_render_requests(self):
+        session = FakeSession([])
+        pool = FakePool()
+        pool.connection.lock_acquired = False
+        trigger = load_trigger(session, pool)
+
+        with self.assertRaisesRegex(RuntimeError, "already reconciling"):
+            await trigger("srv-test", SHA)
+
+        self.assertEqual(len(pool.connection.fetchval_calls), 1)
+        self.assertEqual(pool.connection.transaction_started, 1)
+        self.assertEqual(pool.connection.transaction_finished, 1)
+        self.assertTrue(pool.connection.transaction_error)
+        self.assertEqual(session.get_calls, [])
         self.assertEqual(session.post_calls, [])
 
     async def test_missing_database_blocks_render_deploy(self):
