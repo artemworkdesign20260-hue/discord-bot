@@ -7814,7 +7814,30 @@ def validate_generated_project(
             "recover_incomplete_checkpoints" in startup_reachable_names
         )
         recovery_function = storage_functions.get("recover_incomplete_checkpoints")
-        checkpoint_processor_exists = "process_checkpoint" in storage_functions
+        checkpoint_processor = storage_functions.get("process_checkpoint")
+        checkpoint_processor_exists = checkpoint_processor is not None
+        checkpoint_processor_marks_processed = False
+        if checkpoint_processor is not None:
+            for candidate in executable_nodes(checkpoint_processor):
+                if not (
+                    isinstance(candidate, ast.Call)
+                    and isinstance(candidate.func, ast.Attribute)
+                    and candidate.func.attr in {"execute", "executemany"}
+                ):
+                    continue
+                sql_node = candidate.args[0] if candidate.args else next(
+                    (keyword.value for keyword in candidate.keywords if keyword.arg in {"query", "sql"}),
+                    None,
+                )
+                sql = static_sql(sql_node) if sql_node is not None else None
+                if (
+                    sql
+                    and re.search(r"\\bupdate\\s+processing_checkpoints\\b", sql)
+                    and re.search(r"\\bset\\b[^;]*\\bstate\\s*=", sql)
+                    and re.search(r"['\\"](?:processed|completed|done)['\\"]", sql, re.IGNORECASE)
+                ):
+                    checkpoint_processor_marks_processed = True
+                    break
         replays_each_checkpoint = False
         if recovery_function is not None:
             for loop in executable_nodes(recovery_function):
@@ -7958,6 +7981,10 @@ def validate_generated_project(
         if not checkpoint_processor_exists:
             errors.append(
                 "Bot 2 має реалізувати process_checkpoint(checkpoint) для відновлення незавершених подій."
+            )
+        if checkpoint_processor_exists and not checkpoint_processor_marks_processed:
+            errors.append(
+                "process_checkpoint(checkpoint) має після успішної обробки позначати контрольну точку як processed/completed у PostgreSQL."
             )
         if not replays_each_checkpoint:
             errors.append(
