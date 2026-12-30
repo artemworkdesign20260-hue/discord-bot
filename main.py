@@ -9446,14 +9446,30 @@ def validate_generated_project(
                         break
         processor_starts_heartbeat = False
         processor_starts_heartbeat_for_claimed_event = False
+        processor_starts_heartbeat_after_claim = False
         if checkpoint_processor is not None:
+            processor_nodes_for_heartbeat = list(reachable_executable_nodes(checkpoint_processor))
+            claim_call_lines = [
+                node.lineno for node in processor_nodes_for_heartbeat
+                if isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr in {"fetchrow", "fetch"}
+                and node.args
+                and (claim_sql := static_sql(node.args[0]))
+                and re.search(r"\\bupdate\\s+processing_checkpoints\\b", claim_sql, re.IGNORECASE)
+                and re.search(r"\\bset\\b[^;]*\\bstate\\s*=\\s*['\\"]processing['\\"]", claim_sql, re.IGNORECASE)
+                and re.search(r"\\breturning\\s+event_key\\b", claim_sql, re.IGNORECASE)
+            ]
+            claim_guard_lines_for_heartbeat = [
+                line for line in checkpoint_claim_guard_lines
+            ]
             expected_claim_owner = (
                 checkpoint_claim_owner_values[0].id
                 if checkpoint_claim_owner_values
                 and isinstance(checkpoint_claim_owner_values[0], ast.Name)
                 else None
             )
-            for node in reachable_executable_nodes(checkpoint_processor):
+            for node in processor_nodes_for_heartbeat:
                 if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute) or node.func.attr != "create_task":
                     continue
                 for child in ast.walk(node):
@@ -9480,6 +9496,11 @@ def validate_generated_project(
                         and lost_argument.id == "lease_lost"
                     ):
                         processor_starts_heartbeat_for_claimed_event = True
+                        if claim_call_lines and claim_guard_lines_for_heartbeat:
+                            processor_starts_heartbeat_after_claim = (
+                                node.lineno > max(claim_call_lines)
+                                and node.lineno > max(claim_guard_lines_for_heartbeat)
+                            )
                         break
                 if processor_starts_heartbeat_for_claimed_event:
                     break
@@ -9530,6 +9551,7 @@ def validate_generated_project(
             and heartbeat_sql_binds_event_and_owner
             and heartbeat_checks_lost_lease
             and processor_starts_heartbeat_for_claimed_event
+            and processor_starts_heartbeat_after_claim
             and heartbeat_handles_errors
             and heartbeat_signals_loss
             and processor_starts_heartbeat
