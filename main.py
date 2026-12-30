@@ -8463,6 +8463,42 @@ def validate_generated_project(
             )
         )
         has_checkpoint_recovery_retry = recovery_retry_has_loop and recovery_retry_started
+        recovery_task_cleanup_is_safe = False
+        if main_startup_function is not None:
+            for startup_node in reachable_executable_nodes(main_startup_function):
+                if not isinstance(startup_node, ast.Try):
+                    continue
+                finalbody_nodes = [
+                    child
+                    for statement in startup_node.finalbody
+                    for child in ast.walk(statement)
+                ]
+                cancels_recovery_task = any(
+                    isinstance(child, ast.Call)
+                    and isinstance(child.func, ast.Attribute)
+                    and child.func.attr == "cancel"
+                    and isinstance(child.func.value, ast.Name)
+                    and child.func.value.id == "recovery_task"
+                    for child in finalbody_nodes
+                )
+                awaits_recovery_task = any(
+                    isinstance(child, ast.Await)
+                    and isinstance(child.value, ast.Name)
+                    and child.value.id == "recovery_task"
+                    for child in finalbody_nodes
+                )
+                suppresses_expected_cancellation = any(
+                    isinstance(handler.type, ast.Attribute)
+                    and handler.type.attr == "CancelledError"
+                    or isinstance(handler.type, ast.Name)
+                    and handler.type.id == "CancelledError"
+                    for child in finalbody_nodes
+                    if isinstance(child, ast.Try)
+                    for handler in child.handlers
+                )
+                if cancels_recovery_task and awaits_recovery_task and suppresses_expected_cancellation:
+                    recovery_task_cleanup_is_safe = True
+                    break
         checkpoint_processor = storage_functions.get("process_checkpoint")
         checkpoint_processor_exists = checkpoint_processor is not None
         classifier_call_lines = []
@@ -9203,6 +9239,10 @@ def validate_generated_project(
         if has_startup_checkpoint_recovery and not has_checkpoint_recovery_retry:
             errors.append(
                 "Bot 2 має запускати фоновий recovery loop із повторним пошуком pending/прострочених checkpoint після пропуску активної чужої lease; цикл повинен мати паузу та запускатися через asyncio.create_task до bot.start()."
+            )
+        if has_checkpoint_recovery_retry and not recovery_task_cleanup_is_safe:
+            errors.append(
+                "main() має скасовувати recovery_task і await-ити її у finally, обробляючи asyncio.CancelledError під час завершення бота."
             )
         if not recovery_function_is_startup_reachable:
             errors.append(
