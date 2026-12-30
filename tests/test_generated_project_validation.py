@@ -1015,6 +1015,19 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         errors = validate_generated_project(files, bot2=True, require_discord=True)
         self.assertTrue(any("атомарно захоплювати" in error for error in errors))
 
+    def test_bot2_rejects_unawaited_lead_insert_inside_transaction(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "await connection.execute(\"INSERT INTO leads",
+            "connection.execute(\"INSERT INTO leads",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(
+            any("одній транзакції" in error for error in errors),
+            msg=repr(errors),
+        )
+
     def test_bot2_rejects_checkpoint_completion_not_atomic_with_lead(self):
         files = self.bot2_files("asyncpg")
         lines = files["main.py"].splitlines(keepends=True)
