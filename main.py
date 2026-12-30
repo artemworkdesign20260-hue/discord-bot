@@ -7835,6 +7835,7 @@ def validate_generated_project(
         checkpoint_processor_calls_deduplicator = False
         checkpoint_processor_marks_processed = False
         checkpoint_processor_has_atomic_claim = False
+        checkpoint_claim_precedes_processing = False
         if checkpoint_processor is not None:
             processor_nodes = list(executable_nodes(checkpoint_processor))
             for candidate in processor_nodes:
@@ -7859,6 +7860,7 @@ def validate_generated_project(
                         and re.search(r"\\bset\\b[^;]*\\bstate\\s*=\\s*['\\\"]processing['\\\"]", sql, re.IGNORECASE)
                         and re.search(r"\\bwhere\\b[^;]*\\bevent_key\\b", sql)
                         and re.search(r"\\bstate\\s+in\\s*\\(\\s*['\\\"]pending['\\\"]\\s*,\\s*['\\\"]processing['\\\"]", sql, re.IGNORECASE)
+                        and re.search(r"\\blease_owner\\s*=\\s*\\$\\d+", sql, re.IGNORECASE)
                         and re.search(r"\\blease_until\\s+is\\s+null\\s+or\\s+[^;]*\\blease_until\\s*<\\s*now\\s*\\(\\s*\\)", sql, re.IGNORECASE)
                         and re.search(r"\\breturning\\s+event_key\\b", sql, re.IGNORECASE)
                     ):
@@ -7886,6 +7888,12 @@ def validate_generated_project(
             if checkpoint_claim_lines:
                 claim_line = min(checkpoint_claim_lines)
                 checkpoint_processor_has_atomic_claim = True
+                checkpoint_claim_precedes_processing = (
+                    bool(classifier_call_lines)
+                    and bool(deduplicator_call_lines)
+                    and claim_line < min(classifier_call_lines)
+                    and claim_line < min(deduplicator_call_lines)
+                )
             if checkpoint_completion_update_lines:
                 completion_line = min(checkpoint_completion_update_lines)
                 checkpoint_processor_marks_processed = True
@@ -8050,6 +8058,10 @@ def validate_generated_project(
         if checkpoint_processor_exists and not checkpoint_processor_has_atomic_claim:
             errors.append(
                 "process_checkpoint(checkpoint) має атомарно захоплювати pending або прострочену processing-контрольну точку через умовний UPDATE ... RETURNING із lease_until."
+            )
+        if checkpoint_processor_exists and checkpoint_processor_has_atomic_claim and not checkpoint_claim_precedes_processing:
+            errors.append(
+                "process_checkpoint(checkpoint) має захопити контрольну точку з lease_owner до класифікації та перевірки дублікатів."
             )
         if checkpoint_processor_exists and (
             not checkpoint_processor_calls_classifier
