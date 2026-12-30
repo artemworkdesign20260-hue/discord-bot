@@ -8461,11 +8461,12 @@ def validate_generated_project(
                     for handler in try_node.handlers
                 )
                 and any(
-                    isinstance(body_node, ast.Await)
-                    and isinstance(body_node.value, ast.Call)
-                    and isinstance(body_node.value.func, ast.Name)
-                    and body_node.value.func.id == "recover_incomplete_checkpoints"
-                    for body_node in reachable_executable_nodes(try_node)
+                    isinstance(body_node, ast.Expr)
+                    and isinstance(body_node.value, ast.Await)
+                    and isinstance(body_node.value.value, ast.Call)
+                    and isinstance(body_node.value.value.func, ast.Name)
+                    and body_node.value.value.func.id == "recover_incomplete_checkpoints"
+                    for body_node in try_node.body
                 )
                 for try_node in reachable_executable_nodes(loop_node)
             )
