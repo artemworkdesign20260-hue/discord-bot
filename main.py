@@ -8787,7 +8787,7 @@ def validate_generated_project(
                         if child.func.attr in {"execute", "executemany", "fetchrow"} and child.args:
                             query = static_sql(child.args[0])
                             if query is not None:
-                                query = re.sub(r"/\\*.*?\\*/|--[^\\r\\n]*", " ", query, flags=re.DOTALL)
+                                query = re.sub(r"/\*.*?\*/|--[^\r\n]*", " ", query, flags=re.DOTALL)
                             if query:
                                 transaction_sql.append(query)
                                 transaction_calls.append((query, child))
