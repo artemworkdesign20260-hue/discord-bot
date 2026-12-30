@@ -2665,5 +2665,54 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         )
 
 
+    def test_bot2_rejects_recovery_not_wired_into_startup(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "    await recover_incomplete_checkpoints()\\n",
+            "",
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any(
+            "main() має викликати recover_incomplete_checkpoints()" in error
+            for error in errors
+        ))
+
+    def test_bot2_rejects_message_handler_without_checkpoint_persistence(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "    await persist_message_and_checkpoint(message)\\n",
+            "",
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any(
+            "on_message() має викликати persist_message_and_checkpoint()" in error
+            for error in errors
+        ))
+
+    def test_bot2_rejects_persistence_without_processing_checkpoint(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "    await process_checkpoint({'event_key': str(message.id)",
+            "    pass # checkpoint processing removed",
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any(
+            "persist_message_and_checkpoint() має викликати process_checkpoint()" in error
+            for error in errors
+        ))
+
+    def test_bot2_rejects_recovery_without_replaying_checkpoints(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "            await process_checkpoint(checkpoint)\\n",
+            "            pass # checkpoint replay removed\\n",
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any(
+            "recover_incomplete_checkpoints() має викликати process_checkpoint()" in error
+            for error in errors
+        ))
+
+
 if __name__ == "__main__":
     unittest.main()
