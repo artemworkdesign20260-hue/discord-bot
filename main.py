@@ -8438,17 +8438,27 @@ def validate_generated_project(
                         None,
                     )
                     sql = static_sql(sql_node) if sql_node is not None else None
-                    claim_owner_match = re.search(r"\blease_owner\s*=\s*\$(\d+)", sql, re.IGNORECASE) if sql else None
+                    claim_set_match = re.search(
+                        r"\bset\b(.*?)(?:\bwhere\b)",
+                        sql,
+                        re.IGNORECASE | re.DOTALL,
+                    ) if sql else None
+                    claim_set_clause = claim_set_match.group(1) if claim_set_match else ""
+                    claim_owner_match = re.search(
+                        r"\blease_owner\s*=\s*\$(\d+)",
+                        claim_set_clause,
+                        re.IGNORECASE,
+                    )
                     if (
                         sql
                         and claim_owner_match
-                         and re.search(r"\bupdate\s+processing_checkpoints\b", sql, re.IGNORECASE)
-                        and re.search(r"\bset\b[^;]*\bstate\s*=\s*'processing'", sql, re.IGNORECASE)
-                        and re.search(r"\bwhere\b[^;]*\bevent_key\b", sql)
+                        and re.search(r"\bupdate\s+processing_checkpoints\b", sql, re.IGNORECASE)
+                        and re.search(r"\bstate\s*=\s*'processing'", claim_set_clause, re.IGNORECASE)
+                        and re.search(r"\blease_until\s*=\s*clock_timestamp\s*\(\s*\)\s*\+", claim_set_clause, re.IGNORECASE)
+                        and re.search(r"\bwhere\b[^;]*\bevent_key\s*=\s*\$\d+", sql, re.IGNORECASE)
                         and re.search(r"\bstate\s+in\s*\(\s*'pending'\s*,\s*'processing'", sql, re.IGNORECASE)
-                        and re.search(r"\blease_owner\s*=\s*\$\d+", sql, re.IGNORECASE)
                         and re.search(r"\blease_until\s+is\s+null\s+or\s+[^;]*\blease_until\s*<\s*clock_timestamp\s*\(\s*\)", sql, re.IGNORECASE)
-                         and re.search(r"\breturning\s+event_key\b", sql, re.IGNORECASE)
+                        and re.search(r"\breturning\s+event_key\b", sql, re.IGNORECASE)
                     ):
                         checkpoint_claim_lines.append(candidate.lineno)
                         checkpoint_claim_owner_parameters.append(int(claim_owner_match.group(1)))
