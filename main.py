@@ -7789,23 +7789,23 @@ def validate_generated_project(
                 for statement in statements:
                     if isinstance(statement, (ast.Break, ast.Return, ast.Raise)):
                         return True
+                    if isinstance(statement, ast.Continue):
+                        return False
                     if isinstance(statement, ast.If):
                         truth = constant_truth(statement.test)
                         if truth is True:
-                            if block_always_break(statement.body):
-                                return True
-                        elif truth is False:
-                            if block_always_break(statement.orelse):
-                                return True
-                        elif statement.orelse and (
+                            return block_always_break(statement.body)
+                        if truth is False:
+                            return block_always_break(statement.orelse)
+                        return bool(statement.orelse) and (
                             block_always_break(statement.body)
                             and block_always_break(statement.orelse)
-                        ):
-                            return True
-                    elif isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                        )
+                    if isinstance(
+                        statement,
+                        (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef),
+                    ):
                         continue
-                    elif isinstance(statement, (ast.Continue, ast.Break)):
-                        return isinstance(statement, ast.Break)
                 return False
 
             def statement_exits(statement):
