@@ -2552,5 +2552,21 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         )
 
 
+    def test_bot2_rejects_dedupe_lookup_after_unconditional_if_return(self):
+        files = self.bot2_files("asyncpg")
+        original = "        duplicate = await is_duplicate_lead_in_database(dedupe_key)\n"
+        replacement = (
+            "        if True:\n"
+            "            return None\n"
+            + original
+        )
+        files["main.py"] = files["main.py"].replace(original, replacement)
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(
+            any("dedupe_key" in error for error in errors),
+            msg=repr(errors),
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
