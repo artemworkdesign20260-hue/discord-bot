@@ -8468,11 +8468,17 @@ def validate_generated_project(
             for startup_node in reachable_executable_nodes(main_startup_function):
                 if not isinstance(startup_node, ast.Try):
                     continue
-                finalbody_nodes = [
-                    child
-                    for statement in startup_node.finalbody
-                    for child in ast.walk(statement)
-                ]
+                # Inspect only executable statements in finally. ast.walk()
+                # also descends into nested helpers that may never be called,
+                # allowing dead cleanup code to satisfy the shutdown contract.
+                finalbody_nodes = []
+                pending_finalbody_nodes = list(startup_node.finalbody)
+                while pending_finalbody_nodes:
+                    child = pending_finalbody_nodes.pop()
+                    if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                        continue
+                    finalbody_nodes.append(child)
+                    pending_finalbody_nodes.extend(ast.iter_child_nodes(child))
                 cancels_recovery_task = any(
                     isinstance(child, ast.Call)
                     and isinstance(child.func, ast.Attribute)
