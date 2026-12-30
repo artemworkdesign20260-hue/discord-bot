@@ -506,7 +506,7 @@ class SandboxWorkflowSupplyChainTests(unittest.TestCase):
             action_refs.extend(
                 (workflow_path.name, action_ref)
                 for action_ref in re.findall(
-                    r"^\\s*uses:\\s*([^\\s]+)", workflow, re.MULTILINE
+                    r"^\s*uses:\s*([^\s]+)", workflow, re.MULTILINE
                 )
             )
         self.assertTrue(action_refs)
