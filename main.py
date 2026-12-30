@@ -8150,7 +8150,7 @@ def validate_generated_project(
         )
 
         has_expired_checkpoint_recovery_filter = any(
-            (executable_sql := re.sub(r"/\\*.*?\\*/|--[^\\r\\n]*", " ", sql, flags=re.DOTALL))
+            (executable_sql := re.sub(r"/\*.*?\*/|--[^\r\n]*", " ", sql, flags=re.DOTALL))
             and re.search(r"\bselect\b", executable_sql)
             and re.search(r"\bfrom\s+processing_checkpoints\b", executable_sql)
             and re.search(r"\bwhere\b", executable_sql)
