@@ -8150,13 +8150,14 @@ def validate_generated_project(
         )
 
         has_expired_checkpoint_recovery_filter = any(
-            re.search(r"\bselect\b", sql)
-            and re.search(r"\bfrom\s+processing_checkpoints\b", sql)
-            and re.search(r"\bwhere\b", sql)
-            and "pending" in sql.casefold()
-            and "processing" in sql.casefold()
-            and re.search(r"\blease_until\s+is\s+null", sql, re.IGNORECASE)
-            and re.search(r"\blease_until\s*(?:<=|<)\s*clock_timestamp\s*\(\s*\)", sql, re.IGNORECASE)
+            (executable_sql := re.sub(r"/\\*.*?\\*/|--[^\\r\\n]*", " ", sql, flags=re.DOTALL))
+            and re.search(r"\bselect\b", executable_sql)
+            and re.search(r"\bfrom\s+processing_checkpoints\b", executable_sql)
+            and re.search(r"\bwhere\b", executable_sql)
+            and "pending" in executable_sql.casefold()
+            and "processing" in executable_sql.casefold()
+            and re.search(r"\blease_until\s+is\s+null", executable_sql, re.IGNORECASE)
+            and re.search(r"\blease_until\s*(?:<=|<)\s*clock_timestamp\s*\(\s*\)", executable_sql, re.IGNORECASE)
             for sql in startup_sql
         )
 
