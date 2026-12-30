@@ -3234,6 +3234,32 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             for error in errors
         ), msg=repr(errors))
 
+    def test_bot2_rejects_unawaited_checkpoint_claim(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "claim = await pool.fetchrow(\"UPDATE processing_checkpoints",
+            "claim = pool.fetchrow(\"UPDATE processing_checkpoints",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(
+            any("атомарно захоплювати pending" in error for error in errors),
+            msg=repr(errors),
+        )
+
+    def test_bot2_rejects_unawaited_checkpoint_completion(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "completed = await connection.fetchrow(\"UPDATE processing_checkpoints",
+            "completed = connection.fetchrow(\"UPDATE processing_checkpoints",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(
+            any("позначати контрольну точку як processed/completed" in error for error in errors),
+            msg=repr(errors),
+        )
+
     def test_bot2_rejects_unawaited_checkpoint_insert_in_persistence_transaction(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
