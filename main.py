@@ -9528,6 +9528,12 @@ def validate_generated_project(
         heartbeat_has_fenced_update = False
         heartbeat_sql_binds_event_and_owner = False
         if heartbeat_function is not None:
+            awaited_heartbeat_call_ids = {
+                id(awaited.value)
+                for awaited in ast.walk(heartbeat_function)
+                if isinstance(awaited, ast.Await)
+                and isinstance(awaited.value, ast.Call)
+            }
             heartbeat_parameters = [
                 argument.arg for argument in heartbeat_function.args.args
             ]
@@ -9538,6 +9544,7 @@ def validate_generated_project(
                     isinstance(node, ast.Call)
                     and isinstance(node.func, ast.Attribute)
                     and node.func.attr == "fetchrow"
+                    and id(node) in awaited_heartbeat_call_ids
                 ):
                     continue
                 sql_node = node.args[0] if node.args else None
