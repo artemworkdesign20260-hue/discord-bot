@@ -907,7 +907,7 @@ async def recover_unlinked_render_services():
                                     row["order_id"], claim_until_epoch, persisted_service_id,
                                 )
                             print(
-                                f"[RENDER RECOVERY] Order #{row['order_id']} identity mismatch; 
+                                f"[RENDER RECOVERY] Order #{row['order_id']} identity mismatch; "
                                 "persisted service ID was not overwritten and automatic retries were stopped."
                             )
                             continue
