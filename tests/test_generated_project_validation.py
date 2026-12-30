@@ -3133,5 +3133,28 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         self.assertTrue(any("перевіряти результат fenced UPDATE всередині тієї самої транзакції" in error for error in errors))
 
 
+    def test_bot2_rejects_recovery_cleanup_hidden_in_uninvoked_nested_helper(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "        recovery_task.cancel()\\n"
+            "        try:\\n"
+            "            await recovery_task\\n"
+            "        except asyncio.CancelledError:\\n"
+            "            pass",
+            "        async def cleanup_recovery_task():\\n"
+            "            recovery_task.cancel()\\n"
+            "            try:\\n"
+            "                await recovery_task\\n"
+            "            except asyncio.CancelledError:\\n"
+            "                pass",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(
+            any("скасовувати recovery_task і await-ити її у finally" in error for error in errors),
+            msg=repr(errors),
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
