@@ -461,13 +461,13 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_bot2_rejects_recovery_started_after_discord_gateway(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
-            "    await recover_incomplete_checkpoints()\\n",
+            "    await recover_incomplete_checkpoints()\n",
             "",
             1,
         ).replace(
-            '    await bot.start(os.getenv("DISCORD_TOKEN"))\\n',
-            '    await bot.start(os.getenv("DISCORD_TOKEN"))\\n'
-            "    await recover_incomplete_checkpoints()\\n",
+            '    await bot.start(os.getenv("DISCORD_TOKEN"))\n',
+            '    await bot.start(os.getenv("DISCORD_TOKEN"))\n'
+            "    await recover_incomplete_checkpoints()\n",
             1,
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
