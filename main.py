@@ -7898,7 +7898,6 @@ def validate_generated_project(
                         and re.search(r"\bwhere\b[^;]*\bevent_key\b", sql)
                         and re.search(r"\bstate\s+in\s*\(\s*'pending'\s*,\s*'processing'", sql, re.IGNORECASE)
                         and re.search(r"\blease_owner\s*=\s*\$\d+", sql, re.IGNORECASE)
-                    and re.search(r"\blease_until\s*>\s*now\s*\(\s*\)", sql, re.IGNORECASE)
                         and re.search(r"\blease_until\s+is\s+null\s+or\s+[^;]*\blease_until\s*<\s*now\s*\(\s*\)", sql, re.IGNORECASE)
                         and re.search(r"\breturning\s+event_key\b", sql, re.IGNORECASE)
                     ):
@@ -7911,7 +7910,7 @@ def validate_generated_project(
                 if not (
                     isinstance(candidate, ast.Call)
                     and isinstance(candidate.func, ast.Attribute)
-                    and candidate.func.attr in {"execute", "executemany"}
+                    and candidate.func.attr in {"execute", "executemany", "fetchrow"}
                 ):
                     continue
                 sql_node = candidate.args[0] if candidate.args else next(
@@ -7953,10 +7952,54 @@ def validate_generated_project(
                 checkpoint_processor_calls_deduplicator = any(
                     line < completion_line for line in deduplicator_call_lines
                 )
+        checkpoint_completion_is_atomic_with_lead = False
+        if checkpoint_processor is not None:
+            for context in processor_nodes:
+                if not isinstance(context, (ast.With, ast.AsyncWith)):
+                    continue
+                is_transaction = any(
+                    isinstance(item.context_expr, ast.Call)
+                    and isinstance(item.context_expr.func, ast.Attribute)
+                    and item.context_expr.func.attr == "transaction"
+                    for item in context.items
+                )
+                if not is_transaction:
+                    continue
+                transaction_sql = []
+                pending_transaction_nodes = list(context.body)
+                while pending_transaction_nodes:
+                    child = pending_transaction_nodes.pop()
+                    if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                        continue
+                    if isinstance(child, ast.Call) and isinstance(child.func, ast.Attribute):
+                        if child.func.attr in {"execute", "executemany", "fetchrow"} and child.args:
+                            query = static_sql(child.args[0])
+                            if query:
+                                transaction_sql.append(query)
+                    pending_transaction_nodes.extend(ast.iter_child_nodes(child))
+                guarded_lead_insert = any(
+                    re.search(r"\binsert\s+into\s+leads\b", query, re.IGNORECASE)
+                    and re.search(r"\bwhere\s+exists\s*\(\s*select\s+1\s+from\s+processing_checkpoints\b", query, re.IGNORECASE)
+                    and re.search(r"\blease_owner\s*=\s*\$\d+", query, re.IGNORECASE)
+                    and re.search(r"\blease_until\s*>\s*now\s*\(\s*\)", query, re.IGNORECASE)
+                    for query in transaction_sql
+                )
+                fenced_completion = any(
+                    re.search(r"\bupdate\s+processing_checkpoints\b", query, re.IGNORECASE)
+                    and re.search(r"\bset\b[^;]*\bstate\s*=", query, re.IGNORECASE)
+                    and any(value in query.lower() for value in ("'processed'", "'completed'", "'done'"))
+                    and re.search(r"\blease_owner\s*=\s*\$\d+", query, re.IGNORECASE)
+                    and re.search(r"\blease_until\s*>\s*now\s*\(\s*\)", query, re.IGNORECASE)
+                    and re.search(r"\breturning\s+event_key\b", query, re.IGNORECASE)
+                    for query in transaction_sql
+                )
+                if guarded_lead_insert and fenced_completion:
+                    checkpoint_completion_is_atomic_with_lead = True
+                    break
         completion_without_live_lease = any(
             isinstance(candidate, ast.Call)
             and isinstance(candidate.func, ast.Attribute)
-            and candidate.func.attr in {"execute", "executemany"}
+            and candidate.func.attr in {"execute", "executemany", "fetchrow"}
             and candidate.args
             and (sql := static_sql(candidate.args[0]))
             and re.search(r"\bupdate\s+processing_checkpoints\b", sql, re.IGNORECASE)
@@ -7965,6 +8008,10 @@ def validate_generated_project(
             and not re.search(r"\blease_until\s*>\s*now\s*\(\s*\)", sql, re.IGNORECASE)
             for candidate in processor_nodes
         ) if checkpoint_processor is not None else False
+        if checkpoint_processor_exists and not checkpoint_completion_is_atomic_with_lead:
+            errors.append(
+                "Запис ліда та завершення контрольної точки мають бути в одній транзакції, із перевіркою чинного lease перед записом і fenced UPDATE ... RETURNING."
+            )
         if checkpoint_processor_exists and completion_without_live_lease:
             errors.append(
                 "Завершення контрольної точки має вимагати lease_until > NOW(), щоб прострочений worker не міг позначити подію обробленою."
