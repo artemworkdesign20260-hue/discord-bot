@@ -7696,6 +7696,35 @@ def validate_generated_project(
                     continue
                 yield node
                 pending_nodes.extend(ast.iter_child_nodes(node))
+
+        def reachable_executable_nodes(function):
+            """Skip statically unreachable literal-false branches in a function."""
+            def visit(node):
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                    return
+                yield node
+                if isinstance(node, ast.If):
+                    yield from visit(node.test)
+                    if isinstance(node.test, ast.Constant):
+                        branch = node.body if bool(node.test.value) else node.orelse
+                        for child in branch:
+                            yield from visit(child)
+                    else:
+                        for child in node.body:
+                            yield from visit(child)
+                        for child in node.orelse:
+                            yield from visit(child)
+                    return
+                if isinstance(node, ast.While) and isinstance(node.test, ast.Constant) and not bool(node.test.value):
+                    yield from visit(node.test)
+                    for child in node.orelse:
+                        yield from visit(child)
+                    return
+                for child in ast.iter_child_nodes(node):
+                    yield from visit(child)
+
+            for statement in function.body:
+                yield from visit(statement)
         roots = {
             name for name in storage_functions
             if name in {"main", "on_message"}
@@ -8064,7 +8093,7 @@ def validate_generated_project(
         checkpoint_processor_has_atomic_claim = False
         checkpoint_claim_precedes_processing = False
         if checkpoint_processor is not None:
-            processor_nodes = list(executable_nodes(checkpoint_processor))
+            processor_nodes = list(reachable_executable_nodes(checkpoint_processor))
             for candidate in processor_nodes:
                 if isinstance(candidate, ast.If):
                     test = candidate.test
@@ -8426,7 +8455,7 @@ def validate_generated_project(
         processor_lead_insert_line = None
         processor_completion_line = None
         if checkpoint_processor is not None:
-            processor_nodes_for_dedupe = list(executable_nodes(checkpoint_processor))
+            processor_nodes_for_dedupe = list(reachable_executable_nodes(checkpoint_processor))
             processor_completion_line = min(
                 (
                     candidate.lineno
