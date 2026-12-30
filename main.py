@@ -8628,8 +8628,8 @@ def validate_generated_project(
                         None,
                     )
                     sql = static_sql(sql_node) if sql_node is not None else None
-                    if sql is not None:
-                        sql = re.sub(r"/\*.*?\*/|--[^\r\n]*", " ", sql, flags=re.DOTALL)
+                if sql is not None:
+                    sql = re.sub(r"/\*.*?\*/|--[^\r\n]*", " ", sql, flags=re.DOTALL)
                     claim_set_match = re.search(
                         r"\bset\b(.*?)(?:\bwhere\b)",
                         sql,
