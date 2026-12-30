@@ -8153,6 +8153,19 @@ def validate_generated_project(
             and node.func.attr == "sleep"
             for node in heartbeat_nodes
         )
+        heartbeat_checks_lost_lease = any(
+            isinstance(node, ast.If)
+            and isinstance(node.test, ast.Compare)
+            and isinstance(node.test.left, ast.Name)
+            and node.test.left.id == "renewed"
+            and len(node.test.ops) == 1
+            and isinstance(node.test.ops[0], ast.Is)
+            and len(node.test.comparators) == 1
+            and isinstance(node.test.comparators[0], ast.Constant)
+            and node.test.comparators[0].value is None
+            and any(isinstance(child, ast.Raise) for statement in node.body for child in ast.walk(statement))
+            for node in heartbeat_nodes
+        )
         heartbeat_has_fenced_update = False
         if heartbeat_function is not None:
             for node in heartbeat_nodes:
@@ -8205,11 +8218,12 @@ def validate_generated_project(
             and heartbeat_has_loop
             and heartbeat_has_sleep
             and heartbeat_has_fenced_update
+            and heartbeat_checks_lost_lease
             and processor_starts_heartbeat
             and processor_stops_heartbeat
         ):
             errors.append(
-                "Bot 2 має запускати періодичне поновлення lease через renew_checkpoint_lease(): heartbeat повинен циклічно чекати, оновлювати lease_until з перевіркою event_key/state/lease_owner, запускатися після захоплення та скасовуватися у finally."
+                "Bot 2 має запускати періодичне поновлення lease через renew_checkpoint_lease(): heartbeat повинен циклічно поновлювати lease, перевіряти результат RETURNING і зупиняти обробку при втраті lease, запускатися після захоплення та скасовуватися у finally."
             )
         if checkpoint_processor_exists and checkpoint_claim_lines and (
             not checkpoint_claim_owner_values
