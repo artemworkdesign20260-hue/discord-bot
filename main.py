@@ -9334,6 +9334,37 @@ def validate_generated_project(
             for node in ast.walk(main_tree_for_storage)
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
         }
+
+        # Check that Bot 2's durable checkpoint helpers are actually wired
+        # into startup, message ingestion, and recovery—not merely defined.
+        def direct_function_calls(function_node):
+            calls = set()
+
+            def visit(node):
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                    return
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+                    calls.add(node.func.id)
+                for child in ast.iter_child_nodes(node):
+                    visit(child)
+
+            for statement in function_node.body:
+                visit(statement)
+            return calls
+
+        required_pipeline_edges = (
+            ("main", "recover_incomplete_checkpoints", "startup recovery"),
+            ("on_message", "persist_message_and_checkpoint", "message checkpoint persistence"),
+            ("persist_message_and_checkpoint", "process_checkpoint", "checkpoint processing"),
+            ("recover_incomplete_checkpoints", "process_checkpoint", "checkpoint replay"),
+        )
+        for caller_name, callee_name, label in required_pipeline_edges:
+            caller_node = function_nodes.get(caller_name)
+            if caller_node is None or callee_name not in direct_function_calls(caller_node):
+                errors.append(
+                    f"Bot 2 має реально з'єднувати {label}: "
+                    f"{caller_name}() має викликати {callee_name}()."
+                )
         self_test_helpers = {
             "test_lead_classification": "classify_lead",
             "test_deduplication": "is_duplicate_lead_key",
