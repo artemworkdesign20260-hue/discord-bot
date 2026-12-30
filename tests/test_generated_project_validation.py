@@ -519,6 +519,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         files["main.py"] = files["main.py"].replace(
             "    await recover_incomplete_checkpoints()\n",
             "",
+            1,
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
         self.assertTrue(any("main() має викликати recover_incomplete_checkpoints()" in error for error in errors), msg=repr(errors))
@@ -899,6 +900,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         files["main.py"] = files["main.py"].replace(
             "    await recover_incomplete_checkpoints()\n",
             "",
+            1,
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
         self.assertTrue(any("незавершені processing_checkpoints" in error for error in errors), msg=repr(errors))
@@ -2889,6 +2891,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         files["main.py"] = files["main.py"].replace(
             "    await recover_incomplete_checkpoints()\n",
             "",
+            1,
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
         self.assertTrue(any(
