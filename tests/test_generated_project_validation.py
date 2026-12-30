@@ -1989,7 +1989,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         checkpoint_line = next(line for line in lines if "INSERT INTO processing_checkpoints" in line and "str(message.id)" in line)
         lines = [line for line in lines if line not in {lead_line, checkpoint_line}]
         transaction_index = next(i for i, line in enumerate(lines) if "async with connection.transaction():" in line)
-        lines.insert(transaction_index + 1, "            pass\\n")
+        lines.insert(transaction_index + 1, "            pass" + chr(10))
         persistence_index = next(i for i, line in enumerate(lines) if line.startswith("async def persist_review_decision("))
         lines[persistence_index:persistence_index] = [lead_line[4:], checkpoint_line[4:]]
         files["main.py"] = "".join(lines)
