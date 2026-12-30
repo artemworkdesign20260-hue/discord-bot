@@ -880,8 +880,8 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_bot2_rejects_checkpoint_completion_fence_hidden_in_sql_comment(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
-            "AND lease_until > clock_timestamp() RETURNING event_key",
-            "/* AND lease_until > clock_timestamp() */ TRUE RETURNING event_key",
+            "state = 'processed' WHERE event_key = $1 AND state = 'processing' AND lease_owner = $2 AND lease_until > clock_timestamp() RETURNING event_key",
+            "state = 'processed' WHERE event_key = $1 AND state = 'processing' AND lease_owner = $2 /* AND lease_until > clock_timestamp() */ TRUE RETURNING event_key",
             1,
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
