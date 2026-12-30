@@ -9600,7 +9600,10 @@ async def process_order(
                     f"**Технічна причина:** `{safe_error}`"
                 )
 
-                order.status = "ERROR"
+                # An ambiguous Render create outcome must remain INTERRUPTED so
+                # startup reconciliation can find the already-created service.
+                if order.status != "INTERRUPTED":
+                    order.status = "ERROR"
                 # Preserve the precise inner stage so startup recovery can select it.
                 order.error_type = order.error_type or type(error).__name__
                 order.error_stage = order.error_stage or current_stage
