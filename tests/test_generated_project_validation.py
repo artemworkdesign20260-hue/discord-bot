@@ -213,7 +213,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
                 "    pool = await asyncpg.create_pool(DATABASE_URL)\n"
                 "    async with pool.acquire() as connection:\n"
                 "        await connection.execute('CREATE TABLE IF NOT EXISTS leads (lead_id TEXT PRIMARY KEY, dedupe_key TEXT NOT NULL UNIQUE, status TEXT NOT NULL, review_decision TEXT, reviewed_by TEXT)')\n"
-                "        await connection.execute('CREATE TABLE IF NOT EXISTS processing_checkpoints (event_key TEXT PRIMARY KEY, content TEXT NOT NULL, state TEXT NOT NULL, lease_owner TEXT, lease_until TIMESTAMPTZ)')\n"
+                "        await connection.execute('CREATE TABLE IF NOT EXISTS processing_checkpoints (event_key TEXT PRIMARY KEY, guild_id BIGINT NOT NULL, channel_id BIGINT NOT NULL, message_id BIGINT NOT NULL, content TEXT NOT NULL, state TEXT NOT NULL, lease_owner TEXT, lease_until TIMESTAMPTZ)')\n"
                 "    return pool\n"
             )
             extra += (
@@ -221,13 +221,13 @@ class GeneratedProjectValidationTests(unittest.TestCase):
                 "    async with pool.acquire() as connection:\n"
                 "        async with connection.transaction():\n"
                 ""
-                "            await connection.execute(\"INSERT INTO processing_checkpoints (event_key, content, state, lease_owner, lease_until) VALUES ($1, $2, 'pending', NULL, NULL) ON CONFLICT DO NOTHING\", str(message.id), message.content)\n"
-                "    await process_checkpoint({'event_key': str(message.id), 'content': message.content})\n"
+                "            await connection.execute(\"INSERT INTO processing_checkpoints (event_key, guild_id, channel_id, message_id, content, state, lease_owner, lease_until) VALUES ($1, $2, $3, $4, $5, 'pending', NULL, NULL) ON CONFLICT DO NOTHING\", str(message.id), message.guild.id, message.channel.id, message.id, message.content)\n"
+                "    await process_checkpoint({'event_key': str(message.id), 'guild_id': message.guild.id, 'channel_id': message.channel.id, 'message_id': message.id, 'content': message.content})\n"
                 "async def persist_review_decision(interaction):\n"
                 "    await pool.execute('UPDATE leads SET status = $1, review_decision = $2, reviewed_by = $3 WHERE lead_id = $4', 'reviewed', 'approved', str(interaction.user.id), 'fixture')\n"
                 "async def recover_incomplete_checkpoints():\n"
                 "    async with pool.acquire() as connection:\n"
-                "        pending = await connection.fetch(\"SELECT event_key, content FROM processing_checkpoints WHERE state IN ('pending', 'processing')\")\n"
+                "        pending = await connection.fetch(\"SELECT event_key, guild_id, channel_id, message_id, content FROM processing_checkpoints WHERE state IN ('pending', 'processing')\")\n"
                 "        for checkpoint in pending:\n"
                 "            await process_checkpoint(checkpoint)\n"
                 "async def renew_checkpoint_lease(event_key, worker_id, lease_lost):\n"
@@ -684,8 +684,8 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_bot2_rejects_checkpoint_insert_with_static_payload(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
-            "str(message.id), message.content)",
-            "str(message.id), 'placeholder')",
+            "message.id, message.content)",
+            "message.id, 'placeholder')",
             1,
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
@@ -695,17 +695,27 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
             "str(message.id), message.content)",
-            "str(message.id), 'placeholder', message.content)",
+            "message.id, 'placeholder', message.content)",
             1,
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
         self.assertTrue(any("реальний вміст події" in error for error in errors))
 
+    def test_bot2_rejects_checkpoint_without_discord_message_identity(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "message.guild.id",
+            "0",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("guild_id/channel_id/message_id" in error for error in errors))
+
     def test_bot2_rejects_checkpoint_insert_that_drops_event_payload(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
-            "processing_checkpoints (event_key, content, state, lease_owner, lease_until)",
-            "processing_checkpoints (event_key, state, lease_owner, lease_until)",
+            "processing_checkpoints (event_key, guild_id, channel_id, message_id, content, state, lease_owner, lease_until)",
+            "processing_checkpoints (event_key, guild_id, channel_id, message_id, state, lease_owner, lease_until)",
             1,
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
