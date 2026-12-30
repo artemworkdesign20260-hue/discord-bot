@@ -2598,5 +2598,40 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         )
 
 
+    def test_bot2_rejects_dedupe_lookup_after_while_with_dead_break(self):
+        files = self.bot2_files("asyncpg")
+        original = "        duplicate = await is_duplicate_lead_in_database(dedupe_key)\n"
+        replacement = (
+            "        while True:\n"
+            "            if False:\n"
+            "                break\n"
+            "            continue\n"
+            + original
+        )
+        files["main.py"] = files["main.py"].replace(original, replacement)
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(
+            any("dedupe_key" in error for error in errors),
+            msg=repr(errors),
+        )
+
+    def test_bot2_rejects_dedupe_lookup_after_while_with_nested_loop_break(self):
+        files = self.bot2_files("asyncpg")
+        original = "        duplicate = await is_duplicate_lead_in_database(dedupe_key)\n"
+        replacement = (
+            "        while True:\n"
+            "            for _ in range(1):\n"
+            "                break\n"
+            "            continue\n"
+            + original
+        )
+        files["main.py"] = files["main.py"].replace(original, replacement)
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(
+            any("dedupe_key" in error for error in errors),
+            msg=repr(errors),
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
