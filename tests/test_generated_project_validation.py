@@ -594,13 +594,13 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_bot2_rejects_renewal_loss_check_that_only_defines_nested_signal(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
-            "        if renewed is None:\\n"
-            "            lease_lost.set()\\n"
-            "            return\\n",
-            "        if renewed is None:\\n"
-            "            def unused_signal():\\n"
-            "                lease_lost.set()\\n"
-            "            return\\n",
+            "        if renewed is None:\n"
+            "            lease_lost.set()\n"
+            "            return\n",
+            "        if renewed is None:\n"
+            "            def unused_signal():\n"
+            "                lease_lost.set()\n"
+            "            return\n",
             1,
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
