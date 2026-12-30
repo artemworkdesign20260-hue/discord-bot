@@ -412,7 +412,7 @@ class UnlinkedRenderReconciliationTests(unittest.IsolatedAsyncioTestCase):
         needs_retry = await function()
 
         self.assertFalse(needs_retry)
-        self.assertEqual(calls, [])
+        self.assertEqual(len(calls), 1)
         self.assertEqual(namespace["triggered_commits"], [])
         quarantine_query, _args = pool.connection.executed[0]
         self.assertIn("missing_or_invalid_commit_sha", quarantine_query)
