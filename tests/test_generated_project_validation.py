@@ -333,6 +333,16 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         errors = validate_generated_project(files, bot2=True, require_discord=True)
         self.assertTrue(any("скасовувати recovery_task і await-ити її у finally" in error for error in errors))
 
+    def test_bot2_rejects_recovery_task_without_cancelled_error_handling(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "except asyncio.CancelledError:",
+            "except RuntimeError:",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("скасовувати recovery_task і await-ити її у finally" in error for error in errors))
+
     def test_bot2_requires_background_retry_for_live_checkpoint_leases(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
