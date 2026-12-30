@@ -583,7 +583,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_bot2_rejects_lead_insert_without_live_lease_guard(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
-            " WHERE EXISTS (SELECT 1 FROM processing_checkpoints WHERE event_key = $1 AND state = 'processing' AND lease_owner = $3 AND lease_until > clock_timestamp())",
+            " WHERE EXISTS (SELECT 1 FROM processing_checkpoints WHERE event_key = $1 AND state = 'processing' AND lease_owner = $4 AND lease_until > clock_timestamp())",
             "",
             1,
         )
@@ -2216,8 +2216,12 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         lead_line = next(line for line in lines if "INSERT INTO leads" in line)
         checkpoint_line = next(line for line in lines if "INSERT INTO processing_checkpoints" in line and "message.content" in line)
         lines = [line for line in lines if line not in {lead_line, checkpoint_line}]
-        transaction_index = next(i for i, line in enumerate(lines) if "async with connection.transaction():" in line)
-        lines.insert(transaction_index + 1, "            pass" + chr(10))
+        processor_index = next(i for i, line in enumerate(lines) if line.startswith("async def process_checkpoint("))
+        transaction_index = next(
+            i for i in range(processor_index, len(lines))
+            if "async with connection.transaction():" in lines[i]
+        )
+        lines.insert(transaction_index + 1, "                pass" + chr(10))
         persistence_index = next(i for i, line in enumerate(lines) if line.startswith("async def persist_review_decision("))
         lines[persistence_index:persistence_index] = [lead_line[4:], checkpoint_line[4:]]
         files["main.py"] = "".join(lines)
@@ -2238,15 +2242,21 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_rejects_uninvoked_nested_transaction_helper(self):
         files = self.bot2_files("asyncpg")
         lines = files["main.py"].splitlines(keepends=True)
-        transaction_index = next(i for i, line in enumerate(lines) if "async with connection.transaction():" in line)
+        processor_index = next(i for i, line in enumerate(lines) if line.startswith("async def process_checkpoint("))
+        transaction_index = next(
+            i for i in range(processor_index, len(lines))
+            if "async with connection.transaction():" in lines[i]
+        )
         lead_line = next(line for line in lines if "INSERT INTO leads" in line)
-        checkpoint_line = next(line for line in lines if "INSERT INTO processing_checkpoints" in line and "message.content" in line)
-        lines = [line for line in lines if line not in {lead_line, checkpoint_line}]
-        transaction_index = next(i for i, line in enumerate(lines) if "async with connection.transaction():" in line)
+        lines = [line for line in lines if line != lead_line]
+        processor_index = next(i for i, line in enumerate(lines) if line.startswith("async def process_checkpoint("))
+        transaction_index = next(
+            i for i in range(processor_index, len(lines))
+            if "async with connection.transaction():" in line
+        )
         lines[transaction_index:transaction_index + 1] = [
-            "        async def deferred_writes():" + chr(10),
+            "                async def deferred_writes():" + chr(10),
             lead_line,
-            checkpoint_line,
         ]
         files["main.py"] = "".join(lines)
         errors = validate_generated_project(files, bot2=True, require_discord=True)
