@@ -595,7 +595,7 @@ async def mark_invalid_interrupted_render_orders_for_manual_review():
                            ELSE 'invalid_render_identity'
                        END AS review_reason
                 FROM grox_orders AS candidate
-                WHERE candidate.status = 'INTERRUPTED'
+                WHERE (candidate.status = 'INTERRUPTED' OR (candidate.status = 'ERROR' AND candidate.payload->>'error_stage' IN ('persist_render_identity', 'render_commit_deploy')))
                   AND COALESCE(
                       candidate.payload->'render_recovery_manual_review',
                       'false'::jsonb
@@ -671,7 +671,7 @@ async def mark_invalid_interrupted_render_orders_for_manual_review():
                 updated_at = NOW()
             FROM candidates
             WHERE orders.order_id = candidates.order_id
-              AND orders.status = 'INTERRUPTED'
+              AND (orders.status = 'INTERRUPTED' OR (orders.status = 'ERROR' AND orders.payload->>'error_stage' IN ('persist_render_identity', 'render_commit_deploy')))
             RETURNING orders.order_id, candidates.review_reason
             """,
             RENDER_RECOVERY_QUARANTINE_BATCH_SIZE,
@@ -729,7 +729,7 @@ async def recover_unlinked_render_services():
                         SELECT EXISTS (
                             SELECT 1
                             FROM grox_orders
-                            WHERE status = 'INTERRUPTED'
+                            WHERE (status = 'INTERRUPTED' OR (status = 'ERROR' AND payload->>'error_stage' IN ('persist_render_identity', 'render_commit_deploy')))
                               AND jsonb_typeof(payload) = 'object'
                               AND jsonb_typeof(payload->'render_service_name') = 'string'
                               AND jsonb_typeof(payload->'project_repo_path') = 'string'
@@ -756,7 +756,7 @@ async def recover_unlinked_render_services():
                     WITH candidates AS (
                         SELECT order_id
                         FROM grox_orders
-                        WHERE status = 'INTERRUPTED'
+                        WHERE (status = 'INTERRUPTED' OR (status = 'ERROR' AND payload->>'error_stage' IN ('persist_render_identity', 'render_commit_deploy')))
                           AND jsonb_typeof(payload) = 'object'
                           AND jsonb_typeof(payload->'render_service_name') = 'string'
                           AND jsonb_typeof(payload->'project_repo_path') = 'string'
@@ -800,7 +800,7 @@ async def recover_unlinked_render_services():
                         SELECT EXISTS (
                             SELECT 1
                             FROM grox_orders
-                            WHERE status = 'INTERRUPTED'
+                            WHERE (status = 'INTERRUPTED' OR (status = 'ERROR' AND payload->>'error_stage' IN ('persist_render_identity', 'render_commit_deploy')))
                               AND COALESCE(payload->>'render_service_name', '') <> ''
                               AND COALESCE(payload->>'project_repo_path', '') <> ''
                               AND COALESCE(payload->>'project_branch', '') <> ''
@@ -853,7 +853,7 @@ async def recover_unlinked_render_services():
                                     ),
                                     updated_at = NOW()
                                 WHERE order_id = $1
-                                  AND status = 'INTERRUPTED'
+                                  AND (status = 'INTERRUPTED' OR (status = 'ERROR' AND payload->>'error_stage' IN ('persist_render_identity', 'render_commit_deploy')))
                                   AND payload->>'render_recovery_claim_until_epoch' = $2
                                   AND CASE
                                         WHEN jsonb_typeof(payload->'render_recovery_claim_until_epoch') = 'number'
@@ -884,6 +884,36 @@ async def recover_unlinked_render_services():
                         recovered_service_id = str(recovered.get("id") or "").strip()
                         if not recovered_service_id:
                             raise RuntimeError("Render reconciliation returned no service ID.")
+                        expected_commit_sha = payload.get("project_commit_sha")
+                        if (
+                            not isinstance(expected_commit_sha, str)
+                            or not re.fullmatch(r"[a-f0-9]{40}", expected_commit_sha)
+                        ):
+                            async with db_pool.acquire() as connection:
+                                await connection.execute(
+                                    """
+                                    UPDATE grox_orders
+                                    SET payload = payload || jsonb_build_object(
+                                            'render_recovery_manual_review', TRUE,
+                                            'render_recovery_manual_review_reason', 'missing_or_invalid_commit_sha'
+                                        ),
+                                        updated_at = NOW()
+                                    WHERE order_id = $1
+                                      AND (status = 'INTERRUPTED' OR (status = 'ERROR' AND payload->>'error_stage' IN ('persist_render_identity', 'render_commit_deploy')))
+                                      AND payload->>'render_recovery_claim_until_epoch' = $2
+                                      AND CASE
+                                            WHEN jsonb_typeof(payload->'render_recovery_claim_until_epoch') = 'number'
+                                            THEN (payload->>'render_recovery_claim_until_epoch')::numeric
+                                            ELSE 0
+                                          END > EXTRACT(EPOCH FROM NOW())
+                                    """,
+                                    row["order_id"], claim_until_epoch,
+                                )
+                            print(
+                                f"[RENDER RECOVERY] Order #{row['order_id']} has no valid published "
+                                "commit SHA; moved to manual review."
+                            )
+                            continue
                         if persisted_service_id and persisted_service_id != recovered_service_id:
                             async with db_pool.acquire() as connection:
                                 await connection.execute(
@@ -895,7 +925,7 @@ async def recover_unlinked_render_services():
                                         ),
                                         updated_at = NOW()
                                     WHERE order_id = $1
-                                      AND status = 'INTERRUPTED'
+                                      AND (status = 'INTERRUPTED' OR (status = 'ERROR' AND payload->>'error_stage' IN ('persist_render_identity', 'render_commit_deploy')))
                                       AND payload->>'render_recovery_claim_until_epoch' = $2
                                       AND COALESCE(payload->>'render_service_id', '') = $3
                                       AND CASE
@@ -911,6 +941,10 @@ async def recover_unlinked_render_services():
                                 "persisted service ID was not overwritten and automatic retries were stopped."
                             )
                             continue
+                        await trigger_render_commit_deploy(
+                            recovered_service_id,
+                            expected_commit_sha,
+                        )
                         async with db_pool.acquire() as connection:
                             result = await connection.execute(
                                 """
@@ -919,7 +953,7 @@ async def recover_unlinked_render_services():
                                     payload = payload || $2::jsonb,
                                     updated_at = NOW()
                                 WHERE order_id = $1
-                                  AND status = 'INTERRUPTED'
+                                  AND (status = 'INTERRUPTED' OR (status = 'ERROR' AND payload->>'error_stage' IN ('persist_render_identity', 'render_commit_deploy')))
                                   AND COALESCE(payload->>'render_service_id', '') = $3
                                   AND payload->>'render_recovery_claim_until_epoch' = $4
                                   AND CASE
