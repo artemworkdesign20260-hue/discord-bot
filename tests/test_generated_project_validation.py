@@ -131,6 +131,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             'app.router.add_get("/", health_handler)\n    app.router.add_get("/health", health_handler)',
         )
         extra = (
+            "\nimport hashlib\nimport unicodedata\n"
             "\nBOT2_MIN_GUILD_MEMBERS = 500\n"
             'PROJECT_TYPE = "Discord bot"\n'
             'MODERATOR_APPROVAL = "moderator approval"\n'
