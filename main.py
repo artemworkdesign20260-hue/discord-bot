@@ -7785,6 +7785,26 @@ def validate_generated_project(
 
                 return block_has_break(loop.body)
 
+            def block_always_break(statements):
+                for statement in statements:
+                    if isinstance(statement, ast.Break):
+                        return True
+                    if isinstance(statement, ast.If):
+                        truth = constant_truth(statement.test)
+                        if truth is True:
+                            if block_always_break(statement.body):
+                                return True
+                        elif truth is False:
+                            if block_always_break(statement.orelse):
+                                return True
+                        elif statement.orelse and (
+                            block_always_break(statement.body)
+                            and block_always_break(statement.orelse)
+                        ):
+                            return True
+                    return False
+                return False
+
             def statement_exits(statement):
                 if isinstance(statement, (ast.Return, ast.Raise, ast.Break, ast.Continue)):
                     return True
@@ -7920,12 +7940,48 @@ def validate_generated_project(
                         ) or (
                             range_step < 0 and range_start <= range_stop
                         )
+                    is_statically_nonempty = (
+                        isinstance(iterable, (ast.List, ast.Tuple, ast.Set))
+                        and bool(iterable.elts)
+                    ) or (
+                        isinstance(iterable, ast.Dict)
+                        and bool(iterable.keys)
+                    )
+                    if (
+                        isinstance(iterable, ast.Call)
+                        and isinstance(iterable.func, ast.Name)
+                        and iterable.func.id == "range"
+                        and not iterable.keywords
+                        and 1 <= len(iterable.args) <= 3
+                        and all(
+                            isinstance(argument, ast.Constant)
+                            and type(argument.value) is int
+                            for argument in iterable.args
+                        )
+                    ):
+                        range_values = [argument.value for argument in iterable.args]
+                        if len(range_values) == 1:
+                            range_start, range_stop, range_step = 0, range_values[0], 1
+                        elif len(range_values) == 2:
+                            range_start, range_stop = range_values
+                            range_step = 1
+                        else:
+                            range_start, range_stop, range_step = range_values
+                        is_statically_nonempty = (
+                            range_step > 0 and range_start < range_stop
+                        ) or (
+                            range_step < 0 and range_start > range_stop
+                        )
                     yield from visit(iterable)
                     if is_statically_empty:
                         yield from visit_block(node.orelse)
                     else:
                         yield from visit_block(node.body)
-                        yield from visit_block(node.orelse)
+                        if not (
+                            is_statically_nonempty
+                            and block_always_break(node.body)
+                        ):
+                            yield from visit_block(node.orelse)
                     return
                 for child in ast.iter_child_nodes(node):
                     yield from visit(child)
