@@ -8988,7 +8988,7 @@ def validate_generated_project(
                 and isinstance(checkpoint_claim_owner_values[0], ast.Name)
                 else None
             )
-            for node in executable_nodes(checkpoint_processor):
+            for node in reachable_executable_nodes(checkpoint_processor):
                 if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute) or node.func.attr != "create_task":
                     continue
                 for child in ast.walk(node):
@@ -9021,7 +9021,7 @@ def validate_generated_project(
         processor_stops_heartbeat = False
         processor_awaits_heartbeat_cleanup = False
         if checkpoint_processor is not None:
-            for node in executable_nodes(checkpoint_processor):
+            for node in reachable_executable_nodes(checkpoint_processor):
                 if not isinstance(node, ast.Try):
                     continue
                 has_cancel = any(
@@ -9044,7 +9044,7 @@ def validate_generated_project(
                     processor_awaits_heartbeat_cleanup = True
                     break
         if checkpoint_processor is not None:
-            for node in executable_nodes(checkpoint_processor):
+            for node in reachable_executable_nodes(checkpoint_processor):
                 if not isinstance(node, ast.Try):
                     continue
                 if any(
