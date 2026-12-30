@@ -510,48 +510,48 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 "'order_id', 1, 'discord_message_id', 11, 'client_id', 21, "
                 "'client_name', 'no reservation', 'thread_id', '31', "
                 "'render_service_id', 'srv_no_reservation', "
-                "'deployment_url', 'https://no-reservation.onrender.com')), "
+                "'deployment_url', 'https://no-reservation.onrender.com', 'project_commit_sha', repeat('a', 40))), "
                 "(2, 12, 22, 'DEPLOYMENT_RECOVERED', jsonb_build_object("
                 "'order_id', 2, 'discord_message_id', 12, 'client_id', 22, "
                 "'client_name', 'valid', 'thread_id', '32', "
                 "'render_service_id', 'srv_valid', "
-                "'deployment_url', 'https://valid.onrender.com')), "
+                "'deployment_url', 'https://valid.onrender.com', 'project_commit_sha', repeat('a', 40))), "
                 "(3, 13, 23, 'DEPLOYMENT_RECOVERED', jsonb_build_object("
                 "'order_id', 3, 'discord_message_id', 13, 'client_id', 23, "
                 "'client_name', 'multiple', 'thread_id', '33', "
                 "'render_service_id', 'srv_multiple', "
-                "'deployment_url', 'https://multiple.onrender.com')), "
+                "'deployment_url', 'https://multiple.onrender.com', 'project_commit_sha', repeat('a', 40))), "
                 "(4, 14, 24, 'DEPLOYMENT_RECOVERED', jsonb_build_object("
                 "'order_id', 4, 'discord_message_id', 14, 'client_id', 24, "
                 "'client_name', 'bad bot id', 'thread_id', '34', "
                 "'render_service_id', 'srv_bad_bot', "
-                "'deployment_url', 'https://bad-bot.onrender.com')), "
+                "'deployment_url', 'https://bad-bot.onrender.com', 'project_commit_sha', repeat('a', 40))), "
                 "(5, 15, 25, 'DEPLOYMENT_RECOVERED', jsonb_build_object("
                 "'order_id', 999, 'discord_message_id', 15, 'client_id', 25, "
                 "'client_name', 'mismatch', 'thread_id', '35', "
                 "'render_service_id', 'srv_mismatch', "
-                "'deployment_url', 'https://mismatch.onrender.com')), "
+                "'deployment_url', 'https://mismatch.onrender.com', 'project_commit_sha', repeat('a', 40))), "
                 "(6, 16, 26, 'DEPLOYMENT_RECOVERED', jsonb_build_object("
                 "'order_id', 6, 'discord_message_id', 16, 'client_id', 26, "
                 "'client_name', 'numeric service ID', 'thread_id', '36', "
                 "'render_service_id', 123, "
-                "'deployment_url', 'https://numeric-service.onrender.com')), "
+                "'deployment_url', 'https://numeric-service.onrender.com', 'project_commit_sha', repeat('a', 40))), "
                 "(7, 17, 27, 'DEPLOYMENT_RECOVERED', '[]'::jsonb), "
                 "(8, 18, 28, 'DEPLOYMENT_RECOVERED', jsonb_build_object("
                 "'order_id', 8, 'discord_message_id', 18, 'client_id', 28, "
                 "'client_name', 'padded service ID', 'thread_id', '38', "
                 "'render_service_id', ' srv_padded ', "
-                "'deployment_url', 'https://padded.onrender.com')), "
+                "'deployment_url', 'https://padded.onrender.com', 'project_commit_sha', repeat('a', 40))), "
                 "(9, 19, 29, 'DEPLOYMENT_RECOVERED', jsonb_build_object("
                 "'order_id', 9, 'discord_message_id', 19, 'client_id', 29, "
                 "'client_name', '   ', 'thread_id', '39', "
                 "'render_service_id', 'srv_blank_name', "
-                "'deployment_url', 'https://blank-name.onrender.com')), "
+                "'deployment_url', 'https://blank-name.onrender.com', 'project_commit_sha', repeat('a', 40))), "
                 "(10, 20, 30, 'DEPLOYMENT_RECOVERED', jsonb_build_object("
                 "'order_id', 10, 'discord_message_id', 20, 'client_id', 30, "
                 "'client_name', 'short reserved bot ID', 'thread_id', '40', "
                 "'render_service_id', 'srv_short_bot_id', "
-                "'deployment_url', 'https://short-bot-id.onrender.com'))"
+                "'deployment_url', 'https://short-bot-id.onrender.com', 'project_commit_sha', repeat('a', 40)))"
             )
             await connection.execute(
                 "INSERT INTO grox_discord_token_reservations (order_id, bot_id) VALUES "
@@ -663,22 +663,22 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 "jsonb_build_object('order_id', 2, 'discord_message_id', 20, "
                 "'client_id', 30, 'client_name', 'valid', 'thread_id', '40', "
                 "'render_service_id', 'srv_valid', "
-                "'deployment_url', 'https://valid.onrender.com')), "
+                "'deployment_url', 'https://valid.onrender.com', 'project_commit_sha', repeat('a', 40))), "
                 "(3, 30, 40, 'DEPLOYMENT_RECOVERED', "
                 "jsonb_build_object('order_id', 3, 'discord_message_id', 30, "
                 "'client_id', 40, 'client_name', 'no reservation', 'thread_id', '50', "
                 "'render_service_id', 'srv_none', "
-                "'deployment_url', 'https://none.onrender.com')), "
+                "'deployment_url', 'https://none.onrender.com', 'project_commit_sha', repeat('a', 40))), "
                 "(4, 40, 50, 'DEPLOYMENT_RECOVERED', "
                 "jsonb_build_object('order_id', 4, 'discord_message_id', 40, "
                 "'client_id', 50, 'client_name', 'multiple reservations', 'thread_id', '60', "
                 "'render_service_id', 'srv_multiple', "
-                "'deployment_url', 'https://multiple.onrender.com')), "
+                "'deployment_url', 'https://multiple.onrender.com', 'project_commit_sha', repeat('a', 40))), "
                 "(5, 50, 60, 'DEPLOYMENT_RECOVERED', "
                 "jsonb_build_object('order_id', 5, 'discord_message_id', 50, "
                 "'client_id', 60, 'client_name', 'invalid bot id', 'thread_id', '70', "
                 "'render_service_id', 'srv_invalid', "
-                "'deployment_url', 'https://invalid.onrender.com'))"
+                "'deployment_url', 'https://invalid.onrender.com', 'project_commit_sha', repeat('a', 40)))"
             )
             await connection.execute(
                 "INSERT INTO grox_discord_token_reservations (order_id, bot_id) "
@@ -995,12 +995,12 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 )),
                 (2, 'DEPLOYMENT_RECOVERED', jsonb_build_object(
                     'render_service_id', 'srv-2',
-                    'deployment_url', 'https://service-2.onrender.com',
+                    'deployment_url', 'https://service-2.onrender.com', 'project_commit_sha', repeat('a', 40),
                     'recovered_verify_claim_until_epoch', extract(epoch FROM now()) + 600
                 )),
                 (3, 'DEPLOYMENT_RECOVERED', jsonb_build_object(
                     'render_service_id', 'srv-3',
-                    'deployment_url', 'https://service-3.onrender.com',
+                    'deployment_url', 'https://service-3.onrender.com', 'project_commit_sha', repeat('a', 40),
                     'recovered_verify_claim_until_epoch', extract(epoch FROM now()) + 600
                 ))
                 """
