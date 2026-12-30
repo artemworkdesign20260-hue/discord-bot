@@ -9352,6 +9352,11 @@ def validate_generated_project(
                 visit(statement)
             return calls
 
+        top_level_function_nodes = {
+            node.name: node
+            for node in main_tree_for_storage.body
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        }
         required_pipeline_edges = (
             ("main", "recover_incomplete_checkpoints", "startup recovery"),
             ("on_message", "persist_message_and_checkpoint", "message checkpoint persistence"),
@@ -9359,7 +9364,7 @@ def validate_generated_project(
             ("recover_incomplete_checkpoints", "process_checkpoint", "checkpoint replay"),
         )
         for caller_name, callee_name, label in required_pipeline_edges:
-            caller_node = function_nodes.get(caller_name)
+            caller_node = top_level_function_nodes.get(caller_name)
             if caller_node is None or callee_name not in direct_function_calls(caller_node):
                 errors.append(
                     f"Bot 2 має реально з'єднувати {label}: "
