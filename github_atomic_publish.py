@@ -38,7 +38,7 @@ _SECRET_CONTENT_PATTERNS = (
     re.compile(r"AIza[0-9A-Za-z_-]{35}"),
     re.compile(r"hf_[A-Za-z0-9]{20,}"),
     re.compile(
-        r"(?<![A-Za-z0-9])[A-Za-z0-9_-]{24,}\\.[A-Za-z0-9_-]{6,}\\.[A-Za-z0-9_-]{20,}(?![A-Za-z0-9])"
+        r"(?<![A-Za-z0-9])[A-Za-z0-9_-]{24,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{20,}(?![A-Za-z0-9])"
     ),
     re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
 )
