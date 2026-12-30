@@ -8393,8 +8393,8 @@ def validate_generated_project(
                     and candidate.func.attr in {"execute", "executemany", "fetchrow"}
                     and candidate.args
                     and (completion_sql := static_sql(candidate.args[0]))
-                    and re.search(r"\\bupdate\\s+processing_checkpoints\\b", completion_sql, re.IGNORECASE)
-                    and re.search(r"""\\bset\\b[^;]*\\bstate\\s*=\\s*['"](?:processed|completed|done)['"]""", completion_sql, re.IGNORECASE)
+                    and re.search(r"\bupdate\s+processing_checkpoints\b", completion_sql, re.IGNORECASE)
+                    and re.search(r"""\bset\b[^;]*\bstate\s*=\s*['"](?:processed|completed|done)['"]""", completion_sql, re.IGNORECASE)
                 ),
                 default=None,
             )
