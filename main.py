@@ -7852,19 +7852,24 @@ def validate_generated_project(
                 if not transaction_context:
                     continue
                 transaction_sql = []
-                for call in ast.walk(ast.Module(body=context.body, type_ignores=[])):
-                    if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Attribute):
+                # Do not count SQL hidden inside nested functions/classes:
+                # defining a helper inside a transaction does not execute it.
+                pending_nodes = list(context.body)
+                while pending_nodes:
+                    node = pending_nodes.pop()
+                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
                         continue
-                    if call.func.attr not in {"execute", "executemany"}:
-                        continue
-                    sql_node = call.args[0] if call.args else next(
-                        (keyword.value for keyword in call.keywords if keyword.arg in {"query", "sql"}),
-                        None,
-                    )
-                    if sql_node is not None:
-                        sql = static_sql(sql_node)
-                        if sql:
-                            transaction_sql.append(sql)
+                    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+                        if node.func.attr in {"execute", "executemany"}:
+                            sql_node = node.args[0] if node.args else next(
+                                (keyword.value for keyword in node.keywords if keyword.arg in {"query", "sql"}),
+                                None,
+                            )
+                            if sql_node is not None:
+                                sql = static_sql(sql_node)
+                                if sql:
+                                    transaction_sql.append(sql)
+                    pending_nodes.extend(ast.iter_child_nodes(node))
                 if (
                     any(re.search(r"\binsert\s+into\s+leads\b", sql) for sql in transaction_sql)
                     and any(re.search(r"\binsert\s+into\s+processing_checkpoints\b", sql) for sql in transaction_sql)
