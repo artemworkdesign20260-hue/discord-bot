@@ -701,6 +701,21 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         errors = validate_generated_project(files, bot2=True, require_discord=True)
         self.assertTrue(any("атомарно захоплювати" in error for error in errors))
 
+    def test_bot2_rejects_checkpoint_claim_with_tautological_lease_guard(self):
+        for bypass in ("OR TRUE", "OR 1 = 1"):
+            with self.subTest(bypass=bypass):
+                files = self.bot2_files("asyncpg")
+                files["main.py"] = files["main.py"].replace(
+                    "(lease_until IS NULL OR lease_until < clock_timestamp())",
+                    f"(lease_until IS NULL OR lease_until < clock_timestamp() {bypass})",
+                    1,
+                )
+                errors = validate_generated_project(files, bot2=True, require_discord=True)
+                self.assertTrue(
+                    any("має атомарно захоплювати pending або прострочену processing-контрольну точку" in error for error in errors),
+                    msg=repr(errors),
+                )
+
     def test_bot2_rejects_checkpoint_processor_that_ignores_failed_claim(self):
         files = self.bot2_files("asyncpg")
         lines = files["main.py"].splitlines(keepends=True)
