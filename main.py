@@ -8459,6 +8459,10 @@ def validate_generated_project(
                     and isinstance(statement.value.value, ast.Call)
                     and isinstance(statement.value.value.func, ast.Attribute)
                     and statement.value.value.func.attr == "sleep"
+                    and statement.value.value.args
+                    and isinstance(statement.value.value.args[0], ast.Constant)
+                    and type(statement.value.value.args[0].value) in (int, float)
+                    and 1 <= statement.value.value.args[0].value <= 60
                 ]
             )
             and (
