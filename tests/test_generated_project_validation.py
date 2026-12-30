@@ -1400,6 +1400,20 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             msg=repr(errors),
         )
 
+    def test_bot2_cog_kick_method_is_included_in_moderation_validation(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] += (
+            "\nclass ModerationCog:\n"
+            "    @app_commands.command(name='kick')\n"
+            "    async def kick(self, interaction, member):\n"
+            "        await member.kick()\n"
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(
+            any("Команда /kick не має повного захисту" in error for error in errors),
+            msg=repr(errors),
+        )
+
     def test_bot2_rejects_an_unprotected_second_moderation_command(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] += (
