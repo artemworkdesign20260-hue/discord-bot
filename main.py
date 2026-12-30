@@ -8153,6 +8153,45 @@ def validate_generated_project(
                 pending_scope.extend(ast.iter_child_nodes(context))
             if atomic_message_persistence:
                 break
+        dedupe_function = storage_functions.get("is_duplicate_lead")
+        dedupe_has_database_lookup = False
+        if dedupe_function is not None:
+            for candidate in executable_nodes(dedupe_function):
+                if not (isinstance(candidate, ast.Call) and isinstance(candidate.func, ast.Attribute)):
+                    continue
+                if candidate.func.attr not in {"fetch", "fetchrow", "fetchval"}:
+                    continue
+                sql_node = candidate.args[0] if candidate.args else next(
+                    (keyword.value for keyword in candidate.keywords if keyword.arg in {"query", "sql"}),
+                    None,
+                )
+                sql = static_sql(sql_node) if sql_node is not None else ""
+                if (
+                    re.search(r"\\bselect\\b", sql, re.IGNORECASE)
+                    and re.search(r"\\bfrom\\s+leads\\b", sql, re.IGNORECASE)
+                    and re.search(r"\\bwhere\\b", sql, re.IGNORECASE)
+                    and re.search(r"\\b(?:dedupe_key|lead_fingerprint)\\b", sql, re.IGNORECASE)
+                ):
+                    dedupe_has_database_lookup = True
+                    break
+        processor_awaits_database_dedupe = False
+        if checkpoint_processor is not None:
+            for candidate in executable_nodes(checkpoint_processor):
+                if not isinstance(candidate, ast.Await) or not isinstance(candidate.value, ast.Call):
+                    continue
+                call = candidate.value
+                if isinstance(call.func, ast.Name) and call.func.id == "is_duplicate_lead":
+                    processor_awaits_database_dedupe = True
+                    break
+        has_unique_lead_dedupe_key = any(
+            re.search(r"\\bcreate\\s+table\\b[^;]*\\bleads\\b", sql, re.IGNORECASE)
+            and re.search(r"\\b(?:dedupe_key|lead_fingerprint)\\b[^,;]*\\bunique\\b|\\bunique\\s*\\(\\s*(?:dedupe_key|lead_fingerprint)\\s*\\)", sql, re.IGNORECASE)
+            for sql in startup_sql
+        )
+        if not (dedupe_has_database_lookup and processor_awaits_database_dedupe and has_unique_lead_dedupe_key):
+            errors.append(
+                "Bot 2 має перевіряти дублікати через асинхронний SELECT у PostgreSQL за стабільним dedupe_key/lead_fingerprint та забезпечувати UNIQUE-обмеження цього ключа в leads; виклик helper без реального DB lookup недостатній."
+            )
         has_review_update = any(
             re.search(r"\bupdate\s+leads\s+set\b", sql)
             and ("review_decision" in sql or "review" in sql)
