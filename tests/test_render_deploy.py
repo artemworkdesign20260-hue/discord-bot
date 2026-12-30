@@ -90,8 +90,14 @@ class RenderPayloadTests(unittest.TestCase):
         self.assertEqual(payload["serviceDetails"]["envSpecificDetails"]["startCommand"], "python main.py")
         self.assertEqual(payload["envVars"], [
             {"key": "PORT", "value": "10000"},
+            {"key": "PYTHON_VERSION", "value": "3.12.16"},
             {"key": "DISCORD_TOKEN", "value": "unique-discord-token"},
         ])
+
+    def test_python_runtime_matches_the_sandbox_version(self):
+        payload = build_render_service_payload(**self.valid_args())
+        python_env = next(item for item in payload["envVars"] if item["key"] == "PYTHON_VERSION")
+        self.assertEqual(python_env["value"], "3.12.16")
 
     def test_bot2_uses_health_path(self):
         args = self.bot2_args()
