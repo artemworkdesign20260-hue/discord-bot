@@ -8149,11 +8149,11 @@ def validate_generated_project(
                 heartbeat_sql = static_sql(sql_node) if sql_node is not None else ""
                 if (
                     heartbeat_sql
-                    and re.search(r"\\bupdate\\s+processing_checkpoints\\b", heartbeat_sql, re.IGNORECASE)
-                    and re.search(r"\\bset\\b[^;]*\\blease_until\\s*=", heartbeat_sql, re.IGNORECASE)
-                    and re.search(r"\\bwhere\\b[^;]*\\bevent_key\\b", heartbeat_sql, re.IGNORECASE)
-                    and re.search(r"\\blease_owner\\s*=", heartbeat_sql, re.IGNORECASE)
-                    and re.search(r"\\bstate\\s*=\\s*'processing'", heartbeat_sql, re.IGNORECASE)
+                    and re.search(r"\bupdate\\s+processing_checkpoints\b", heartbeat_sql, re.IGNORECASE)
+                    and re.search(r"\bset\b[^;]*\blease_until\\s*=", heartbeat_sql, re.IGNORECASE)
+                    and re.search(r"\bwhere\b[^;]*\bevent_key\b", heartbeat_sql, re.IGNORECASE)
+                    and re.search(r"\blease_owner\\s*=", heartbeat_sql, re.IGNORECASE)
+                    and re.search(r"\bstate\\s*=\\s*'processing'", heartbeat_sql, re.IGNORECASE)
                 ):
                     heartbeat_has_fenced_update = True
         processor_starts_heartbeat = False
