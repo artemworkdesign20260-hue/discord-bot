@@ -1369,7 +1369,9 @@ async def verify_recovered_render_orders():
                             service_url, thread, service_id=service_id,
                             require_discord_ready=True,
                             health_path="/health" if is_bot2_project(order.task) else "/",
-                            expected_bot_id=bot_id, max_wait_seconds=120,
+                            expected_bot_id=bot_id,
+                            expected_commit_sha=order.project_commit_sha,
+                            max_wait_seconds=120,
                         )
                         if not ready:
                             needs_retry = True
