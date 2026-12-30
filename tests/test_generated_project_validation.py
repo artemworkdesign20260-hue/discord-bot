@@ -966,6 +966,27 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         errors = validate_generated_project(files, bot2=True, require_discord=True)
         self.assertTrue(any("нормалізований хеш вмісту" in error for error in errors))
 
+    def test_bot2_rejects_dedupe_lookup_in_dead_conditional_expression(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "        duplicate = await is_duplicate_lead_in_database(dedupe_key)\\n",
+            "        duplicate = await is_duplicate_lead_in_database(dedupe_key) if False else False\\n",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("нормалізований хеш вмісту" in error for error in errors))
+
+    def test_bot2_rejects_dedupe_lookup_after_empty_iteration(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "        duplicate = await is_duplicate_lead_in_database(dedupe_key)\\n",
+            "        for _ in ():\\n"
+            "            duplicate = await is_duplicate_lead_in_database(dedupe_key)\\n",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("нормалізований хеш вмісту" in error for error in errors))
+
     def test_bot2_rejects_dedupe_lookup_after_unconditional_return(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
