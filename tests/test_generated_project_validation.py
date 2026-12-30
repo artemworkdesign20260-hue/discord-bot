@@ -691,7 +691,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_bot2_rejects_deduplication_without_database_lookup(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
-            "return await pool.fetchval('SELECT EXISTS(SELECT 1 FROM leads WHERE dedupe_key = $1)', dedupe_key)",
+            "return await database.fetchval('SELECT EXISTS(SELECT 1 FROM leads WHERE dedupe_key = $1)', dedupe_key)",
             "return False",
             1,
         )
