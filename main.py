@@ -7792,6 +7792,27 @@ def validate_generated_project(
             for sql in startup_sql
         )
 
+        startup_reachable_names = set()
+        pending_startup_names = ["main"]
+        while pending_startup_names:
+            current_name = pending_startup_names.pop()
+            if current_name in startup_reachable_names:
+                continue
+            startup_reachable_names.add(current_name)
+            startup_function = storage_functions.get(current_name)
+            if startup_function is None:
+                continue
+            for call in executable_nodes(startup_function):
+                if (
+                    isinstance(call, ast.Call)
+                    and isinstance(call.func, ast.Name)
+                    and call.func.id in storage_functions
+                    and call.func.id not in startup_reachable_names
+                ):
+                    pending_startup_names.append(call.func.id)
+        recovery_function_is_startup_reachable = (
+            "recover_incomplete_checkpoints" in startup_reachable_names
+        )
         recovery_function = storage_functions.get("recover_incomplete_checkpoints")
         replays_each_checkpoint = False
         if recovery_function is not None:
@@ -7928,6 +7949,10 @@ def validate_generated_project(
         if not has_startup_checkpoint_recovery:
             errors.append(
                 "Bot 2 має під час запуску знаходити незавершені processing_checkpoints для безпечного відновлення після перезапуску."
+            )
+        if not recovery_function_is_startup_reachable:
+            errors.append(
+                "main() має викликати recover_incomplete_checkpoints() до запуску приймання нових повідомлень."
             )
         if not replays_each_checkpoint:
             errors.append(
