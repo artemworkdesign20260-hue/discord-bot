@@ -8272,7 +8272,9 @@ async def deploy_project_to_render(
     api_url = "https://api.render.com/v1"
     timeout = aiohttp.ClientTimeout(total=120)
 
-    async def ensure_commit_pinned_deploy(request_session, service):
+    async def ensure_commit_pinned_deploy(
+        request_session, service, initial_deploy_id=None
+    ):
         service_id = service.get("id") if isinstance(service, dict) else None
         if not isinstance(service_id, str) or not service_id.strip():
             raise RenderServiceCreationError(
@@ -8300,6 +8302,18 @@ async def deploy_project_to_render(
                 current_deploy = {}
             current_commit = current_deploy.get("commit") if isinstance(current_deploy, dict) else None
             if isinstance(current_commit, dict) and current_commit.get("id") == project_commit_sha:
+                return
+            if (
+                isinstance(initial_deploy_id, str)
+                and initial_deploy_id.strip()
+                and (
+                    not current_deploy
+                    or not isinstance(current_commit, dict)
+                    or not current_commit.get("id")
+                )
+            ):
+                # The create response confirms a deploy exists; let readiness
+                # inspect its commit once Render's deploy history becomes visible.
                 return
             async with request_session.post(
                 f"{api_url}/services/{quote(service_id, safe='')}/deploys",
@@ -8545,8 +8559,11 @@ async def deploy_project_to_render(
             str(error), creation_uncertain=True
         ) from error
 
+    initial_deploy_id = data.get("deployId") if isinstance(data, dict) else None
     async with aiohttp.ClientSession(timeout=timeout) as deploy_session:
-        await ensure_commit_pinned_deploy(deploy_session, normalized_service)
+        await ensure_commit_pinned_deploy(
+            deploy_session, normalized_service, initial_deploy_id
+        )
 
     return normalized_service
 
