@@ -7740,26 +7740,71 @@ def validate_generated_project(
                     definitely_exits = statement_exits(statement)
 
             def loop_has_break(loop):
-                pending = list(loop.body)
-                while pending:
-                    node = pending.pop()
-                    if isinstance(node, ast.Break):
-                        return True
-                    if isinstance(
-                        node,
-                        (
-                            ast.FunctionDef,
-                            ast.AsyncFunctionDef,
-                            ast.ClassDef,
-                            ast.Lambda,
-                            ast.For,
-                            ast.AsyncFor,
-                            ast.While,
-                        ),
-                    ):
-                        continue
-                    pending.extend(ast.iter_child_nodes(node))
-                return False
+                def block_has_break(statements):
+                    for statement in statements:
+                        if isinstance(statement, ast.Break):
+                            return True
+                        if isinstance(
+                            statement,
+                            (
+                                ast.FunctionDef,
+                                ast.AsyncFunctionDef,
+                                ast.ClassDef,
+                                ast.Lambda,
+                                ast.For,
+                                ast.AsyncFor,
+                                ast.While,
+                            ),
+                        ):
+                            continue
+                        if isinstance(statement, ast.If):
+                            truth = constant_truth(statement.test)
+                            if truth is True:
+                                if block_has_break(statement.body):
+                                    return True
+                            elif truth is False:
+                                if block_has_break(statement.orelse):
+                                    return True
+                            elif (
+                                block_has_break(statement.body)
+                                or block_has_break(statement.orelse)
+                            ):
+                                return True
+                            continue
+                        if isinstance(statement, (ast.Try, ast.TryStar)):
+                            if (
+                                block_has_break(statement.body)
+                                or any(
+                                    block_has_break(handler.body)
+                                    for handler in statement.handlers
+                                )
+                                or block_has_break(statement.finalbody)
+                            ):
+                                return True
+                            if not block_exits(statement.body) and block_has_break(statement.orelse):
+                                return True
+                            continue
+                        if isinstance(statement, ast.With):
+                            if block_has_break(statement.body):
+                                return True
+                            continue
+                        if isinstance(statement, ast.AsyncWith):
+                            if block_has_break(statement.body):
+                                return True
+                            continue
+                        if isinstance(statement, ast.While) and constant_truth(statement.test) is False:
+                            if block_has_break(statement.orelse):
+                                return True
+                            continue
+                        if any(
+                            isinstance(node, ast.Break)
+                            for node in ast.walk(statement)
+                            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda, ast.For, ast.AsyncFor, ast.While))
+                        ):
+                            return True
+                    return False
+
+                return block_has_break(loop.body)
 
             def statement_exits(statement):
                 if isinstance(statement, (ast.Return, ast.Raise, ast.Break, ast.Continue)):
