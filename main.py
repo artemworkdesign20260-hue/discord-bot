@@ -7857,9 +7857,9 @@ def validate_generated_project(
                     if (
                         sql
                         and re.search(r"\bupdate\s+processing_checkpoints\b", sql)
-                        and re.search(r"\bset\b[^;]*\bstate\s*=\s*['\\"]processing['\\"]", sql, re.IGNORECASE)
+                        and re.search(r"\bset\b[^;]*\bstate\s*=\s*'processing'", sql, re.IGNORECASE)
                         and re.search(r"\bwhere\b[^;]*\bevent_key\b", sql)
-                        and re.search(r"\bstate\s+in\s*\(\s*['\\"]pending['\\"]\s*,\s*['\\"]processing['\\"]", sql, re.IGNORECASE)
+                        and re.search(r"\bstate\s+in\s*\(\s*'pending'\s*,\s*'processing'", sql, re.IGNORECASE)
                         and re.search(r"\blease_owner\s*=\s*\$\d+", sql, re.IGNORECASE)
                         and re.search(r"\blease_until\s+is\s+null\s+or\s+[^;]*\blease_until\s*<\s*now\s*\(\s*\)", sql, re.IGNORECASE)
                         and re.search(r"\breturning\s+event_key\b", sql, re.IGNORECASE)
