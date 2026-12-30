@@ -76,11 +76,14 @@ class FakeAiohttp:
 def load_trigger(session):
     source_path = Path(__file__).resolve().parents[1] / "main.py"
     tree = ast.parse(source_path.read_text(encoding="utf-8"))
-    function = next(
+    functions = [
         node for node in tree.body
         if isinstance(node, ast.AsyncFunctionDef)
-        and node.name == "trigger_render_commit_deploy"
-    )
+        and node.name in {
+            "trigger_render_commit_deploy",
+            "_trigger_render_commit_deploy_unlocked",
+        }
+    ]
     module = ast.Module(
         body=[
             ast.ImportFrom(
@@ -88,20 +91,21 @@ def load_trigger(session):
                 names=[ast.alias(name="annotations")],
                 level=0,
             ),
-            function,
+            *functions,
         ],
         type_ignores=[],
     )
     namespace = {
         "aiohttp": FakeAiohttp(session),
         "asyncio": asyncio,
+        "RENDER_DEPLOY_LOCK": asyncio.Lock(),
         "json": json,
         "re": re,
         "quote": __import__("urllib.parse", fromlist=["quote"]).quote,
         "RENDER_API_KEY": "test-key",
     }
     exec(compile(ast.fix_missing_locations(module), str(source_path), "exec"), namespace)
-    return namespace[function.name]
+    return namespace["trigger_render_commit_deploy"]
 
 
 def deploy(commit_sha, status="live"):
@@ -214,6 +218,24 @@ class RenderCommitPinningTests(unittest.IsolatedAsyncioTestCase):
             await trigger("srv-test", SHA)
 
         self.assertEqual(session.post_calls, [])
+
+    async def test_concurrent_requests_for_same_commit_are_serialized(self):
+        session = FakeSession([
+            FakeResponse(payload={"autoDeployTrigger": "off"}),
+            FakeResponse(payload=[]),
+            FakeResponse(payload={"autoDeployTrigger": "off"}),
+            FakeResponse(payload=[deploy(SHA, status="created")]),
+        ], post_response=FakeResponse(payload=deploy(SHA, status="created")))
+        trigger = load_trigger(session)
+
+        first, second = await asyncio.gather(
+            trigger("srv-test", SHA),
+            trigger("srv-test", SHA),
+        )
+
+        self.assertEqual(first["commit"]["id"], SHA)
+        self.assertEqual(second["commit"]["id"], SHA)
+        self.assertEqual(len(session.post_calls), 1)
 
     async def test_invalid_sha_fails_before_network(self):
         session = FakeSession([])
