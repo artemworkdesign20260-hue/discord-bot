@@ -8596,17 +8596,24 @@ async def trigger_render_commit_deploy(
                 params={"limit": 1},
             ) as response:
                 if response.status != 200:
-                    return None
+                    raise RuntimeError(
+                        f"Render deploy lookup returned HTTP {response.status}; "
+                        "a new deployment was blocked to avoid a duplicate."
+                    )
                 data = await response.json(content_type=None)
-            if isinstance(data, list) and data:
+            if isinstance(data, list):
+                if not data:
+                    return None
                 item = data[0]
-                deploy = item.get("deploy", item) if isinstance(item, dict) else {}
+                if not isinstance(item, dict):
+                    raise RuntimeError("Render deploy lookup returned an invalid list item.")
+                deploy = item.get("deploy", item)
             elif isinstance(data, dict):
                 deploy = data.get("deploy", data)
             else:
-                deploy = {}
+                raise RuntimeError("Render deploy lookup returned an invalid payload.")
             if not isinstance(deploy, dict):
-                return None
+                raise RuntimeError("Render deploy lookup omitted the deployment object.")
             commit = deploy.get("commit")
             if not isinstance(commit, dict) or commit.get("id") != expected_commit_sha:
                 return None
