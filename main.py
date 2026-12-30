@@ -7744,7 +7744,7 @@ def validate_generated_project(
             function = storage_functions.get(function_name)
             if function is None:
                 continue
-            for call in executable_nodes(function):
+            for call in reachable_executable_nodes(function):
                 if (
                     isinstance(call, ast.Call)
                     and isinstance(call.func, ast.Name)
@@ -7764,7 +7764,7 @@ def validate_generated_project(
                 function = storage_functions.get(current_name)
                 if function is None:
                     continue
-                for call in executable_nodes(function):
+                for call in reachable_executable_nodes(function):
                     if (
                         isinstance(call, ast.Call)
                         and isinstance(call.func, ast.Name)
@@ -7777,7 +7777,7 @@ def validate_generated_project(
                 function = storage_functions.get(name)
                 if function is None:
                     continue
-                for candidate in executable_nodes(function):
+                for candidate in reachable_executable_nodes(function):
                     if not isinstance(candidate, ast.Call) or not isinstance(candidate.func, ast.Attribute):
                         continue
                     if candidate.func.attr not in {"execute", "executemany", "fetch", "fetchrow", "fetchval"}:
@@ -8354,7 +8354,7 @@ def validate_generated_project(
             function = storage_functions.get(current_name)
             if function is None:
                 continue
-            for call in executable_nodes(function):
+            for call in reachable_executable_nodes(function):
                 if (
                     isinstance(call, ast.Call)
                     and isinstance(call.func, ast.Name)
