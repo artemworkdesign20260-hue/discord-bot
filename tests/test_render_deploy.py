@@ -84,6 +84,7 @@ class RenderPayloadTests(unittest.TestCase):
         self.assertEqual(payload["type"], "web_service")
         self.assertEqual(payload["repo"], "https://github.com/owner/grox-projects.git")
         self.assertEqual(payload["branch"], "main")
+        self.assertEqual(payload["autoDeployTrigger"], "off")
         self.assertEqual(payload["rootDir"], "generated_projects/order_1001_ab12cd")
         self.assertEqual(payload["serviceDetails"]["healthCheckPath"], "/")
         self.assertEqual(payload["serviceDetails"]["envSpecificDetails"]["startCommand"], "python main.py")
