@@ -614,7 +614,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
             "RETURNING event_key\", checkpoint['event_key'], worker_id)",
-            "RETURNING event_key\\\", checkpoint['message_id'], worker_id)",
+            "RETURNING event_key\", checkpoint['message_id'], worker_id)",
             1,
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
@@ -634,7 +634,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
             "UPDATE processing_checkpoints SET state = 'processed' WHERE event_key = $1 AND state = 'processing' AND lease_owner = $2 AND lease_until > clock_timestamp() RETURNING event_key\", checkpoint['event_key'], worker_id)",
-            "UPDATE processing_checkpoints SET state = 'processed' WHERE event_key = $1 AND state = 'processing' AND lease_owner = $2 AND lease_until > clock_timestamp() RETURNING event_key\\\", checkpoint['message_id'], worker_id)",
+            "UPDATE processing_checkpoints SET state = 'processed' WHERE event_key = $1 AND state = 'processing' AND lease_owner = $2 AND lease_until > clock_timestamp() RETURNING event_key\", checkpoint['message_id'], worker_id)",
             1,
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
