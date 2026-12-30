@@ -868,36 +868,36 @@ async def recover_unlinked_render_services():
                             "Render identity; excluded from automatic retries for manual review."
                         )
                         continue
-                        expected_commit_sha = payload.get("project_commit_sha")
-                        if (
-                            not isinstance(expected_commit_sha, str)
-                            or not re.fullmatch(r"[a-f0-9]{40}", expected_commit_sha)
-                        ):
-                            async with db_pool.acquire() as connection:
-                                await connection.execute(
-                                    """
-                                    UPDATE grox_orders
-                                    SET payload = payload || jsonb_build_object(
-                                            'render_recovery_manual_review', TRUE,
-                                            'render_recovery_manual_review_reason', 'missing_or_invalid_commit_sha'
-                                        ),
-                                        updated_at = NOW()
-                                    WHERE order_id = $1
-                                      AND (status = 'INTERRUPTED' OR (status = 'ERROR' AND payload->>'error_stage' IN ('persist_render_identity', 'render_commit_deploy')))
-                                      AND payload->>'render_recovery_claim_until_epoch' = $2
-                                      AND CASE
-                                            WHEN jsonb_typeof(payload->'render_recovery_claim_until_epoch') = 'number'
-                                            THEN (payload->>'render_recovery_claim_until_epoch')::numeric
-                                            ELSE 0
-                                          END > EXTRACT(EPOCH FROM NOW())
-                                    """,
-                                    row["order_id"], claim_until_epoch,
-                                )
-                            print(
-                                f"[RENDER RECOVERY] Order #{row['order_id']} has no valid published "
-                                "commit SHA; moved to manual review."
+                    expected_commit_sha = payload.get("project_commit_sha")
+                    if (
+                        not isinstance(expected_commit_sha, str)
+                        or not re.fullmatch(r"[a-f0-9]{40}", expected_commit_sha)
+                    ):
+                        async with db_pool.acquire() as connection:
+                            await connection.execute(
+                                """
+                                UPDATE grox_orders
+                                SET payload = payload || jsonb_build_object(
+                                        'render_recovery_manual_review', TRUE,
+                                        'render_recovery_manual_review_reason', 'missing_or_invalid_commit_sha'
+                                    ),
+                                    updated_at = NOW()
+                                WHERE order_id = $1
+                                  AND (status = 'INTERRUPTED' OR (status = 'ERROR' AND payload->>'error_stage' IN ('persist_render_identity', 'render_commit_deploy')))
+                                  AND payload->>'render_recovery_claim_until_epoch' = $2
+                                  AND CASE
+                                        WHEN jsonb_typeof(payload->'render_recovery_claim_until_epoch') = 'number'
+                                        THEN (payload->>'render_recovery_claim_until_epoch')::numeric
+                                        ELSE 0
+                                      END > EXTRACT(EPOCH FROM NOW())
+                                """,
+                                row["order_id"], claim_until_epoch,
                             )
-                            continue
+                        print(
+                            f"[RENDER RECOVERY] Order #{row['order_id']} has no valid published "
+                            "commit SHA; moved to manual review."
+                        )
+                        continue
                     try:
                         recovered = await asyncio.wait_for(
                             reconcile_render_service(
