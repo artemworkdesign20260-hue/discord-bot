@@ -4865,10 +4865,13 @@ MANDATORY REQUIREMENTS:
    from moderator approval/rejection command paths only after authorization.
    Do not put demo writes only in startup/schema initialization. Use database
    transactions for coupled lead/checkpoint writes and make event handling
-   idempotent. Support PostgreSQL through DATABASE_URL (or BOT2_DATABASE_URL)
-   for production; SQLite may be used for local development. Clearly warn if
-   deployed without durable database storage. Do not pretend ephemeral local
-   files are durable.
+   idempotent. On every startup, load unfinished checkpoint records (such as
+   pending or processing events) from PostgreSQL and safely resume/replay them
+   before accepting new Discord message work. Never silently mark unfinished
+   events complete or discard them during recovery. Support PostgreSQL through
+   DATABASE_URL (or BOT2_DATABASE_URL) for production; SQLite may be used for
+   local development. Clearly warn if deployed without durable database
+   storage. Do not pretend ephemeral local files are durable.
 10. Handle reconnects, Discord rate limits, transient API failures, duplicate
     events, and graceful shutdown. Bound background tasks and log failures.
 11. Include a /health endpoint returning JSON with at least:
@@ -7732,7 +7735,7 @@ def validate_generated_project(
                 for candidate in executable_nodes(function):
                     if not isinstance(candidate, ast.Call) or not isinstance(candidate.func, ast.Attribute):
                         continue
-                    if candidate.func.attr not in {"execute", "executemany"}:
+                    if candidate.func.attr not in {"execute", "executemany", "fetch", "fetchrow", "fetchval"}:
                         continue
                     sql_node = candidate.args[0] if candidate.args else next(
                         (keyword.value for keyword in candidate.keywords if keyword.arg in {"query", "sql"}),
@@ -7780,6 +7783,13 @@ def validate_generated_project(
         has_checkpoint_write = any(
             re.search(r"\b(?:insert\s+into|update)\s+processing_checkpoints\b", sql)
             for sql in message_sql
+        )
+        has_startup_checkpoint_recovery = any(
+            re.search(r"\\bselect\\b", sql)
+            and re.search(r"\\bfrom\\s+processing_checkpoints\\b", sql)
+            and re.search(r"\\bwhere\\b", sql)
+            and ("pending" in sql.casefold() or "processing" in sql.casefold())
+            for sql in startup_sql
         )
         has_lead_idempotency = any(
             re.search(r"\bcreate\s+table\b[^;]*\bleads\b", sql)
@@ -7886,6 +7896,10 @@ def validate_generated_project(
         if not has_checkpoint_table or not has_checkpoint_write:
             errors.append(
                 "Bot 2 має створювати processing_checkpoints і записувати контрольні точки з обробника повідомлень."
+            )
+        if not has_startup_checkpoint_recovery:
+            errors.append(
+                "Bot 2 має під час запуску знаходити незавершені processing_checkpoints для безпечного відновлення після перезапуску."
             )
         if not has_lead_idempotency or not has_checkpoint_idempotency:
             errors.append(
