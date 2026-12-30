@@ -4847,7 +4847,7 @@ MANDATORY REQUIREMENTS:
 5. Detect genuine requests for websites, Discord bots, applications, and
    software development. Extract the request, category, stated budget (if
    any), message link, guild/channel, timestamp, and lead status.
-6. Deduplicate repeated opportunities using a stable normalized opportunity fingerprint (not merely the Discord message ID). Store it in a UNIQUE dedupe_key/lead_fingerprint column on leads, and implement is_duplicate_lead() as an awaited PostgreSQL SELECT against that key before inserting. Enforce the UNIQUE constraint as the final race-safe guard. Filter unrelated chatter, ads,
+6. Deduplicate repeated opportunities using a stable normalized opportunity fingerprint (not merely the Discord message ID). Store it in a UNIQUE dedupe_key/lead_fingerprint column on leads, and implement async is_duplicate_lead_in_database() as an awaited PostgreSQL SELECT against that key before inserting. Enforce the UNIQUE constraint as the final race-safe guard. Filter unrelated chatter, ads,
    scams, and already-reviewed leads. Do not invent budgets or claim a lead
    is confirmed when the message is ambiguous.
 7. Send candidate leads to configured moderators for human review. No cold
@@ -4894,7 +4894,7 @@ MANDATORY REQUIREMENTS:
     Portal intents, required bot permissions, server installation, moderator
     setup, database setup, and Render deployment.
 13. Implement these pure, deterministic helpers in main.py:
-    classify_lead(text), is_duplicate_lead(lead_key, existing_keys),
+    classify_lead(text), is_duplicate_lead_key(lead_key, existing_keys),
     meets_minimum_member_filter(member_count, minimum=None), and
     is_authorized_moderator(user_id, role_ids, moderator_user_ids,
     moderator_role_ids, is_guild_admin=False). Keep them independent of
@@ -7898,7 +7898,7 @@ def validate_generated_project(
                 if isinstance(candidate, ast.Call) and isinstance(candidate.func, ast.Name):
                     if candidate.func.id == "classify_lead":
                         classifier_call_lines.append(candidate.lineno)
-                    elif candidate.func.id == "is_duplicate_lead":
+                    elif candidate.func.id == "is_duplicate_lead_in_database":
                         deduplicator_call_lines.append(candidate.lineno)
                 if (
                     isinstance(candidate, ast.Call)
@@ -8157,7 +8157,7 @@ def validate_generated_project(
                 pending_scope.extend(ast.iter_child_nodes(context))
             if atomic_message_persistence:
                 break
-        dedupe_function = storage_functions.get("is_duplicate_lead")
+        dedupe_function = storage_functions.get("is_duplicate_lead_in_database")
         dedupe_has_database_lookup = False
         if dedupe_function is not None:
             for candidate in executable_nodes(dedupe_function):
@@ -8184,7 +8184,7 @@ def validate_generated_project(
                 if not isinstance(candidate, ast.Await) or not isinstance(candidate.value, ast.Call):
                     continue
                 call = candidate.value
-                if isinstance(call.func, ast.Name) and call.func.id == "is_duplicate_lead":
+                if isinstance(call.func, ast.Name) and call.func.id == "is_duplicate_lead_in_database":
                     processor_awaits_database_dedupe = True
                     break
         has_unique_lead_dedupe_key = any(
@@ -8430,7 +8430,7 @@ def validate_generated_project(
             or not checkpoint_processor_calls_deduplicator
         ):
             errors.append(
-                "process_checkpoint(checkpoint) має реально класифікувати подію через classify_lead() і перевіряти дублікати через is_duplicate_lead() до її завершення."
+                "process_checkpoint(checkpoint) має реально класифікувати подію через classify_lead() і перевіряти дублікати через is_duplicate_lead_in_database() до її завершення."
             )
         if not replays_each_checkpoint:
             errors.append(
@@ -8461,13 +8461,13 @@ def validate_generated_project(
         }
         self_test_helpers = {
             "test_lead_classification": "classify_lead",
-            "test_deduplication": "is_duplicate_lead",
+            "test_deduplication": "is_duplicate_lead_key",
             "test_minimum_member_filter": "meets_minimum_member_filter",
             "test_moderator_authorization": "is_authorized_moderator",
         }
         for helper_name in (
             "classify_lead",
-            "is_duplicate_lead",
+            "is_duplicate_lead_key",
             "meets_minimum_member_filter",
             "is_authorized_moderator",
         ):
