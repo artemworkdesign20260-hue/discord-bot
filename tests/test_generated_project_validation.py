@@ -163,8 +163,9 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "    return 'discord bot' in text.casefold()\n"
             "def build_dedupe_key(text):\n"
             "    return hashlib.sha256(text.casefold().encode()).hexdigest()\n"
-            "async def is_duplicate_lead(dedupe_key):\n"
-            "    return await pool.fetchval('SELECT EXISTS(SELECT 1 FROM leads WHERE dedupe_key = $1)', dedupe_key)\n"
+            "async def is_duplicate_lead(dedupe_key, db_pool=None):\n"
+            "    database = db_pool if db_pool is not None else pool\n"
+            "    return await database.fetchval('SELECT EXISTS(SELECT 1 FROM leads WHERE dedupe_key = $1)', dedupe_key)\n"
             "def meets_minimum_member_filter(member_count, minimum=None):\n"
             "    return member_count >= (minimum or BOT2_MIN_GUILD_MEMBERS)\n"
             "def is_authorized_moderator(user_id, role_ids, moderator_user_ids, moderator_role_ids, is_guild_admin=False):\n"
@@ -172,19 +173,23 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "def test_lead_classification():\n"
             "    assert classify_lead('discord bot request')\n"
             "    assert not classify_lead('unrelated chat')\n"
-            "def test_deduplication():\n"
-            "    assert build_dedupe_key('same opportunity') == build_dedupe_key('SAME OPPORTUNITY')\n"
-            "    assert build_dedupe_key('opportunity A') != build_dedupe_key('opportunity B')\n"
+            "class FakeDedupePool:\n"
+            "    async def fetchval(self, query, key):\n"
+            "        return key == 'known'\n"
+            "async def test_deduplication():\n"
+            "    fake_pool = FakeDedupePool()\n"
+            "    assert await is_duplicate_lead('known', fake_pool)\n"
+            "    assert not await is_duplicate_lead('missing', fake_pool)\n"
             "def test_minimum_member_filter():\n"
             "    assert meets_minimum_member_filter(500)\n"
             "    assert not meets_minimum_member_filter(499)\n"
             "def test_moderator_authorization():\n"
             "    assert is_authorized_moderator(1, [], {1}, set())\n"
             "    assert not is_authorized_moderator(2, [], {1}, set())\n"
-            "def run_self_tests():\n"
+            "async def run_self_tests():\n"
             "    test_bot_status_label()\n"
             "    test_lead_classification()\n"
-            "    test_deduplication()\n"
+            "    await test_deduplication()\n"
             "    test_minimum_member_filter()\n"
             "    test_moderator_authorization()\n"
         )
@@ -192,7 +197,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             'if __name__ == "__main__":\n    asyncio.run(main())',
             'if __name__ == "__main__":\n'
             '    if "--self-test" in sys.argv:\n'
-            '        run_self_tests()\n'
+            '        asyncio.run(run_self_tests())\n'
             '        raise SystemExit(0)\n'
             '    else:\n'
             '        asyncio.run(main())',
@@ -466,7 +471,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_bot2_rejects_new_checkpoint_marked_processed_immediately(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
-            "VALUES ($1, 'pending', NULL, NULL)",
+            "VALUES ($1, $2, 'pending', NULL, NULL)",
             "VALUES ($1, 'processed', NULL, NULL)",
             1,
         )
@@ -2183,8 +2188,8 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_rejects_lead_write_outside_transaction_even_if_function_opens_one(self):
         files = self.bot2_files("asyncpg")
         lines = files["main.py"].splitlines(keepends=True)
-        lead_line = next(line for line in lines if "INSERT INTO leads" in line and "str(message.id)" in line)
-        checkpoint_line = next(line for line in lines if "INSERT INTO processing_checkpoints" in line and "str(message.id)" in line)
+        lead_line = next(line for line in lines if "INSERT INTO leads" in line)
+        checkpoint_line = next(line for line in lines if "INSERT INTO processing_checkpoints" in line and "message.content" in line)
         lines = [line for line in lines if line not in {lead_line, checkpoint_line}]
         transaction_index = next(i for i, line in enumerate(lines) if "async with connection.transaction():" in line)
         lines.insert(transaction_index + 1, "            pass" + chr(10))
