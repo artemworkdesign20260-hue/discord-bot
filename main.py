@@ -8329,22 +8329,199 @@ def validate_generated_project(
                     dedupe_has_database_lookup = True
                     break
         processor_awaits_database_dedupe = False
+        processor_derives_dedupe_key_from_content = False
+        processor_inserts_same_dedupe_key = False
         if checkpoint_processor is not None:
-            for candidate in executable_nodes(checkpoint_processor):
+            processor_nodes_for_dedupe = list(executable_nodes(checkpoint_processor))
+            for candidate in processor_nodes_for_dedupe:
                 if not isinstance(candidate, ast.Await) or not isinstance(candidate.value, ast.Call):
                     continue
                 call = candidate.value
-                if isinstance(call.func, ast.Name) and call.func.id == "is_duplicate_lead_in_database":
+                if (
+                    isinstance(call.func, ast.Name)
+                    and call.func.id == "is_duplicate_lead_in_database"
+                    and call.args
+                    and isinstance(call.args[0], ast.Name)
+                    and call.args[0].id == "dedupe_key"
+                ):
                     processor_awaits_database_dedupe = True
+                    break
+
+            for candidate in processor_nodes_for_dedupe:
+                value = None
+                targets = []
+                if isinstance(candidate, ast.Assign):
+                    value = candidate.value
+                    for target in candidate.targets:
+                        targets.extend(
+                            node.id for node in ast.walk(target)
+                            if isinstance(node, ast.Name)
+                        )
+                elif isinstance(candidate, ast.AnnAssign):
+                    value = candidate.value
+                    targets.extend(
+                        node.id for node in ast.walk(candidate.target)
+                        if isinstance(node, ast.Name)
+                    )
+                if (
+                    "dedupe_key" not in targets
+                    or not isinstance(value, ast.Call)
+                    or not isinstance(value.func, ast.Name)
+                    or value.func.id != "build_dedupe_key"
+                    or not value.args
+                ):
+                    continue
+                content_argument = value.args[0]
+                if any(
+                    isinstance(node, ast.Subscript)
+                    and isinstance(node.value, ast.Name)
+                    and node.value.id == "checkpoint"
+                    and isinstance(node.slice, ast.Constant)
+                    and node.slice.value == "content"
+                    for node in ast.walk(content_argument)
+                ):
+                    processor_derives_dedupe_key_from_content = True
+                    break
+
+            for candidate in processor_nodes_for_dedupe:
+                if not (
+                    isinstance(candidate, ast.Call)
+                    and isinstance(candidate.func, ast.Attribute)
+                    and candidate.func.attr in {"execute", "executemany"}
+                    and candidate.args
+                ):
+                    continue
+                sql = static_sql(candidate.args[0])
+                if not sql:
+                    continue
+                insert_match = re.search(
+                    r"\binsert\s+into\s+leads\s*\(([^)]*)\)\s*select\s+(.*?)(?:\s+where\b|\s+on\s+conflict\b|$)",
+                    sql,
+                    re.IGNORECASE | re.DOTALL,
+                )
+                if insert_match is None:
+                    continue
+                columns = [column.strip().strip('"').casefold() for column in insert_match.group(1).split(",")]
+                key_column = next(
+                    (name for name in ("dedupe_key", "lead_fingerprint") if name in columns),
+                    None,
+                )
+                if key_column is None:
+                    continue
+                values = [value.strip() for value in insert_match.group(2).split(",")]
+                key_value_index = columns.index(key_column)
+                if key_value_index >= len(values):
+                    continue
+                parameter_match = re.fullmatch(r"\$(\d+)", values[key_value_index])
+                if parameter_match is None:
+                    continue
+                argument_index = int(parameter_match.group(1))
+                if (
+                    argument_index >= 1
+                    and argument_index < len(candidate.args)
+                    and isinstance(candidate.args[argument_index], ast.Name)
+                    and candidate.args[argument_index].id == "dedupe_key"
+                ):
+                    processor_inserts_same_dedupe_key = True
+                    break
+
+        dedupe_builder_is_normalized_content_hash = False
+        dedupe_builder = storage_functions.get("build_dedupe_key")
+        if dedupe_builder is not None:
+            builder_arguments = [
+                argument.arg for argument in dedupe_builder.args.args
+            ]
+            content_parameter = builder_arguments[0] if builder_arguments else None
+            normalized_names = set()
+            for candidate in executable_nodes(dedupe_builder):
+                value = None
+                targets = []
+                if isinstance(candidate, ast.Assign):
+                    value = candidate.value
+                    for target in candidate.targets:
+                        targets.extend(
+                            node.id for node in ast.walk(target)
+                            if isinstance(node, ast.Name)
+                        )
+                elif isinstance(candidate, ast.AnnAssign):
+                    value = candidate.value
+                    targets.extend(
+                        node.id for node in ast.walk(candidate.target)
+                        if isinstance(node, ast.Name)
+                    )
+                if not isinstance(value, ast.Call) or not isinstance(value.func, ast.Attribute):
+                    continue
+                if value.func.attr != "normalize" or len(value.args) < 2:
+                    continue
+                if not (
+                    isinstance(value.args[0], ast.Constant)
+                    and value.args[0].value == "NFKC"
+                ):
+                    continue
+                normalized_expression = value.args[1]
+                normalized_nodes = list(ast.walk(normalized_expression))
+                has_casefold = any(
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "casefold"
+                    for node in normalized_nodes
+                )
+                has_split = any(
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "split"
+                    for node in normalized_nodes
+                )
+                has_join = any(
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "join"
+                    for node in normalized_nodes
+                )
+                has_content_input = content_parameter is not None and any(
+                    isinstance(node, ast.Name) and node.id == content_parameter
+                    for node in normalized_nodes
+                )
+                if has_casefold and has_split and has_join and has_content_input:
+                    normalized_names.update(targets)
+            for candidate in executable_nodes(dedupe_builder):
+                if not isinstance(candidate, ast.Return) or candidate.value is None:
+                    continue
+                return_nodes = list(ast.walk(candidate.value))
+                has_hash = any(
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr in {"sha256", "sha3_256", "blake2b", "blake2s"}
+                    for node in return_nodes
+                )
+                has_hex_digest = any(
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "hexdigest"
+                    for node in return_nodes
+                )
+                uses_normalized_value = any(
+                    isinstance(node, ast.Name) and node.id in normalized_names
+                    for node in return_nodes
+                )
+                if has_hash and has_hex_digest and uses_normalized_value:
+                    dedupe_builder_is_normalized_content_hash = True
                     break
         has_unique_lead_dedupe_key = any(
             re.search(r"\bcreate\s+table\b[^;]*\bleads\b", sql, re.IGNORECASE)
             and re.search(r"\b(?:dedupe_key|lead_fingerprint)\b[^,;]*\bunique\b|\bunique\s*\(\s*(?:dedupe_key|lead_fingerprint)\s*\)", sql, re.IGNORECASE)
             for sql in startup_sql
         )
-        if not (dedupe_has_database_lookup and processor_awaits_database_dedupe and has_unique_lead_dedupe_key):
+        if not (
+            dedupe_has_database_lookup
+            and processor_awaits_database_dedupe
+            and processor_derives_dedupe_key_from_content
+            and processor_inserts_same_dedupe_key
+            and dedupe_builder_is_normalized_content_hash
+            and has_unique_lead_dedupe_key
+        ):
             errors.append(
-                "Bot 2 має перевіряти дублікати через асинхронний SELECT у PostgreSQL за стабільним dedupe_key/lead_fingerprint та забезпечувати UNIQUE-обмеження цього ключа в leads; виклик helper без реального DB lookup недостатній."
+                "Bot 2 має будувати dedupe_key як нормалізований хеш вмісту checkpoint['content'] (NFKC, casefold і згортання пробілів), передавати саме цей ключ у PostgreSQL SELECT та INSERT і забезпечувати UNIQUE-обмеження; event_key/message_id не є ключем дедуплікації."
             )
         has_review_update = any(
             re.search(r"\bupdate\s+leads\s+set\b", sql)
