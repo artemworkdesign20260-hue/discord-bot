@@ -440,6 +440,21 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(notifications, [])
 
 
+    async def test_recovered_order_without_verified_commit_moves_to_manual_review(self):
+        row = valid_row()
+        row["payload"].pop("project_commit_sha", None)
+        function, pool, _bot, readiness_calls, notifications = self.make_namespace([row])
+
+        needs_retry = await function()
+
+        self.assertFalse(needs_retry)
+        self.assertEqual(
+            pool.connection.manual_review_calls,
+            [(3001, "missing_or_invalid_project_commit_sha", "54321.0")],
+        )
+        self.assertEqual(readiness_calls, [])
+        self.assertEqual(notifications, [])
+
     async def test_stale_verification_claim_cannot_complete_order(self):
         function, pool, _bot, _calls, notifications = self.make_namespace(
             [valid_row()], execute_result="UPDATE 0"
