@@ -903,7 +903,11 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             1,
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
-        self.assertTrue(any("незавершені processing_checkpoints" in error for error in errors), msg=repr(errors))
+        self.assertTrue(any(
+            "main() має await-ити recover_incomplete_checkpoints()" in error
+            or "main() має викликати recover_incomplete_checkpoints()" in error
+            for error in errors
+        ), msg=repr(errors))
 
     def test_bot2_rejects_checkpoint_schema_without_recoverable_payload(self):
         files = self.bot2_files("asyncpg")
