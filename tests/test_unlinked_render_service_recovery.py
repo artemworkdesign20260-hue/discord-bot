@@ -88,6 +88,9 @@ class FakeConnection:
             rows = self.rows if self.default_fetch_count == 1 else []
         for row in rows:
             row.setdefault("claim_until_epoch", "12345.0")
+            payload = row.get("payload")
+            if isinstance(payload, dict):
+                payload.setdefault("project_commit_sha", "a" * 40)
         return rows
 
     async def fetchval(self, query, *args):
@@ -172,7 +175,6 @@ class UnlinkedRenderReconciliationTests(unittest.IsolatedAsyncioTestCase):
             "json": json,
             "re": __import__("re"),
             "asyncio": asyncio,
-            "re": __import__("re"),
             "validate_github_repo": lambda value: value,
             "render_owner_id_from_response": lambda body: "owner-id",
             "render_recovery_identity_from_order": lambda payload: {
@@ -412,7 +414,7 @@ class UnlinkedRenderReconciliationTests(unittest.IsolatedAsyncioTestCase):
         needs_retry = await function()
 
         self.assertFalse(needs_retry)
-        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls, [])
         self.assertEqual(namespace["triggered_commits"], [])
         quarantine_query, _args = pool.connection.executed[0]
         self.assertIn("missing_or_invalid_commit_sha", quarantine_query)
