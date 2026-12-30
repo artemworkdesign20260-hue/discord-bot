@@ -8510,8 +8510,16 @@ def validate_generated_project(
             if checkpoint_completion_update_lines:
                 completion_line = min(checkpoint_completion_update_lines)
                 checkpoint_processor_marks_processed = True
+                completion_result_nodes = []
+                pending_completion_nodes = list(checkpoint_processor.body)
+                while pending_completion_nodes:
+                    completion_node = pending_completion_nodes.pop()
+                    if isinstance(completion_node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                        continue
+                    completion_result_nodes.append(completion_node)
+                    pending_completion_nodes.extend(ast.iter_child_nodes(completion_node))
                 completion_result_names = set()
-                for candidate in processor_nodes:
+                for candidate in completion_result_nodes:
                     if not isinstance(candidate, (ast.Assign, ast.AnnAssign)):
                         continue
                     value = candidate.value
@@ -8524,6 +8532,7 @@ def validate_generated_project(
                         and (completion_sql := static_sql(value.value.args[0]))
                         and re.search(r"\\bupdate\\s+processing_checkpoints\\b", completion_sql, re.IGNORECASE)
                         and re.search(r"""\\bset\\b[^;]*\\bstate\\s*=\\s*['"](?:processed|completed|done)['"]""", completion_sql, re.IGNORECASE)
+                        and re.search(r"\\breturning\\s+event_key\\b", completion_sql, re.IGNORECASE)
                     ):
                         continue
                     targets = candidate.targets if isinstance(candidate, ast.Assign) else [candidate.target]
