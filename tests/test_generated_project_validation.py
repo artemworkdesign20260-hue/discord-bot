@@ -458,6 +458,16 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         self.assertFalse(any("recover_incomplete_checkpoints" in error for error in errors))
         self.assertFalse(any("process_checkpoint" in error for error in errors))
 
+    def test_bot2_rejects_unawaited_startup_recovery(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "    await recover_incomplete_checkpoints()\\n",
+            "    recover_incomplete_checkpoints()\\n",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("await-ити recover_incomplete_checkpoints()" in error for error in errors))
+
     def test_bot2_rejects_recovery_started_after_discord_gateway(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
