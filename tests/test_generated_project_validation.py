@@ -749,7 +749,47 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             1,
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
-        self.assertTrue(any("перевіряти дублікати через асинхронний SELECT" in error for error in errors))
+        self.assertTrue(any("нормалізований хеш вмісту" in error for error in errors))
+
+    def test_bot2_rejects_dedupe_key_derived_from_discord_event_id(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "dedupe_key = build_dedupe_key(checkpoint['content'])",
+            "dedupe_key = build_dedupe_key(checkpoint['event_key'])",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("нормалізований хеш вмісту" in error for error in errors))
+
+    def test_bot2_rejects_database_lookup_with_discord_event_id(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "duplicate = await is_duplicate_lead_in_database(dedupe_key)",
+            "duplicate = await is_duplicate_lead_in_database(checkpoint['event_key'])",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("нормалізований хеш вмісту" in error for error in errors))
+
+    def test_bot2_rejects_lead_insert_with_event_id_as_dedupe_key(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "checkpoint['event_key'], dedupe_key, 'new', worker_id",
+            "checkpoint['event_key'], checkpoint['event_key'], 'new', worker_id",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("нормалізований хеш вмісту" in error for error in errors))
+
+    def test_bot2_rejects_dedupe_builder_without_nfkc_normalization(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "unicodedata.normalize('NFKC', ' '.join(text.split()).casefold())",
+            "' '.join(text.split()).casefold()",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("нормалізований хеш вмісту" in error for error in errors))
 
     def test_bot2_rejects_database_connection_without_persistent_writes(self):
         files = self.bot2_files("asyncpg")
