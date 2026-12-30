@@ -7873,14 +7873,33 @@ def validate_generated_project(
                     and isinstance(candidate.func, ast.Attribute)
                     and candidate.func.attr in {"execute", "executemany"}
                     and candidate.args
-                    and re.search(
-                        r"\binsert\s+into\s+processing_checkpoints\b",
-                        static_sql(candidate.args[0]),
-                        re.IGNORECASE,
-                    )
                 ):
                     continue
-                if any(contains_persisted_event_payload(argument) for argument in candidate.args[1:]):
+                insert_sql = static_sql(candidate.args[0])
+                insert_match = re.search(
+                    r"\binsert\s+into\s+processing_checkpoints\s*\(([^)]*)\)\s*values\s*\(([^)]*)\)",
+                    insert_sql,
+                    re.IGNORECASE | re.DOTALL,
+                )
+                if insert_match is None:
+                    continue
+                columns = [column.strip().strip('"').casefold() for column in insert_match.group(1).split(",")]
+                if not any(column in checkpoint_payload_columns for column in columns):
+                    continue
+                payload_column_index = next(
+                    index for index, column in enumerate(columns)
+                    if column in checkpoint_payload_columns
+                )
+                values = [value.strip() for value in insert_match.group(2).split(",")]
+                if payload_column_index >= len(values):
+                    continue
+                parameter_match = re.fullmatch(r"\$(\d+)", values[payload_column_index])
+                if parameter_match is None:
+                    continue
+                argument_index = int(parameter_match.group(1))
+                if argument_index < 1 or argument_index >= len(candidate.args):
+                    continue
+                if contains_persisted_event_payload(candidate.args[argument_index]):
                     has_checkpoint_payload_value = True
                     break
             if has_checkpoint_payload_value:
