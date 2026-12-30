@@ -937,7 +937,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
             "    return hashlib.sha256(normalized.encode('utf-8')).hexdigest()",
-            "    normalized = 'attacker-controlled-value'\\n"
+            "    normalized = 'attacker-controlled-value'\n"
             "    return hashlib.sha256(normalized.encode('utf-8')).hexdigest()",
             1,
         )
