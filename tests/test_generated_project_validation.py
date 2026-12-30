@@ -2999,6 +2999,19 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             msg=repr(errors),
         )
 
+    def test_bot2_rejects_recovery_lease_filter_hidden_in_sql_comment(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "(lease_until IS NULL OR lease_until <= clock_timestamp())",
+            "/* lease_until IS NULL OR lease_until <= clock_timestamp() */ TRUE",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(
+            any("лише processing checkpoint із відсутньою або простроченою lease" in error for error in errors),
+            msg=repr(errors),
+        )
+
     def test_bot2_rejects_recovery_holding_pool_connection_during_replay(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
