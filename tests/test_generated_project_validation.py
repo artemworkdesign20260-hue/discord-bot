@@ -461,8 +461,8 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_bot2_rejects_unawaited_startup_recovery(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
-            "    await recover_incomplete_checkpoints()\\n",
-            "    recover_incomplete_checkpoints()\\n",
+            "    await recover_incomplete_checkpoints()\n",
+            "    recover_incomplete_checkpoints()\n",
             1,
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
