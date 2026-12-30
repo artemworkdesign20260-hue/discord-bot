@@ -327,7 +327,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
             "            await recovery_task\n",
-            "",
+            "            pass # await removed\n",
             1,
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
@@ -538,9 +538,9 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "",
             1,
         ).replace(
-            '    await bot.start(os.getenv("DISCORD_TOKEN"))\n',
-            '    await bot.start(os.getenv("DISCORD_TOKEN"))\n'
-            "    await recover_incomplete_checkpoints()\n",
+            '        await bot.start(os.getenv("DISCORD_TOKEN"))\n',
+            '        await bot.start(os.getenv("DISCORD_TOKEN"))\n'
+            "        await recover_incomplete_checkpoints()\n",
             1,
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
