@@ -7925,7 +7925,7 @@ def validate_generated_project(
                     and re.search(r"\bupdate\s+processing_checkpoints\b", sql)
                     and re.search(r"\bset\b[^;]*\bstate\s*=", sql)
                     and re.search(r"""['"](?:processed|completed|done)['"]""", sql, re.IGNORECASE)
-                    and re.search(r"\bwhere\b[^;]*\b(?:event_key|message_id|checkpoint_id)\b", sql)
+                    and re.search(r"\bwhere\b(?:(?!\breturning\b)[^;])*\b(?:event_key|message_id|checkpoint_id)\b", sql)
                     and re.search(r"\blease_owner\s*=\s*\$\d+", sql, re.IGNORECASE)
                 ):
                     checkpoint_completion_update_lines.append(candidate.lineno)
@@ -7980,6 +7980,7 @@ def validate_generated_project(
                 guarded_lead_insert = any(
                     re.search(r"\binsert\s+into\s+leads\b", query, re.IGNORECASE)
                     and re.search(r"\bwhere\s+exists\s*\(\s*select\s+1\s+from\s+processing_checkpoints\b", query, re.IGNORECASE)
+                    and re.search(r"\bwhere\b(?:(?!\breturning\b)[^;])*\b(?:event_key|message_id|checkpoint_id)\b", query, re.IGNORECASE)
                     and re.search(r"\blease_owner\s*=\s*\$\d+", query, re.IGNORECASE)
                     and re.search(r"\blease_until\s*>\s*now\s*\(\s*\)", query, re.IGNORECASE)
                     for query in transaction_sql
