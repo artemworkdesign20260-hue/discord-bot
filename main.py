@@ -8477,14 +8477,14 @@ def validate_generated_project(
                 if (
                     sql
                     and completion_owner_match
-                        and re.search(r"\bupdate\s+processing_checkpoints\b", completion_sql, re.IGNORECASE)
+                        and re.search(r"\bupdate\s+processing_checkpoints\b", sql, re.IGNORECASE)
                     and re.search(r"\bset\b[^;]*\bstate\s*=", sql)
                     and re.search(r"""['"](?:processed|completed|done)['"]""", sql, re.IGNORECASE)
                     and re.search(r"\bwhere\b(?:(?!\breturning\b)[^;])*\b(?:event_key|message_id|checkpoint_id)\b", sql)
                     and re.search(r"\blease_owner\s*=\s*\$\d+", sql, re.IGNORECASE)
                     and re.search(r"\bstate\s*=\s*[\'\"]processing[\'\"]", sql, re.IGNORECASE)
                     and re.search(r"\blease_until\s*>\s*clock_timestamp\s*\(\s*\)", sql, re.IGNORECASE)
-                        and re.search(r"\breturning\s+event_key\b", completion_sql, re.IGNORECASE)
+                        and re.search(r"\breturning\s+event_key\b", sql, re.IGNORECASE)
                 ):
                     checkpoint_completion_update_lines.append(candidate.lineno)
                     checkpoint_completion_owner_parameters.append(int(completion_owner_match.group(1)))
