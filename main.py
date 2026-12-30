@@ -7791,6 +7791,34 @@ def validate_generated_project(
             and ("pending" in sql.casefold() or "processing" in sql.casefold())
             for sql in startup_sql
         )
+
+        recovery_function = storage_functions.get("recover_incomplete_checkpoints")
+        replays_each_checkpoint = False
+        if recovery_function is not None:
+            for loop in executable_nodes(recovery_function):
+                if not isinstance(loop, (ast.For, ast.AsyncFor)):
+                    continue
+                loop_target_names = {
+                    node.id for node in ast.walk(loop.target)
+                    if isinstance(node, ast.Name)
+                }
+                if not loop_target_names:
+                    continue
+                for candidate in executable_nodes(loop):
+                    if (
+                        isinstance(candidate, ast.Call)
+                        and isinstance(candidate.func, ast.Name)
+                        and candidate.func.id == "process_checkpoint"
+                        and any(
+                            isinstance(argument, ast.Name)
+                            and argument.id in loop_target_names
+                            for argument in candidate.args
+                        )
+                    ):
+                        replays_each_checkpoint = True
+                        break
+                if replays_each_checkpoint:
+                    break
         has_lead_idempotency = any(
             re.search(r"\bcreate\s+table\b[^;]*\bleads\b", sql)
             and ("primary key" in sql or "unique" in sql)
@@ -7900,6 +7928,10 @@ def validate_generated_project(
         if not has_startup_checkpoint_recovery:
             errors.append(
                 "Bot 2 має під час запуску знаходити незавершені processing_checkpoints для безпечного відновлення після перезапуску."
+            )
+        if not replays_each_checkpoint:
+            errors.append(
+                "recover_incomplete_checkpoints() має повторно обробляти кожну незавершену подію через process_checkpoint(checkpoint)."
             )
         if not has_lead_idempotency or not has_checkpoint_idempotency:
             errors.append(
