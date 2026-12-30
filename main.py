@@ -8012,6 +8012,8 @@ def validate_generated_project(
         checkpoint_claim_owner_parameters = []
         checkpoint_claim_owner_values = []
         checkpoint_completion_owner_values = []
+        checkpoint_claim_event_values = []
+        checkpoint_completion_event_values = []
         checkpoint_claim_guard_lines = []
         checkpoint_processor_calls_classifier = False
         checkpoint_processor_calls_deduplicator = False
@@ -8078,6 +8080,12 @@ def validate_generated_project(
                         checkpoint_claim_owner_values.append(
                             candidate.args[owner_index] if len(candidate.args) > owner_index else None
                         )
+                        claim_event_match = re.search(r"\bevent_key\s*=\s*\$(\d+)", sql, re.IGNORECASE)
+                        if claim_event_match is not None:
+                            event_index = int(claim_event_match.group(1))
+                            checkpoint_claim_event_values.append(
+                                candidate.args[event_index] if len(candidate.args) > event_index else None
+                            )
                 if not (
                     isinstance(candidate, ast.Call)
                     and isinstance(candidate.func, ast.Attribute)
@@ -8105,6 +8113,12 @@ def validate_generated_project(
                     checkpoint_completion_owner_values.append(
                         candidate.args[owner_index] if len(candidate.args) > owner_index else None
                     )
+                    completion_event_match = re.search(r"\bevent_key\s*=\s*\$(\d+)", sql, re.IGNORECASE)
+                    if completion_event_match is not None:
+                        event_index = int(completion_event_match.group(1))
+                        checkpoint_completion_event_values.append(
+                            candidate.args[event_index] if len(candidate.args) > event_index else None
+                        )
             if checkpoint_claim_lines:
                 claim_line = min(checkpoint_claim_lines)
                 checkpoint_processor_has_atomic_claim = True
@@ -8151,6 +8165,14 @@ def validate_generated_project(
                                 transaction_calls.append((query, child))
                     pending_transaction_nodes.extend(ast.iter_child_nodes(child))
                 expected_owner_value = checkpoint_claim_owner_values[0] if checkpoint_claim_owner_values else None
+                def is_checkpoint_event_key_argument(argument):
+                    return (
+                        isinstance(argument, ast.Subscript)
+                        and isinstance(argument.value, ast.Name)
+                        and argument.value.id == "checkpoint"
+                        and isinstance(argument.slice, ast.Constant)
+                        and argument.slice.value == "event_key"
+                    )
                 guarded_lead_insert = any(
                     re.search(r"\binsert\s+into\s+leads\b", query, re.IGNORECASE)
                     and re.search(r"\bwhere\s+exists\s*\(\s*select\s+1\s+from\s+processing_checkpoints\b", query, re.IGNORECASE)
@@ -8159,6 +8181,9 @@ def validate_generated_project(
                     and expected_owner_value is not None
                     and len(call.args) > int(owner_match.group(1))
                     and ast.dump(call.args[int(owner_match.group(1))]) == ast.dump(expected_owner_value)
+                    and (event_match := re.search(r"\bevent_key\s*=\s*\$(\d+)", query, re.IGNORECASE)) is not None
+                    and len(call.args) > int(event_match.group(1))
+                    and is_checkpoint_event_key_argument(call.args[int(event_match.group(1))])
                     and re.search(r"\blease_until\s*>\s*clock_timestamp\s*\(\s*\)", query, re.IGNORECASE)
                     for query, call in transaction_calls
                 )
@@ -8812,6 +8837,21 @@ def validate_generated_project(
         ):
             errors.append(
                 "Bot 2 має запускати періодичне поновлення lease через renew_checkpoint_lease(): heartbeat повинен циклічно поновлювати lease, перевіряти RETURNING і сигналізувати про втрату lease також при помилках БД, запускатися після захоплення та скасовуватися та очікувати завершення у finally."
+            )
+        expected_event_key = ast.Subscript(
+            value=ast.Name(id="checkpoint", ctx=ast.Load()),
+            slice=ast.Constant(value="event_key"),
+            ctx=ast.Load(),
+        )
+        expected_event_key_dump = ast.dump(expected_event_key)
+        if checkpoint_processor_exists and checkpoint_claim_lines and (
+            not checkpoint_claim_event_values
+            or not checkpoint_completion_event_values
+            or ast.dump(checkpoint_claim_event_values[0]) != expected_event_key_dump
+            or ast.dump(checkpoint_completion_event_values[0]) != expected_event_key_dump
+        ):
+            errors.append(
+                "Захоплення та завершення контрольної точки мають використовувати саме checkpoint['event_key'], а не інший ідентифікатор."
             )
         if checkpoint_processor_exists and checkpoint_claim_lines and (
             not checkpoint_claim_owner_values
