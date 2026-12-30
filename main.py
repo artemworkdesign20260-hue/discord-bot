@@ -7803,6 +7803,19 @@ def validate_generated_project(
                         if isinstance(node.op, ast.Or) and truth is True:
                             break
                     return
+                if isinstance(node, (ast.Try, ast.TryStar)):
+                    # A try body is a real sequential block: definite exits
+                    # inside it must make later statements in that body unreachable.
+                    yield from visit_block(node.body)
+                    for handler in node.handlers:
+                        yield handler
+                        if handler.type is not None:
+                            yield from visit(handler.type)
+                        yield from visit_block(handler.body)
+                    if not block_exits(node.body):
+                        yield from visit_block(node.orelse)
+                    yield from visit_block(node.finalbody)
+                    return
                 if isinstance(node, (ast.For, ast.AsyncFor)):
                     iterable = node.iter
                     is_statically_empty = (
