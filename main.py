@@ -7115,8 +7115,11 @@ def validate_generated_project(
     # are not forced to implement unrelated commands.
     main_tree = python_trees.get("main.py")
     if main_tree is not None:
+        # Discord application command handlers are registered at module scope.
+        # Nested helpers with the same name must never shadow the real handler.
         function_map = {
-            node.name: node for node in ast.walk(main_tree)
+            node.name: node
+            for node in main_tree.body
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
         }
         def attribute_path(node):
