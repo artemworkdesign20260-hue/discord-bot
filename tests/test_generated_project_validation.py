@@ -424,6 +424,19 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         errors = validate_generated_project(files, bot2=True, require_discord=True)
         self.assertTrue(any("Проблемні команди: approve_lead" in error for error in errors))
 
+    def test_bot2_rejects_sensitive_action_before_authorization_return(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "        return\n"
+            "    return True\n",
+            "        perform_sensitive_action()\n"
+            "        return\n"
+            "    return True\n",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("Проблемні команди: approve_lead" in error for error in errors))
+
     def test_bot2_rejects_self_test_without_cli_flag(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace("--self-test", "--run-checks")
