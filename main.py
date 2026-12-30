@@ -8004,7 +8004,7 @@ def validate_generated_project(
                     ):
                         checkpoint_claim_lines.append(candidate.lineno)
                         checkpoint_claim_owner_parameters.append(int(claim_owner_match.group(1)))
-                        owner_index = int(claim_owner_match.group(1)) - 1
+                        owner_index = int(claim_owner_match.group(1))
                         checkpoint_claim_owner_values.append(
                             candidate.args[owner_index] if len(candidate.args) > owner_index else None
                         )
@@ -8031,7 +8031,7 @@ def validate_generated_project(
                 ):
                     checkpoint_completion_update_lines.append(candidate.lineno)
                     checkpoint_completion_owner_parameters.append(int(completion_owner_match.group(1)))
-                    owner_index = int(completion_owner_match.group(1)) - 1
+                    owner_index = int(completion_owner_match.group(1))
                     checkpoint_completion_owner_values.append(
                         candidate.args[owner_index] if len(candidate.args) > owner_index else None
                     )
@@ -8087,8 +8087,8 @@ def validate_generated_project(
                     and re.search(r"\bwhere\b(?:(?!\breturning\b)[^;])*\b(?:event_key|message_id|checkpoint_id)\b", query, re.IGNORECASE)
                     and (owner_match := re.search(r"\blease_owner\s*=\s*\$(\d+)", query, re.IGNORECASE)) is not None
                     and expected_owner_value is not None
-                    and len(call.args) >= int(owner_match.group(1))
-                    and ast.dump(call.args[int(owner_match.group(1)) - 1]) == ast.dump(expected_owner_value)
+                    and len(call.args) > int(owner_match.group(1))
+                    and ast.dump(call.args[int(owner_match.group(1))]) == ast.dump(expected_owner_value)
                     and re.search(r"\blease_until\s*>\s*clock_timestamp\s*\(\s*\)", query, re.IGNORECASE)
                     for query, call in transaction_calls
                 )
