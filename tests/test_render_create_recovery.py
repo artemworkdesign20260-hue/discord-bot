@@ -180,6 +180,36 @@ class RenderCreateRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(state["session"].post_calls), 1)
         self.assertEqual(len(state["reconcile_calls"]), 1)
 
+    async def test_timeout_reconciliation_triggers_exact_commit_when_no_deploy_exists(self):
+        session = FakeSession(
+            post_responses=[
+                FakeResponse(enter_error=asyncio.TimeoutError()),
+                FakeResponse(
+                    status=201,
+                    body={"id": "dep_exact", "commit": {"id": "a" * 40}},
+                ),
+            ],
+            deploy_list_payload=[],
+        )
+        state = {
+            "aiohttp": FakeAiohttp(session),
+            "session": session,
+            "reconcile_calls": [],
+        }
+        function = load_deploy_function(state, reconciliation_result=self.service())
+
+        result = await function(
+            "grox-order-2001-ab12cd",
+            "generated_projects/order_2001_ab12cd",
+            extra_env={"DISCORD_TOKEN": "not-a-real-token"},
+            project_branch="generated-projects/order_2001_ab12cd",
+            project_commit_sha="a" * 40,
+        )
+
+        self.assertEqual(result["id"], "srv_recovered")
+        self.assertEqual(len(session.post_calls), 2)
+        self.assertEqual(session.post_calls[1][1]["json"], {"commitId": "a" * 40})
+
     async def test_missing_verified_commit_sha_stops_before_render_requests(self):
         state = self.make_state(FakeResponse(status=201, body=self.service()))
         function = load_deploy_function(state)
