@@ -8398,6 +8398,28 @@ def validate_generated_project(
             and recovery_startup_line < gateway_startup_line
         )
         recovery_function = storage_functions.get("recover_incomplete_checkpoints")
+        def recovery_helper_replays_checkpoints(function_name, visited=None):
+            # A replay helper called while a pool connection is checked out
+            # can deadlock when process_checkpoint acquires another connection.
+            # Follow the local helper call graph, but inspect only executable
+            # statements and stop recursion on already visited functions.
+            if function_name == "process_checkpoint":
+                return True
+            if visited is None:
+                visited = set()
+            if function_name in visited:
+                return False
+            visited.add(function_name)
+            helper_function = storage_functions.get(function_name)
+            if helper_function is None:
+                return False
+            for helper_node in reachable_executable_nodes(helper_function):
+                if not isinstance(helper_node, ast.Call) or not isinstance(helper_node.func, ast.Name):
+                    continue
+                if recovery_helper_replays_checkpoints(helper_node.func.id, visited):
+                    return True
+            return False
+
         recovery_holds_pool_connection_during_replay = False
         if recovery_function is not None:
             for recovery_node in reachable_executable_nodes(recovery_function):
@@ -8418,6 +8440,15 @@ def validate_generated_project(
                     nested = pending_recovery_nodes.pop()
                     if isinstance(nested, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
                         continue
+                    if (
+                        isinstance(nested, ast.Await)
+                        and isinstance(nested.value, ast.Call)
+                        and isinstance(nested.value.func, ast.Name)
+                        and nested.value.func.id in storage_functions
+                        and recovery_helper_replays_checkpoints(nested.value.func.id)
+                    ):
+                        recovery_holds_pool_connection_during_replay = True
+                        break
                     if isinstance(nested, (ast.For, ast.AsyncFor)):
                         loop_target_names = {
                             target.id
