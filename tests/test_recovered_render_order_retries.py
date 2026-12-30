@@ -52,10 +52,14 @@ class RecoveredRenderOrderRetryTests(unittest.IsolatedAsyncioTestCase):
                 raise result
             return result
 
+        async def verify_github_publication():
+            return False
+
         namespace = {
             "asyncio": fake_asyncio,
             "discord_ready": True,
             "db_pool": object(),
+            "recover_uncertain_github_publications": verify_github_publication,
             "recover_interrupted_sandbox_checkpoints": reconcile,
             "RECOVERED_ORDER_VERIFY_MAX_ATTEMPTS": 3,
             "RECOVERED_ORDER_VERIFY_RETRY_DELAYS": (60, 300),
@@ -114,6 +118,7 @@ class RecoveredRenderOrderRetryTests(unittest.IsolatedAsyncioTestCase):
             "asyncio": fake_asyncio,
             "discord_ready": False,
             "db_pool": object(),
+            "recover_uncertain_github_publications": reconcile,
             "recover_interrupted_sandbox_checkpoints": reconcile,
             "RECOVERED_ORDER_VERIFY_MAX_ATTEMPTS": 3,
             "RECOVERED_ORDER_VERIFY_RETRY_DELAYS": (60, 300),

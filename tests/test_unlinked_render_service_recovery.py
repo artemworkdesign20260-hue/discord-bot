@@ -532,6 +532,7 @@ class UnlinkedRenderReconciliationTests(unittest.IsolatedAsyncioTestCase):
             "RECOVERED_ORDER_VERIFY_RETRY_DELAYS": (0, 0),
             "discord_ready": True,
             "db_pool": object(),
+            "recover_uncertain_github_publications": lambda: asyncio.sleep(0, result=False),
             "recover_interrupted_sandbox_checkpoints": lambda: asyncio.sleep(0, result=False),
             "recover_unlinked_render_services": recover,
             "verify_recovered_render_orders": verify,
