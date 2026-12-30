@@ -7856,13 +7856,13 @@ def validate_generated_project(
                     sql = static_sql(sql_node) if sql_node is not None else None
                     if (
                         sql
-                        and re.search(r"\\bupdate\\s+processing_checkpoints\\b", sql)
-                        and re.search(r"\\bset\\b[^;]*\\bstate\\s*=\\s*['\\\"]processing['\\\"]", sql, re.IGNORECASE)
-                        and re.search(r"\\bwhere\\b[^;]*\\bevent_key\\b", sql)
-                        and re.search(r"\\bstate\\s+in\\s*\\(\\s*['\\\"]pending['\\\"]\\s*,\\s*['\\\"]processing['\\\"]", sql, re.IGNORECASE)
-                        and re.search(r"\\blease_owner\\s*=\\s*\\$\\d+", sql, re.IGNORECASE)
-                        and re.search(r"\\blease_until\\s+is\\s+null\\s+or\\s+[^;]*\\blease_until\\s*<\\s*now\\s*\\(\\s*\\)", sql, re.IGNORECASE)
-                        and re.search(r"\\breturning\\s+event_key\\b", sql, re.IGNORECASE)
+                        and re.search(r"\bupdate\\s+processing_checkpoints\\b", sql)
+                        and re.search(r"\bset\\b[^;]*\\bstate\\s*=\\s*['\\\"]processing['\\\"]", sql, re.IGNORECASE)
+                        and re.search(r"\bwhere\\b[^;]*\\bevent_key\\b", sql)
+                        and re.search(r"\bstate\\s+in\\s*\\(\\s*['\\\"]pending['\\\"]\\s*,\\s*['\\\"]processing['\\\"]", sql, re.IGNORECASE)
+                        and re.search(r"\blease_owner\\s*=\\s*\\$\\d+", sql, re.IGNORECASE)
+                        and re.search(r"\blease_until\\s+is\\s+null\\s+or\\s+[^;]*\\blease_until\\s*<\\s*now\\s*\\(\\s*\\)", sql, re.IGNORECASE)
+                        and re.search(r"\breturning\\s+event_key\\b", sql, re.IGNORECASE)
                     ):
                         checkpoint_claim_lines.append(candidate.lineno)
                 if not (
@@ -7878,11 +7878,11 @@ def validate_generated_project(
                 sql = static_sql(sql_node) if sql_node is not None else None
                 if (
                     sql
-                    and re.search(r"\\bupdate\\s+processing_checkpoints\\b", sql)
-                    and re.search(r"\\bset\\b[^;]*\\bstate\\s*=", sql)
+                    and re.search(r"\bupdate\\s+processing_checkpoints\\b", sql)
+                    and re.search(r"\bset\\b[^;]*\\bstate\\s*=", sql)
                     and re.search(r"""['"](?:processed|completed|done)['"]""", sql, re.IGNORECASE)
-                    and re.search(r"\\bwhere\\b[^;]*\\b(?:event_key|message_id|checkpoint_id)\\b", sql)
-                    and re.search(r"\\blease_owner\\s*=\\s*\\$\\d+", sql, re.IGNORECASE)
+                    and re.search(r"\bwhere\\b[^;]*\\b(?:event_key|message_id|checkpoint_id)\\b", sql)
+                    and re.search(r"\blease_owner\\s*=\\s*\\$\\d+", sql, re.IGNORECASE)
                 ):
                     checkpoint_completion_update_lines.append(candidate.lineno)
             if checkpoint_claim_lines:
