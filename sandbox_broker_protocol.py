@@ -98,7 +98,7 @@ class QATerminalResult:
             raise ValueError("QA terminal result contains missing or unsupported fields.")
         if not isinstance(value["job_id"], str) or not _SAFE_JOB_ID.fullmatch(value["job_id"]):
             raise ValueError("QA job identity is invalid.")
-        if value["status"] not in TERMINAL_STATES:
+        if not isinstance(value["status"], str) or value["status"] not in TERMINAL_STATES:
             raise ValueError("QA result is not in an allowed terminal state.")
         if not isinstance(value["artifact_sha256"], str) or not _SHA256.fullmatch(value["artifact_sha256"]):
             raise ValueError("QA result artifact digest is invalid.")
