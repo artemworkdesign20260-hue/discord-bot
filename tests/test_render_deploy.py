@@ -467,6 +467,58 @@ class RenderServiceCandidateSelectionTests(unittest.TestCase):
             select_render_service_candidate({"items": []}, "grox-order-1001")
 
 
+class RenderServicePaginationTests(unittest.TestCase):
+    def test_short_page_is_terminal_and_validates_wrapped_entries(self):
+        from render_deploy import render_service_page_cursor
+        page = [
+            {"cursor": "cursor-a", "service": {"id": "srv-a", "name": "other"}},
+            {"cursor": "cursor-b", "service": {"id": "srv-b", "name": "target"}},
+        ]
+        self.assertIsNone(render_service_page_cursor(page, page_limit=100))
+
+    def test_full_page_returns_last_item_cursor(self):
+        from render_deploy import render_service_page_cursor
+        page = [
+            {"cursor": f"cursor-{i}", "service": {"id": f"srv-{i}"}}
+            for i in range(100)
+        ]
+        self.assertEqual(render_service_page_cursor(page), "cursor-99")
+
+    def test_empty_page_is_terminal(self):
+        from render_deploy import render_service_page_cursor
+        self.assertIsNone(render_service_page_cursor([]))
+
+    def test_rejects_non_list_and_malformed_entries(self):
+        from render_deploy import render_service_page_cursor
+        for page in ({"items": []}, [None], [{"service": {"id": "srv"}}],
+                     [{"cursor": "c", "service": None}]):
+            with self.subTest(page=page):
+                with self.assertRaises(RuntimeError):
+                    render_service_page_cursor(page)
+
+    def test_rejects_duplicate_cursors_and_oversized_pages(self):
+        from render_deploy import render_service_page_cursor
+        duplicate = [
+            {"cursor": "same", "service": {"id": "srv-a"}},
+            {"cursor": "same", "service": {"id": "srv-b"}},
+        ]
+        oversized = [
+            {"cursor": f"c-{i}", "service": {"id": f"srv-{i}"}}
+            for i in range(3)
+        ]
+        with self.assertRaises(RuntimeError):
+            render_service_page_cursor(duplicate, page_limit=2)
+        with self.assertRaises(RuntimeError):
+            render_service_page_cursor(oversized, page_limit=2)
+
+    def test_rejects_invalid_page_limit(self):
+        from render_deploy import render_service_page_cursor
+        for limit in (0, 101, True, "100"):
+            with self.subTest(limit=limit):
+                with self.assertRaises(ValueError):
+                    render_service_page_cursor([], page_limit=limit)
+
+
 class RenderRecoveryPayloadTests(unittest.TestCase):
     def test_persists_service_id_when_render_url_is_not_available_yet(self):
         from render_deploy import render_recovery_payload_updates
