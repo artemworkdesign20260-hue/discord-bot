@@ -1,0 +1,221 @@
+import unittest
+
+from neon_tenant_provisioner import (
+    NeonProvisioningIdentityError,
+    NeonProvisioningReconciliationRequired,
+    NeonTenantProjectProvisioner,
+    derive_tenant_project_name,
+)
+
+
+API_KEY = "test-neon-api-key-never-log-this"
+ORG_ID = "org-test-123"
+REGION_ID = "aws-us-east-2"
+TENANT_SECRET = "t" * 48
+
+
+def project_record(order_id=701, *, org_id=ORG_ID, region_id=REGION_ID):
+    return {
+        "id": f"project-{order_id}",
+        "name": derive_tenant_project_name(order_id, TENANT_SECRET),
+        "org_id": org_id,
+        "region_id": region_id,
+    }
+
+
+class FakeNeonAPI:
+    def __init__(self, *, get_pages=None, post_result=None, post_error=None):
+        self.get_pages = list(get_pages or [])
+        self.post_result = post_result
+        self.post_error = post_error
+        self.calls = []
+
+    async def __call__(self, method, url, *, headers, params, payload):
+        self.calls.append(
+            {
+                "method": method,
+                "url": url,
+                "headers": dict(headers),
+                "params": dict(params),
+                "payload": payload,
+            }
+        )
+        if method == "GET":
+            if self.get_pages:
+                return self.get_pages.pop(0)
+            return 200, {"projects": [], "pagination": {"cursor": "last"}}
+        if method == "POST":
+            if self.post_error:
+                raise self.post_error
+            return self.post_result
+        raise AssertionError(f"Unexpected method: {method}")
+
+
+def provisioner(fake):
+    return NeonTenantProjectProvisioner(
+        api_key=API_KEY,
+        org_id=ORG_ID,
+        region_id=REGION_ID,
+        request_json=fake,
+    )
+
+
+class NeonTenantProjectProvisionerTests(unittest.IsolatedAsyncioTestCase):
+    def test_tenant_name_is_stable_opaque_and_order_scoped(self):
+        first = derive_tenant_project_name(701, TENANT_SECRET)
+        self.assertEqual(first, derive_tenant_project_name(701, TENANT_SECRET))
+        self.assertNotEqual(first, derive_tenant_project_name(702, TENANT_SECRET))
+        self.assertRegex(first, r"^grox-order-701-[0-9a-f]{12}$")
+        with self.assertRaises(ValueError):
+            derive_tenant_project_name(0, TENANT_SECRET)
+        with self.assertRaises(ValueError):
+            derive_tenant_project_name(701, "short")
+
+    async def test_create_uses_explicit_org_region_and_free_pilot_ceilings(self):
+        project = project_record()
+        fake = FakeNeonAPI(
+            get_pages=[(200, {"projects": [], "pagination": {"cursor": "empty"}})],
+            post_result=(
+                201,
+                {
+                    "project": project,
+                    "branch": {"id": "branch-main"},
+                    "operations": [{"id": "operation-create"}],
+                    "connection_uris": [
+                        {"connection_uri": "postgresql://sensitive-owner-password"}
+                    ],
+                },
+            ),
+        )
+        result = await provisioner(fake).provision_project(
+            order_id=701, tenant_key_secret=TENANT_SECRET
+        )
+        self.assertTrue(result.created)
+        self.assertEqual(result.project_id, "project-701")
+        self.assertEqual(result.branch_id, "branch-main")
+        self.assertEqual(result.operation_ids, ("operation-create",))
+        self.assertNotIn("sensitive-owner-password", repr(result))
+        post = next(call for call in fake.calls if call["method"] == "POST")
+        body = post["payload"]["project"]
+        self.assertEqual(body["org_id"], ORG_ID)
+        self.assertEqual(body["region_id"], REGION_ID)
+        self.assertEqual(body["settings"]["quota"]["logical_size_bytes"], 1_073_741_824)
+        self.assertEqual(
+            body["default_endpoint_settings"]["suspend_timeout_seconds"], 300
+        )
+        self.assertEqual(post["headers"]["Authorization"], f"Bearer {API_KEY}")
+
+    async def test_existing_exact_project_is_reused_without_post(self):
+        fake = FakeNeonAPI(
+            get_pages=[
+                (200, {"projects": [project_record()], "pagination": {"cursor": "done"}})
+            ]
+        )
+        result = await provisioner(fake).provision_project(
+            order_id=701, tenant_key_secret=TENANT_SECRET
+        )
+        self.assertFalse(result.created)
+        self.assertEqual(result.project_id, "project-701")
+        self.assertFalse(any(call["method"] == "POST" for call in fake.calls))
+
+    async def test_timeout_reconciles_exact_project_without_second_post(self):
+        fake = FakeNeonAPI(
+            get_pages=[
+                (200, {"projects": [], "pagination": {"cursor": "before"}}),
+                (200, {"projects": [project_record()], "pagination": {"cursor": "after"}}),
+            ],
+            post_error=TimeoutError("do not expose provider exception"),
+        )
+        result = await provisioner(fake).provision_project(
+            order_id=701, tenant_key_secret=TENANT_SECRET
+        )
+        self.assertFalse(result.created)
+        self.assertEqual(
+            sum(call["method"] == "POST" for call in fake.calls), 1
+        )
+
+    async def test_ambiguous_create_without_reconciliation_never_retries_post(self):
+        fake = FakeNeonAPI(
+            get_pages=[
+                (200, {"projects": [], "pagination": {"cursor": "before"}}),
+                (200, {"projects": [], "pagination": {"cursor": "after"}}),
+            ],
+            post_error=TimeoutError("private"),
+        )
+        with self.assertRaises(NeonProvisioningReconciliationRequired):
+            await provisioner(fake).provision_project(
+                order_id=701, tenant_key_secret=TENANT_SECRET
+            )
+        self.assertEqual(sum(call["method"] == "POST" for call in fake.calls), 1)
+
+    async def test_project_with_same_name_but_wrong_org_is_rejected(self):
+        fake = FakeNeonAPI(
+            get_pages=[
+                (
+                    200,
+                    {
+                        "projects": [project_record(org_id="org-other")],
+                        "pagination": {"cursor": "done"},
+                    },
+                )
+            ]
+        )
+        with self.assertRaises(NeonProvisioningIdentityError):
+            await provisioner(fake).provision_project(
+                order_id=701, tenant_key_secret=TENANT_SECRET
+            )
+        self.assertFalse(any(call["method"] == "POST" for call in fake.calls))
+
+    async def test_duplicate_exact_names_fail_closed(self):
+        fake = FakeNeonAPI(
+            get_pages=[
+                (
+                    200,
+                    {
+                        "projects": [project_record(), project_record()],
+                        "pagination": {"cursor": "done"},
+                    },
+                )
+            ]
+        )
+        with self.assertRaises(NeonProvisioningIdentityError):
+            await provisioner(fake).provision_project(
+                order_id=701, tenant_key_secret=TENANT_SECRET
+            )
+
+    async def test_definitive_client_error_does_not_retry_or_reconcile(self):
+        fake = FakeNeonAPI(
+            get_pages=[
+                (200, {"projects": [], "pagination": {"cursor": "before"}})
+            ],
+            post_result=(403, {"message": "forbidden"}),
+        )
+        with self.assertRaisesRegex(Exception, "HTTP 403"):
+            await provisioner(fake).provision_project(
+                order_id=701, tenant_key_secret=TENANT_SECRET
+            )
+        self.assertEqual(sum(call["method"] == "POST" for call in fake.calls), 1)
+        self.assertEqual(sum(call["method"] == "GET" for call in fake.calls), 1)
+
+    async def test_final_repeated_cursor_terminates_on_empty_page(self):
+        full_page = [
+            {"id": f"other-{index}", "name": f"other-{index}"}
+            for index in range(100)
+        ]
+        fake = FakeNeonAPI(
+            get_pages=[
+                (200, {"projects": full_page, "pagination": {"cursor": "same"}}),
+                (200, {"projects": [], "pagination": {"cursor": "same"}}),
+                (200, {"projects": [], "pagination": {"cursor": "same"}}),
+            ]
+        )
+        result = await provisioner(fake).provision_project(
+            order_id=701, tenant_key_secret=TENANT_SECRET
+        )
+        self.assertTrue(result.created)
+        self.assertEqual(sum(call["method"] == "GET" for call in fake.calls), 2)
+        self.assertEqual(sum(call["method"] == "POST" for call in fake.calls), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
