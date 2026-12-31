@@ -4491,8 +4491,28 @@ def validate_generated_project(
                         for node in ast.walk(argument)
                     )
 
+                def executable_function_nodes(function):
+                    # Ignore nested helpers/classes/lambdas: their code is not
+                    # executed merely because the containing function runs.
+                    pending = list(reversed(function.body))
+                    result = []
+                    while pending:
+                        node = pending.pop()
+                        if isinstance(
+                            node,
+                            (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda),
+                        ):
+                            continue
+                        result.append(node)
+                        pending.extend(reversed(list(ast.iter_child_nodes(node))))
+                    return result
+
+                module_functions = [
+                    node for node in discord_tree.body
+                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                ]
                 async_main_functions = [
-                    node for node in ast.walk(discord_tree)
+                    node for node in module_functions
                     if isinstance(node, ast.AsyncFunctionDef) and node.name == "main"
                 ]
                 has_gateway_start = any(
@@ -4505,7 +4525,8 @@ def validate_generated_project(
                     and bool(node.value.args)
                     and passes_discord_token(node.value.args[0])
                     for handler in async_main_functions
-                    for node in ast.walk(handler)
+                    for root in executable_function_nodes(handler)
+                    for node in ast.walk(root)
                 )
                 if not has_gateway_start:
                     errors.append(
@@ -4517,7 +4538,8 @@ def validate_generated_project(
                 health_server_start_lines = [
                     node.lineno
                     for handler in async_main_functions
-                    for node in ast.walk(handler)
+                    for root in executable_function_nodes(handler)
+                    for node in ast.walk(root)
                     if isinstance(node, ast.Await)
                     and isinstance(node.value, ast.Call)
                     and isinstance(node.value.func, ast.Name)
@@ -4944,27 +4966,28 @@ def validate_generated_project(
                     )
 
                 root_health_handler_names = set()
-                for candidate in ast.walk(discord_tree):
-                    if not isinstance(candidate, ast.Call) or not isinstance(candidate.func, ast.Attribute):
-                        continue
-                    route_name = candidate.func.attr
-                    if route_name == "add_get" and len(candidate.args) >= 2:
-                        path_arg, handler_arg = candidate.args[0], candidate.args[1]
-                    elif route_name == "add_route" and len(candidate.args) >= 3:
-                        path_arg, handler_arg = candidate.args[1], candidate.args[2]
-                    else:
-                        continue
-                    if (
-                        isinstance(path_arg, ast.Constant)
-                        and path_arg.value == "/"
-                        and isinstance(handler_arg, ast.Name)
-                    ):
-                        root_health_handler_names.add(handler_arg.id)
+                for module_function in module_functions:
+                        for root in executable_function_nodes(module_function):
+                            for candidate in ast.walk(root):
+                                if not isinstance(candidate, ast.Call) or not isinstance(candidate.func, ast.Attribute):
+                                    continue
+                                route_name = candidate.func.attr
+                        if route_name == "add_get" and len(candidate.args) >= 2:
+                            path_arg, handler_arg = candidate.args[0], candidate.args[1]
+                        elif route_name == "add_route" and len(candidate.args) >= 3:
+                            path_arg, handler_arg = candidate.args[1], candidate.args[2]
+                        else:
+                            continue
+                        if (
+                            isinstance(path_arg, ast.Constant)
+                            and path_arg.value == "/"
+                            and isinstance(handler_arg, ast.Name)
+                        ):
+                            root_health_handler_names.add(handler_arg.id)
 
                 root_health_handlers = [
-                    node for node in ast.walk(discord_tree)
-                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-                    and node.name in root_health_handler_names
+                    node for node in module_functions
+                    if node.name in root_health_handler_names
                 ]
                 if not root_health_handlers:
                     errors.append(
@@ -4988,7 +5011,8 @@ def validate_generated_project(
                         for key, value in zip(node.keys, node.values)
                     )
                     for handler in root_health_handlers
-                    for node in ast.walk(handler)
+                    for root in executable_function_nodes(handler)
+                    for node in ast.walk(root)
                 )
                 if not has_health_flag_payload:
                     errors.append(
@@ -5014,7 +5038,9 @@ def validate_generated_project(
                     )
 
                 health_handler_nodes = [
-                    node for handler in root_health_handlers for node in ast.walk(handler)
+                    node for handler in root_health_handlers
+                    for root in executable_function_nodes(handler)
+                    for node in ast.walk(root)
                 ]
                 has_bot_identity = any(
                     isinstance(node, ast.Attribute)
@@ -5026,7 +5052,9 @@ def validate_generated_project(
                     for node in health_handler_nodes
                 ) and any(
                     isinstance(node, ast.Constant) and node.value == "bot_id"
-                    for handler in root_health_handlers for node in ast.walk(handler)
+                    for handler in root_health_handlers
+                    for root in executable_function_nodes(handler)
+                    for node in ast.walk(root)
                 )
                 has_guild_count = any(
                     isinstance(node, ast.Call)
@@ -5072,11 +5100,10 @@ def validate_generated_project(
                     )
 
                 health_server_functions = set()
-                for function in ast.walk(discord_tree):
-                    if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                        continue
+                for function in module_functions:
+                    function_nodes = executable_function_nodes(function)
                     calls = [
-                        node for node in ast.walk(function)
+                        node for root in function_nodes for node in ast.walk(root)
                         if isinstance(node, ast.Call)
                     ]
                     has_public_tcp_site = any(
@@ -5099,15 +5126,13 @@ def validate_generated_project(
                         and isinstance(node.value, ast.Call)
                         and isinstance(node.value.func, ast.Attribute)
                         and node.value.func.attr == "start"
-                        for node in ast.walk(function)
+                        for root in function_nodes for node in ast.walk(root)
                     )
                     if has_public_tcp_site and starts_site:
                         health_server_functions.add(function.name)
 
                 main_functions = [
-                    node for node in ast.walk(discord_tree)
-                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-                    and node.name == "main"
+                    node for node in module_functions if node.name == "main"
                 ]
                 async_main_functions = [
                     function for function in main_functions
@@ -5134,7 +5159,8 @@ def validate_generated_project(
                         and contains_health_server_start(node)
                     )
                     for function in async_main_functions
-                    for node in ast.walk(function)
+                    for root in executable_function_nodes(function)
+                    for node in ast.walk(root)
                 )
 
                 def is_gateway_start_call(node):
