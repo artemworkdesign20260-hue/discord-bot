@@ -15,6 +15,14 @@ Do not describe Bot 2 data as tenant-isolated while this shared credential path 
 
 Projects that require Groq receive `GROX_BUILDER_GROQ_API_KEY` as `GROQ_API_KEY`. It is separate from Grox's own key, but it is still a shared credential with a shared quota and compromise scope.
 
+## Neon account and plan prerequisite
+
+Neon's current AI Agent integration guide describes project-per-tenant provisioning and explicitly lists enrollment in the Neon Agent Plan as a prerequisite. It expects separate Free and Paid organizations and organization API keys for their respective provisioning flows. Do not assume an ordinary Free Neon account is entitled to this sponsored multi-tenant model. Before enabling automatic project creation, verify the account's plan, organization IDs, project limits, quotas, storage billing, and cleanup policy. See https://neon.com/docs/guides/ai-agent-integration.
+
+The Grox deployment path now fails closed for Bot 2 because no verified per-order Neon provisioner exists. The legacy shared `BOT2_DATABASE_URL` is no longer read or forwarded. This intentionally blocks new Bot 2 deployments rather than falsely claiming tenant isolation.
+
+Projects whose generated code reads `GROQ_API_KEY` also fail closed before Discord-token reservation. The shared builder key is no longer forwarded, and the Render environment allowlist rejects `GROQ_API_KEY` until a tenant-authenticated proxy or secure per-owner credential flow is implemented.
+
 ## Required target architecture
 
 ### Database isolation
