@@ -107,6 +107,10 @@ class NeonOwnerSqlAdapterTests(IsolatedAsyncioTestCase):
             (URI, HOST, "otherdb", "neondb_owner"),
             ("postgresql://wrong:secret@ep-example.us-east-2.aws.neon.tech/neondb?sslmode=require", HOST, "neondb", "neondb_owner"),
             ("postgresql://neondb_owner:secret@ep-example.us-east-2.aws.neon.tech/neondb", HOST, "neondb", "neondb_owner"),
+            ("postgresql://neondb_owner:secret@ep-example.us-east-2.aws.neon.tech/neondb?sslmode=require&sslmode=disable", HOST, "neondb", "neondb_owner"),
+            ("postgresql://neondb_owner:secret@ep-example.us-east-2.aws.neon.tech:6543/neondb?sslmode=require", HOST, "neondb", "neondb_owner"),
+            ("postgresql://neondb_owner:secret@ep-example.us-east-2.aws.neon.tech/neondb?sslmode=require&host=attacker.example", HOST, "neondb", "neondb_owner"),
+            ("postgresql://neondb_owner:secret@ep-example.us-east-2.aws.neon.tech/neondb?sslmode=require&channel_binding=disable", HOST, "neondb", "neondb_owner"),
         )
         with patch("neon_owner_sql._create_pool", new=AsyncMock()) as create:
             for uri, host, database, role in invalid:
