@@ -439,6 +439,7 @@ async def mark_tenant_credential_ready(
           AND status = 'project_created'
           AND render_service_id IS NOT NULL
           AND credential_operation_ids <> '[]'::jsonb
+          AND credential_reset_attempted_at IS NOT NULL
           AND (runtime_role_name IS NULL OR runtime_role_name = $3)
           AND credential_ready_at IS NULL
         RETURNING order_id
