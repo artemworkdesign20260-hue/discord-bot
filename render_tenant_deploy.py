@@ -156,8 +156,8 @@ async def wait_for_tenant_deploy(
     service_id: str,
     deploy_id: str,
     request_json: RequestJson,
-    health_url: str,
     health_check: HealthCheck,
+    health_path: str = "/health",
     timeout_seconds: float = 900,
     poll_interval_seconds: float = 5,
     sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
@@ -172,11 +172,8 @@ async def wait_for_tenant_deploy(
         raise ValueError("Render service ID is invalid.")
     if not isinstance(deploy_id, str) or not re.fullmatch(r"dep-[A-Za-z0-9-]{8,100}", deploy_id):
         raise ValueError("Render deploy ID is invalid.")
-    if (
-        not isinstance(health_url, str)
-        or not re.fullmatch(r"https://[A-Za-z0-9.-]+\.onrender\.com/health", health_url)
-    ):
-        raise ValueError("Tenant health URL must be the exact HTTPS Render /health endpoint.")
+    if health_path != "/health":
+        raise ValueError("Tenant health path must be /health.")
     if not callable(request_json) or not callable(health_check) or not callable(sleep):
         raise TypeError("Deploy polling callbacks must be callable.")
     if not isinstance(timeout_seconds, (int, float)) or not 1 <= timeout_seconds <= 1800:
@@ -185,6 +182,27 @@ async def wait_for_tenant_deploy(
         raise ValueError("Deploy poll interval must be between 0.1 and 60 seconds.")
 
     headers = {"Authorization": f"Bearer {api_key}", "Accept": "application/json"}
+    service_url = f"{API_BASE_URL}/services/{quote(service_id, safe='')}"
+    service_status, service_body = await request_json(
+        "GET", service_url, headers=headers, params={}, payload=None
+    )
+    service = service_body.get("service", service_body) if isinstance(service_body, Mapping) else None
+    if service_status != 200 or not isinstance(service, Mapping) or service.get("id") != service_id:
+        raise RenderTenantDeployReconciliationRequired(
+            "Render service identity could not be verified before health checking."
+        )
+    details = service.get("serviceDetails")
+    service_public_url = service.get("url") or (
+        details.get("url") if isinstance(details, Mapping) else None
+    )
+    if (
+        not isinstance(service_public_url, str)
+        or not re.fullmatch(r"https://[A-Za-z0-9-]+\.onrender\.com/?", service_public_url)
+    ):
+        raise RenderTenantDeployReconciliationRequired(
+            "Render service did not return a verified onrender.com URL."
+        )
+    health_url = service_public_url.rstrip("/") + health_path
     url = (
         f"{API_BASE_URL}/services/{quote(service_id, safe='')}/deploys/"
         f"{quote(deploy_id, safe='')}"
