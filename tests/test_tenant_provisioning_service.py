@@ -182,6 +182,7 @@ class TenantProvisioningServiceTests(unittest.IsolatedAsyncioTestCase):
             patch("tenant_provisioning_service.ensure_tenant_record", new=AsyncMock(return_value={"status": "project_created"})),
             patch("tenant_provisioning_service.claim_tenant_lease", new=AsyncMock(return_value=claim)),
             patch("tenant_provisioning_service.mark_tenant_credential_ready", new=AsyncMock(return_value=True)),
+            patch("tenant_provisioning_service.renew_tenant_lease", new=AsyncMock(return_value=True)) as renew,
             patch("tenant_provisioning_service.provision_neon_runtime_role", new=AsyncMock(side_effect=fake_role)) as provision,
             patch("tenant_provisioning_service.NeonOwnerSqlSession", return_value=AsyncContext(FakeOwnerSql())),
         ):
@@ -199,6 +200,7 @@ class TenantProvisioningServiceTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(outcome.status, "credential_ready")
         self.assertEqual(observed["resume_operation_ids"], (operation_id,))
+        renew.assert_awaited_once()
         provision.assert_awaited_once()
 
     async def test_runtime_credential_stage_refuses_missing_project_or_render_identity(self):
