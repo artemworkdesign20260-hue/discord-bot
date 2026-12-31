@@ -37,6 +37,7 @@ class NeonRuntimeRoleProvisionerTests(IsolatedAsyncioTestCase):
         get_connection_uri = AsyncMock(return_value=URI)
         verify_connection = AsyncMock(return_value=True)
         deliver_connection_uri = AsyncMock(return_value=True)
+        ensure_live_lease = AsyncMock(return_value=True)
         callbacks = {
             "execute_sql": execute_sql,
             "create_role": create_role,
@@ -48,6 +49,7 @@ class NeonRuntimeRoleProvisionerTests(IsolatedAsyncioTestCase):
             "get_connection_uri": get_connection_uri,
             "verify_connection": verify_connection,
             "deliver_connection_uri": deliver_connection_uri,
+            "ensure_live_lease": ensure_live_lease,
         }
         return callbacks
 
@@ -173,6 +175,17 @@ class NeonRuntimeRoleProvisionerTests(IsolatedAsyncioTestCase):
         callbacks["execute_sql"].assert_not_awaited()
         callbacks["reset_password"].assert_not_awaited()
         callbacks["persist_operation_ids"].assert_not_awaited()
+
+    async def test_lost_lease_prevents_login_and_secret_delivery(self):
+        callbacks = self.make_callbacks()
+        callbacks["ensure_live_lease"].return_value = False
+        with self.assertRaises(NeonRuntimeRoleError):
+            await self.provision(callbacks)
+        sql = [call.args[0] for call in callbacks["execute_sql"].await_args_list]
+        self.assertFalse(any(statement.endswith(" LOGIN") for statement in sql))
+        callbacks["get_connection_uri"].assert_not_awaited()
+        callbacks["deliver_connection_uri"].assert_not_awaited()
+        callbacks["ensure_live_lease"].assert_awaited_once()
 
     async def test_persisted_reset_operations_resume_without_second_reset_post(self):
         callbacks = self.make_callbacks()
