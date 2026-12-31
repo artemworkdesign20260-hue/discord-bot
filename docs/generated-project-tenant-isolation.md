@@ -1,0 +1,64 @@
+# Generated-project tenant isolation
+
+Status: design requirements; not yet implemented.  
+Reviewed against the Grox code on 2026-12-31.
+
+## Current blockers
+
+### Bot 2 database credentials are shared
+
+The current order flow reads one process-level `BOT2_DATABASE_URL` and forwards it to every generated Bot 2 service as `DATABASE_URL`. A PostgreSQL URL being syntactically valid does not prove that the database, role, schema, or grants belong exclusively to that order.
+
+Do not describe Bot 2 data as tenant-isolated while this shared credential path exists. Do not copy Grox's own `GROX_DATABASE_URL` into a generated service.
+
+### Groq provider credentials are shared
+
+Projects that require Groq receive `GROX_BUILDER_GROQ_API_KEY` as `GROQ_API_KEY`. It is separate from Grox's own key, but it is still a shared credential with a shared quota and compromise scope.
+
+## Required target architecture
+
+### Database isolation
+
+Preferred first implementation: one independently provisioned Neon project per generated Bot 2 tenant, rather than a branch cloned from the production Grox database.
+
+Reasons:
+- A branch cloned from the production branch can inherit existing rows unless it is explicitly schema-only.
+- Branches in one Neon project still share project-level control-plane and role-management boundaries; do not assume a branch-local URL alone proves complete credential isolation.
+- A per-tenant Neon project provides a clearer independent project, compute endpoint, database, and owner credential boundary.
+
+Provisioning contract:
+1. Generate, statically review, validate, and run the project in a real isolated QA runner before allocating paid or persistent tenant infrastructure.
+2. Derive a deterministic, non-secret tenant key from the immutable Grox order ID; never use a user-supplied project name as a resource identifier.
+3. Create a dedicated Neon project with a generated unique name, region and conservative compute limits. Record project ID, branch ID, database name, and provisioning state in the order record; never record a raw connection string or password.
+4. Obtain a connection URL for that tenant's database and deliver it only to that one Render service as `DATABASE_URL`. Never pass the Grox database URL or a shared Bot 2 database URL.
+5. Verify the endpoint identity and execute a minimal schema/read-write self-test before declaring deployment ready.
+6. On uncertain Neon or Render API outcomes, reconcile by deterministic tenant key before retrying. Do not blindly create duplicate projects or delete an unknown resource.
+7. On teardown, require an explicit retention policy, verify the exact tenant mapping, revoke service access first, and only then delete the exact tenant project. Keep audit metadata without secrets.
+
+If per-tenant Neon project provisioning is not configured, Bot 2 deployment must fail closed before Discord-token reservation, GitHub publication, or Render creation. A shared `BOT2_DATABASE_URL` is not an acceptable fallback.
+
+### Groq key isolation
+
+Preferred options, in order:
+1. Do not pass a provider key into generated services. Route provider calls through an authenticated Grox-controlled proxy with per-tenant identity, strict model allowlist, rate limits, spend ceilings, request size limits, timeout limits, and audit metadata.
+2. Alternatively, require the project owner to supply their own provider key through a secure per-order secret flow, store it only in that service's secret store, and never persist or log it in Grox.
+3. Never expose `GROQ_API_KEY` belonging to Grox itself to generated code. A single shared builder key should not be treated as tenant isolation.
+
+## Release gates
+
+- [ ] Per-tenant database provisioner is implemented and idempotent.
+- [ ] No shared database URL fallback exists.
+- [ ] Generated service receives only its tenant database URL.
+- [ ] Tests prove two tenants receive distinct database projects and credentials.
+- [ ] Tests prove control-plane credentials and other tenants' credentials cannot enter Render env.
+- [ ] Runtime self-test confirms database identity and read/write permissions.
+- [ ] Provisioning failure blocks token reservation, GitHub publication, and Render deployment.
+- [ ] Cleanup/recovery handles partial Neon and Render creation without deleting another tenant's resources.
+- [ ] Provider-key proxy or per-owner key flow is implemented; no shared Groq key is passed to tenant code.
+- [ ] Full QA Sandbox runs before resource allocation and publication.
+
+## Operational notes
+
+- Creating one Neon project per tenant can have plan limits and compute/storage costs. Do not enable automatic provisioning until account quotas, cost ceilings, cleanup, and failure recovery are verified.
+- The current Neon production database contains Grox order data. It must not be used as a source branch for tenant databases.
+- This document is a design decision and audit record, not evidence that tenant isolation has been implemented.
