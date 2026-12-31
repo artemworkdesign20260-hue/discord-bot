@@ -244,6 +244,28 @@ class TenantProvisioningServiceTests(unittest.IsolatedAsyncioTestCase):
         claim.assert_not_awaited()
         provision.assert_not_awaited()
 
+    async def test_project_stage_preserves_credential_reconciliation_block(self):
+        pool = FakePool()
+        provisioner = make_provisioner()
+        with (
+            patch("tenant_provisioning_service.ensure_tenant_record", new=AsyncMock(return_value={
+                "status": "needs_reconciliation",
+                "last_error_code": "CREDENTIAL_RESET_OUTCOME_UNKNOWN",
+                "neon_project_id": "project-921",
+                "neon_branch_id": "br-main",
+            })),
+            patch("tenant_provisioning_service.claim_tenant_lease", new=AsyncMock()) as claim,
+        ):
+            outcome = await provision_tenant_neon_project(
+                pool, provisioner, order_id=ORDER_ID,
+                tenant_project_name=TENANT_NAME,
+                neon_org_id=ORG_ID, neon_region_id=REGION_ID,
+            )
+        self.assertEqual(outcome.status, "needs_reconciliation")
+        self.assertEqual(outcome.project_id, "project-921")
+        claim.assert_not_awaited()
+        provisioner.provision_project.assert_not_awaited()
+
     async def test_service_records_intent_before_call_and_persists_project(self):
         pool = FakePool()
         provisioner = make_provisioner()
