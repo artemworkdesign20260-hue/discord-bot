@@ -222,6 +222,7 @@ class NeonTenantProjectProvisioner:
         tenant_project_name: str,
         allow_create: bool = False,
         before_create: Callable[[], Awaitable[bool]] | None = None,
+        ensure_live_lease: Callable[[], Awaitable[bool]] | None = None,
     ) -> NeonTenantProject:
         """Create only after a durable ledger intent; otherwise reconcile read-only."""
         project_name = validate_tenant_project_name(order_id, tenant_project_name)
@@ -229,6 +230,8 @@ class NeonTenantProjectProvisioner:
             raise ValueError("allow_create must be a boolean.")
         if allow_create and not callable(before_create):
             raise ValueError("A durable before_create callback is required for project creation.")
+        if allow_create and not callable(ensure_live_lease):
+            raise ValueError("A live lease callback is required for project creation.")
         matches = await self._list_matching_projects(project_name)
         if len(matches) > 1:
             raise NeonProvisioningIdentityError(
@@ -254,6 +257,21 @@ class NeonTenantProjectProvisioner:
             raise NeonProvisioningReconciliationRequired(
                 "The durable Neon create intent was not acquired; no create request was sent."
             )
+        try:
+            # Listing projects and recording intent may take time. Revalidate
+            # the fencing lease immediately before the non-idempotent POST.
+            if await ensure_live_lease() is not True:
+                raise NeonProvisioningReconciliationRequired(
+                    "The tenant lease was lost before Neon project creation; no POST was sent."
+                )
+        except asyncio.CancelledError:
+            raise
+        except NeonProvisioningReconciliationRequired:
+            raise
+        except Exception:
+            raise NeonProvisioningReconciliationRequired(
+                "The tenant lease could not be verified before Neon project creation; no POST was sent."
+            ) from None
 
         project_payload = {
             "project": {
