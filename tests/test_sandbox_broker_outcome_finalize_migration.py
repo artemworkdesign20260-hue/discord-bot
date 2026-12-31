@@ -1,0 +1,93 @@
+import unittest
+from pathlib import Path
+
+
+MIGRATION = (
+    Path(__file__).resolve().parents[1]
+    / "migrations"
+    / "20261231h_sandbox_broker_outcome_finalize.sql"
+)
+
+
+class SandboxBrokerOutcomeFinalizeMigrationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.sql = MIGRATION.read_text(encoding="utf-8")
+
+    def function_body(self, tag):
+        return self.sql.split(f"AS ${tag}$", 1)[1].split(f"${tag}$;", 1)[0]
+
+    def test_migration_is_atomic_and_preflight_precedes_function_creation(self):
+        lines = self.sql.strip().splitlines()
+        self.assertEqual(lines[0], "BEGIN;")
+        self.assertEqual(lines[-1], "COMMIT;")
+        self.assertLess(self.sql.index("DO $preflight$"), self.sql.index("CREATE OR REPLACE FUNCTION"))
+
+    def test_preflight_requires_base_cleanup_columns_roles_and_no_rls(self):
+        preflight = self.sql.split("DO $preflight$", 1)[1].split("$preflight$;", 1)[0]
+        for column in ("outcome_candidate", "cleanup_lease_token_hash", "cleanup_revision", "cleanup_manual_review_required"):
+            self.assertIn(column, preflight)
+        self.assertIn("sandbox_broker_supervisor", preflight)
+        self.assertIn("sandbox_broker_cleanup_owner", preflight)
+        self.assertIn("relrowsecurity", preflight)
+        self.assertIn("pg_auth_members", preflight)
+
+    def test_record_outcome_is_fenced_and_moves_only_running_to_cleanup(self):
+        body = self.function_body("record_outcome")
+        for predicate in (
+            "state = 'RUNNING'", "lease_owner = p_supervisor_id",
+            "lease_token_hash = p_lease_token_hash", "revision = p_expected_revision",
+            "lease_expires_at > clock_timestamp()", "lease_deadline_at > clock_timestamp()",
+        ):
+            self.assertIn(predicate, body)
+        self.assertIn("state = 'CLEANUP_PENDING'", body)
+        self.assertIn("outcome_candidate", body)
+        self.assertIn("lease_token_hash = NULL", body)
+
+    def test_pass_candidate_requires_all_worker_proofs(self):
+        body = self.function_body("record_outcome")
+        self.assertIn("p_result_status = 'PASSED'", body)
+        self.assertIn("p_worker_isolation_confirmed", body)
+        self.assertIn("p_checks_passed", body)
+        self.assertIn("p_health_check_passed", body)
+
+    def test_finalize_is_fenced_by_cleanup_lease_and_revision(self):
+        body = self.function_body("finish_cleanup")
+        for predicate in (
+            "state = 'CLEANUP_PENDING'",
+            "cleanup_lease_owner = p_supervisor_id",
+            "cleanup_lease_token_hash = p_lease_token_hash",
+            "cleanup_revision = p_expected_cleanup_revision",
+            "cleanup_lease_expires_at > clock_timestamp()",
+            "cleanup_lease_deadline_at > clock_timestamp()",
+        ):
+            self.assertIn(predicate, body)
+        self.assertIn("FOR UPDATE", body)
+
+    def test_only_successful_cleanup_can_finalize_pass(self):
+        body = self.function_body("finish_cleanup")
+        self.assertIn("IF p_cleanup_succeeded THEN", body)
+        self.assertIn("SET state = candidate_status", body)
+        self.assertIn("cleanup_succeeded = TRUE", body)
+        self.assertIn("state = 'NEEDS_RECONCILIATION'", body)
+        self.assertIn("cleanup_succeeded = FALSE", body)
+        self.assertIn("cleanup_manual_review_required = TRUE", body)
+
+    def test_cleanup_failure_preserves_candidate_and_quarantines_job(self):
+        body = self.function_body("finish_cleanup")
+        self.assertNotIn("outcome_candidate = NULL", body)
+        self.assertIn("'CLEANUP_UNCONFIRMED'", body)
+        self.assertIn("cleanup_manual_review_required = TRUE", body)
+
+    def test_function_acl_is_supervisor_only(self):
+        self.assertIn("TO sandbox_broker_supervisor", self.sql)
+        self.assertIn("FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker", self.sql)
+        self.assertIn("REVOKE sandbox_broker_cleanup_owner FROM CURRENT_USER", self.sql)
+
+    def test_no_secret_or_production_configuration_fields(self):
+        for forbidden in ("discord_token", "render_api_key", "groq_api_key", "gemini_api_key", "DATABASE_URL"):
+            self.assertNotIn(forbidden.lower(), self.sql.lower())
+
+
+if __name__ == "__main__":
+    unittest.main()
