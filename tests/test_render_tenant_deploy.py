@@ -15,7 +15,7 @@ DEPLOY_ID = "dep-12345678"
 COMMIT_ID = "a" * 40
 DEPLOY_URL = f"https://api.render.com/v1/services/{SERVICE_ID}/deploys"
 DETAIL_URL = f"{DEPLOY_URL}/{DEPLOY_ID}"
-HEALTH_URL = "https://tenant-bot.onrender.com/health"
+SERVICE_URL_PUBLIC = "https://tenant-bot.onrender.com"
 
 
 def deploy(status="created", deploy_id=DEPLOY_ID, commit_id=COMMIT_ID):
@@ -148,19 +148,26 @@ class RenderTenantDeployTests(IsolatedAsyncioTestCase):
 
         async def request(method, url, *, headers, params, payload):
             calls.append((method, url))
+            if url == f"https://api.render.com/v1/services/{SERVICE_ID}":
+                return 200, {"id": SERVICE_ID, "url": SERVICE_URL_PUBLIC}
             return 200, deploy(status="live")
 
         health = AsyncMock(return_value=True)
         result = await wait_for_tenant_deploy(
             api_key="render-secret", service_id=SERVICE_ID, deploy_id=DEPLOY_ID,
-            request_json=request, health_url=HEALTH_URL, health_check=health,
+            request_json=request, health_check=health,
         )
         self.assertEqual(result, "live")
-        self.assertEqual(calls, [("GET", DETAIL_URL)])
-        health.assert_awaited_once_with(HEALTH_URL)
+        self.assertEqual(calls, [
+            ("GET", f"https://api.render.com/v1/services/{SERVICE_ID}"),
+            ("GET", DETAIL_URL),
+        ])
+        health.assert_awaited_once_with(SERVICE_URL_PUBLIC + "/health")
 
     async def test_failed_deploy_never_calls_health_check(self):
         async def request(method, url, *, headers, params, payload):
+            if url == f"https://api.render.com/v1/services/{SERVICE_ID}":
+                return 200, {"id": SERVICE_ID, "url": SERVICE_URL_PUBLIC}
             return 200, deploy(status="build_failed")
 
         health = AsyncMock(return_value=True)
@@ -173,32 +180,36 @@ class RenderTenantDeployTests(IsolatedAsyncioTestCase):
 
     async def test_live_deploy_with_failed_health_is_not_success(self):
         async def request(method, url, *, headers, params, payload):
+            if url == f"https://api.render.com/v1/services/{SERVICE_ID}":
+                return 200, {"id": SERVICE_ID, "url": SERVICE_URL_PUBLIC}
             return 200, deploy(status="live")
 
         with self.assertRaises(RenderTenantDeployReconciliationRequired):
             await wait_for_tenant_deploy(
                 api_key="render-secret", service_id=SERVICE_ID, deploy_id=DEPLOY_ID,
-                request_json=request, health_url=HEALTH_URL,
-                health_check=AsyncMock(return_value=False),
+                request_json=request, health_check=AsyncMock(return_value=False),
             )
 
-    async def test_rejects_non_tenant_health_url(self):
-        request = AsyncMock()
-        with self.assertRaises(ValueError):
+    async def test_rejects_unverified_service_hostname_before_health_probe(self):
+        async def request(method, url, *, headers, params, payload):
+            return 200, {"id": SERVICE_ID, "url": "https://attacker.example"}
+
+        health = AsyncMock(return_value=True)
+        with self.assertRaises(RenderTenantDeployReconciliationRequired):
             await wait_for_tenant_deploy(
                 api_key="render-secret", service_id=SERVICE_ID, deploy_id=DEPLOY_ID,
-                request_json=request, health_url="https://example.com/health",
-                health_check=AsyncMock(return_value=True),
+                request_json=request, health_check=health,
             )
-        request.assert_not_awaited()
+        health.assert_not_awaited()
 
     async def test_unknown_deploy_status_fails_closed(self):
         async def request(method, url, *, headers, params, payload):
+            if url == f"https://api.render.com/v1/services/{SERVICE_ID}":
+                return 200, {"id": SERVICE_ID, "url": SERVICE_URL_PUBLIC}
             return 200, deploy(status="mystery")
 
         with self.assertRaises(RenderTenantDeployReconciliationRequired):
             await wait_for_tenant_deploy(
                 api_key="render-secret", service_id=SERVICE_ID, deploy_id=DEPLOY_ID,
-                request_json=request, health_url=HEALTH_URL,
-                health_check=AsyncMock(return_value=True),
+                request_json=request, health_check=AsyncMock(return_value=True),
             )
