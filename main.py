@@ -3863,6 +3863,47 @@ def validate_generated_project(
                 )
             if (
                 isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id in vars_aliases
+                and node.args
+                and isinstance(node.args[0], ast.Name)
+                and node.args[0].id in sys_aliases
+            ):
+                errors.append(
+                    f"У {filename} заборонено отримувати namespace sys через vars()."
+                )
+            if (
+                isinstance(node, ast.Call)
+                and (
+                    (
+                        isinstance(node.func, ast.Attribute)
+                        and node.func.attr == "__getattribute__"
+                        and isinstance(node.func.value, ast.Name)
+                        and node.func.value.id in sys_aliases
+                    )
+                    or (
+                        isinstance(node.func, ast.Attribute)
+                        and node.func.attr == "__getattribute__"
+                        and isinstance(node.func.value, ast.Name)
+                        and node.func.value.id == "object"
+                        and len(node.args) >= 2
+                        and isinstance(node.args[0], ast.Name)
+                        and node.args[0].id in sys_aliases
+                    )
+                )
+                and (
+                    len(node.args) == 1
+                    or (
+                        len(node.args) >= 2
+                        and static_string_value(node.args[1]) in {"modules", "__dict__"}
+                    )
+                )
+            ):
+                errors.append(
+                    f"У {filename} заборонено обходити заборону sys.modules через __getattribute__()."
+                )
+            if (
+                isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Call)
                 and (
                     (
