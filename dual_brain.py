@@ -1,10 +1,13 @@
 """Groq code-review helpers for the collaborative Groq + Gemini workflow."""
 import ast
+import asyncio
 import json
 
 
 REVIEW_CHUNK_SIZE = 5000
 REVIEW_CHUNK_OVERLAP = 300
+MAX_REVIEW_REQUESTS_PER_PROJECT = 16
+REVIEW_PROJECT_DEADLINE_SECONDS = 300
 
 
 def parse_review_response(content: str) -> dict:
@@ -161,6 +164,15 @@ async def review_generated_project(
     all_issues = []
     reviewed_chunks = 0
     total_chunks = sum(len(_text_chunks(value)) for _, value in review_targets)
+    if total_chunks > MAX_REVIEW_REQUESTS_PER_PROJECT:
+        raise ValueError(
+            "Groq review перевищує безпечний ліміт фрагментів "
+            f"({total_chunks} > {MAX_REVIEW_REQUESTS_PER_PROJECT}); "
+            "проєкт не опубліковано."
+        )
+    review_deadline = (
+        asyncio.get_running_loop().time() + REVIEW_PROJECT_DEADLINE_SECONDS
+    )
 
     for filename, value in review_targets:
         chunks = _text_chunks(value)
@@ -189,8 +201,19 @@ async def review_generated_project(
                 f"ПЛАН РЕАЛІЗАЦІЇ GROQ (перевір відповідність коду):\n{technical_plan}\n"
                 f"ВМІСТ ФАЙЛУ {filename}:\n{chunk}"
             )
-            response = await groq_request(
-                prompt, max_output_tokens=900, return_metadata=True
+            remaining_seconds = (
+                review_deadline - asyncio.get_running_loop().time()
+            )
+            if remaining_seconds <= 0:
+                raise TimeoutError(
+                    "Вичерпано загальний часовий ліміт незалежної перевірки Groq; "
+                    "проєкт не опубліковано."
+                )
+            response = await asyncio.wait_for(
+                groq_request(
+                    prompt, max_output_tokens=900, return_metadata=True
+                ),
+                timeout=remaining_seconds,
             )
             if isinstance(response, dict) and response.get("finish_reason") == "length":
                 raise ValueError(
