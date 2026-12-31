@@ -4600,9 +4600,9 @@ def validate_generated_project(
                         and isinstance(child.args[0].func, ast.Name)
                         and child.args[0].func.id == "main"
                         for statement in node.body
-                        for child in ast.walk(statement)
+                        for child in executable_ast_nodes(statement)
                     )
-                    for node in ast.walk(discord_tree)
+                    for node in discord_tree.body
                 )
                 if not has_asyncio_main_entrypoint:
                     errors.append(
@@ -4611,14 +4611,13 @@ def validate_generated_project(
                     )
 
                 has_ready_handler = any(
-                    isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-                    and node.name == "on_ready"
-                    for node in ast.walk(discord_tree)
+                    node.name == "on_ready" for node in module_functions
                 ) or any(
                     isinstance(node, ast.Call)
                     and isinstance(node.func, ast.Attribute)
                     and node.func.attr == "wait_until_ready"
-                    for node in ast.walk(discord_tree)
+                    for function in module_functions
+                    for node in executable_ast_nodes(function)
                 )
                 if not has_ready_handler:
                     errors.append("Discord-проєкт не має обробника готовності Discord.")
@@ -4636,7 +4635,7 @@ def validate_generated_project(
                     return False
 
                 ready_functions = [
-                    node for node in ast.walk(discord_tree)
+                    node for node in module_functions
                     if isinstance(node, ast.AsyncFunctionDef)
                     and node.name == "on_ready"
                     and is_registered_discord_event(node)
@@ -4644,7 +4643,7 @@ def validate_generated_project(
                 ready_declares_global = any(
                     isinstance(node, ast.Global) and "discord_ready" in node.names
                     for handler in ready_functions
-                    for node in ast.walk(handler)
+                    for node in executable_ast_nodes(handler)
                 )
                 ready_sets_flag = any(
                     isinstance(node, ast.Assign)
@@ -4652,7 +4651,7 @@ def validate_generated_project(
                     and isinstance(node.value, ast.Constant)
                     and node.value.value is True
                     for handler in ready_functions
-                    for node in ast.walk(handler)
+                    for node in executable_ast_nodes(handler)
                 )
                 if not ready_functions or not ready_sets_flag or not ready_declares_global:
                     errors.append(
@@ -4670,7 +4669,7 @@ def validate_generated_project(
                 ready_declares_sync_flag = any(
                     isinstance(node, ast.Global) and "commands_synced" in node.names
                     for handler in ready_functions
-                    for node in ast.walk(handler)
+                    for node in executable_ast_nodes(handler)
                 )
                 ready_sets_sync_flag = any(
                     isinstance(node, ast.Assign)
@@ -4678,7 +4677,7 @@ def validate_generated_project(
                     and isinstance(node.value, ast.Constant)
                     and node.value.value is True
                     for handler in ready_functions
-                    for node in ast.walk(handler)
+                    for node in executable_ast_nodes(handler)
                 )
                 if not commands_synced_initialized or not ready_declares_sync_flag or not ready_sets_sync_flag:
                     errors.append(
@@ -4688,13 +4687,13 @@ def validate_generated_project(
 
                 for handler in ready_functions:
                     sync_lines = [
-                        node.lineno for node in ast.walk(handler)
+                        node.lineno for node in executable_ast_nodes(handler)
                         if isinstance(node, ast.Call)
                         and isinstance(node.func, ast.Attribute)
                         and node.func.attr == "sync"
                     ]
                     ready_true_lines = [
-                        node.lineno for node in ast.walk(handler)
+                        node.lineno for node in executable_ast_nodes(handler)
                         if isinstance(node, ast.Assign)
                         and any(
                             isinstance(target, ast.Name) and target.id == "discord_ready"
@@ -4713,7 +4712,7 @@ def validate_generated_project(
                         break
 
                 disconnect_functions = [
-                    node for node in ast.walk(discord_tree)
+                    node for node in module_functions
                     if isinstance(node, ast.AsyncFunctionDef)
                     and node.name == "on_disconnect"
                     and is_registered_discord_event(node)
@@ -4721,7 +4720,7 @@ def validate_generated_project(
                 disconnect_declares_global = any(
                     isinstance(node, ast.Global) and "discord_ready" in node.names
                     for handler in disconnect_functions
-                    for node in ast.walk(handler)
+                    for node in executable_ast_nodes(handler)
                 )
                 disconnect_resets_flag = any(
                     isinstance(node, ast.Assign)
@@ -4729,7 +4728,7 @@ def validate_generated_project(
                     and isinstance(node.value, ast.Constant)
                     and node.value.value is False
                     for handler in disconnect_functions
-                    for node in ast.walk(handler)
+                    for node in executable_ast_nodes(handler)
                 )
                 if not disconnect_functions or not disconnect_resets_flag or not disconnect_declares_global:
                     errors.append(
@@ -4738,7 +4737,7 @@ def validate_generated_project(
                     )
 
                 resume_functions = [
-                    node for node in ast.walk(discord_tree)
+                    node for node in module_functions
                     if isinstance(node, ast.AsyncFunctionDef)
                     and node.name == "on_resumed"
                     and is_registered_discord_event(node)
@@ -4746,7 +4745,7 @@ def validate_generated_project(
                 resume_declares_global = any(
                     isinstance(node, ast.Global) and "discord_ready" in node.names
                     for handler in resume_functions
-                    for node in ast.walk(handler)
+                    for node in executable_ast_nodes(handler)
                 )
                 resume_restores_from_sync_flag = any(
                     isinstance(node, ast.Assign)
@@ -4754,7 +4753,7 @@ def validate_generated_project(
                     and isinstance(node.value, ast.Name)
                     and node.value.id == "commands_synced"
                     for handler in resume_functions
-                    for node in ast.walk(handler)
+                    for node in executable_ast_nodes(handler)
                 )
                 if not resume_functions or not resume_declares_global or not resume_restores_from_sync_flag:
                     errors.append(
@@ -4765,7 +4764,7 @@ def validate_generated_project(
                 # A global-only sync can leave commands unavailable immediately
                 # after installation, and on_ready alone misses later guild joins.
                 guild_sync_helpers = [
-                    node for node in ast.walk(discord_tree)
+                    node for node in module_functions
                     if isinstance(node, ast.AsyncFunctionDef)
                     and node.name == "sync_guild_commands"
                 ]
@@ -4775,7 +4774,7 @@ def validate_generated_project(
                     and node.func.attr == "copy_global_to"
                     and any(keyword.arg == "guild" for keyword in node.keywords)
                     for helper in guild_sync_helpers
-                    for node in ast.walk(helper)
+                    for node in executable_ast_nodes(helper)
                 )
                 helper_has_guild_sync = any(
                     isinstance(node, ast.Await)
@@ -4784,7 +4783,7 @@ def validate_generated_project(
                     and node.value.func.attr == "sync"
                     and any(keyword.arg == "guild" for keyword in node.value.keywords)
                     for helper in guild_sync_helpers
-                    for node in ast.walk(helper)
+                    for node in executable_ast_nodes(helper)
                 )
                 if not guild_sync_helpers or not helper_has_copy or not helper_has_guild_sync:
                     errors.append(
@@ -4796,7 +4795,8 @@ def validate_generated_project(
                 # Generated projects may share an Application ID accidentally,
                 # so require guild-scoped sync only.
                 global_sync_calls = [
-                    node for node in ast.walk(discord_tree)
+                    node for function in module_functions
+                    for node in executable_ast_nodes(function)
                     if isinstance(node, ast.Await)
                     and isinstance(node.value, ast.Call)
                     and isinstance(node.value.func, ast.Attribute)
@@ -4810,7 +4810,7 @@ def validate_generated_project(
                     )
 
                 ready_handlers_for_sync = [
-                    node for node in ast.walk(discord_tree)
+                    node for node in module_functions
                     if isinstance(node, ast.AsyncFunctionDef)
                     and node.name == "on_ready"
                 ]
@@ -4822,13 +4822,13 @@ def validate_generated_project(
                         isinstance(child, ast.Call)
                         and isinstance(child.func, ast.Name)
                         and child.func.id == "sync_guild_commands"
-                        for child in ast.walk(node)
+                        for child in executable_ast_nodes(node)
                     )
                     for handler in ready_handlers_for_sync
-                    for node in ast.walk(handler)
+                    for node in executable_ast_nodes(handler)
                 )
                 guild_join_handlers = [
-                    node for node in ast.walk(discord_tree)
+                    node for node in module_functions
                     if isinstance(node, ast.AsyncFunctionDef)
                     and node.name == "on_guild_join"
                 ]
@@ -4844,7 +4844,7 @@ def validate_generated_project(
                     and isinstance(node.value.func, ast.Name)
                     and node.value.func.id == "sync_guild_commands"
                     for handler in guild_join_handlers
-                    for node in ast.walk(handler)
+                    for node in executable_ast_nodes(handler)
                 )
                 if not ready_syncs_guilds:
                     errors.append(
@@ -4854,7 +4854,7 @@ def validate_generated_project(
                 else:
                     for handler in ready_handlers_for_sync:
                         sync_loop_lines = [
-                            node.lineno for node in ast.walk(handler)
+                            node.lineno for node in executable_ast_nodes(handler)
                             if isinstance(node, ast.For)
                             and isinstance(node.iter, ast.Attribute)
                             and node.iter.attr == "guilds"
@@ -4862,11 +4862,11 @@ def validate_generated_project(
                                 isinstance(child, ast.Call)
                                 and isinstance(child.func, ast.Name)
                                 and child.func.id == "sync_guild_commands"
-                                for child in ast.walk(node)
+                                for child in executable_ast_nodes(node)
                             )
                         ]
                         ready_true_lines = [
-                            node.lineno for node in ast.walk(handler)
+                            node.lineno for node in executable_ast_nodes(handler)
                             if isinstance(node, ast.Assign)
                             and any(
                                 isinstance(target, ast.Name)
@@ -4877,7 +4877,7 @@ def validate_generated_project(
                             and node.value.value is True
                         ]
                         commands_synced_true_lines = [
-                            node.lineno for node in ast.walk(handler)
+                            node.lineno for node in executable_ast_nodes(handler)
                             if isinstance(node, ast.Assign)
                             and any(
                                 isinstance(target, ast.Name)
