@@ -130,18 +130,25 @@ class RenderTenantHttpTests(unittest.IsolatedAsyncioTestCase):
         factory.assert_not_called()
 
     async def test_api_adapter_rejects_missing_authorization(self):
-        with patch.object(http.aiohttp, "ClientSession") as session:
+        factory = Mock()
+        fake_aiohttp = SimpleNamespace(ClientSession=factory, ClientTimeout=lambda **kwargs: kwargs)
+        with patch.object(http, "aiohttp", fake_aiohttp):
             with self.assertRaises(ValueError):
                 await http.aiohttp_render_request_json(
                     "GET", "https://api.render.com/v1/services/srv-12345678",
                     headers={},
                 )
-        session.assert_not_called()
+        factory.assert_not_called()
 
     async def test_health_adapter_requires_valid_ready_payload(self):
-        response = FakeResponse(200, {"status": "ok", "discord_ready": True, "bot_id": 12345678901234567, "guild_count": 1})
+        response = FakeResponse(200, {
+            "status": "ok", "discord_ready": True,
+            "bot_id": 12345678901234567, "guild_count": 1,
+        })
         session = FakeSession(response)
-        with patch.object(http.aiohttp, "ClientSession", return_value=session):
+        factory = Mock(return_value=session)
+        fake_aiohttp = SimpleNamespace(ClientSession=factory, ClientTimeout=lambda **kwargs: kwargs)
+        with patch.object(http, "aiohttp", fake_aiohttp):
             result = await http.aiohttp_tenant_health_check(
                 "https://grox-tenant.onrender.com/health",
                 expected_bot_id="12345678901234567",
@@ -150,13 +157,15 @@ class RenderTenantHttpTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(session.kwargs[1]["allow_redirects"])
 
     async def test_health_adapter_rejects_invalid_target_without_network(self):
-        with patch.object(http.aiohttp, "ClientSession") as session:
+        factory = Mock()
+        fake_aiohttp = SimpleNamespace(ClientSession=factory, ClientTimeout=lambda **kwargs: kwargs)
+        with patch.object(http, "aiohttp", fake_aiohttp):
             result = await http.aiohttp_tenant_health_check(
                 "https://attacker.example/health",
                 expected_bot_id="12345678901234567",
             )
         self.assertFalse(result)
-        session.assert_not_called()
+        factory.assert_not_called()
 
 
 if __name__ == "__main__":
