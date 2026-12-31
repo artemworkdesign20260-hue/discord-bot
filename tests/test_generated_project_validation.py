@@ -647,10 +647,10 @@ class GeneratedProjectValidationTests(unittest.TestCase):
 
     def test_rejects_dynamic_sys_modules_access(self):
         for source in (
-            "import sys\\ngetattr(sys, 'modules')['os'].system('echo unsafe')\\n",
-            "import sys\\nfrom operator import attrgetter\\nattrgetter('modules')(sys)['builtins'].exec('print(1)')\\n",
-            "import sys\\nread = getattr\\nmodules = read(sys, 'modules')\\n",
-            "import sys\\nmodules = sys.__dict__['modules']\\n",
+            "import sys\ngetattr(sys, 'modules')['os'].system('echo unsafe')\n",
+            "import sys\nfrom operator import attrgetter\nattrgetter('modules')(sys)['builtins'].exec('print(1)')\n",
+            "import sys\nread = getattr\nmodules = read(sys, 'modules')\n",
+            "import sys\nmodules = sys.__dict__['modules']\n",
         ):
             with self.subTest(source=source):
                 files = self.valid_files()
