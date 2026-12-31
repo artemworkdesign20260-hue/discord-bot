@@ -91,6 +91,41 @@ class GenerationPipelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Add a required permission check.", prompts[1])
         self.assertIn("main.py", files)
 
+    async def test_validator_error_overflow_fails_closed_without_truncating(self):
+        gemini_calls = []
+        review_calls = []
+
+        async def groq_plan(prompt, max_output_tokens, return_metadata):
+            import json
+            return {"content": json.dumps(PLAN, ensure_ascii=False)}
+
+        async def gemini_request(prompt, max_output_tokens, return_metadata):
+            gemini_calls.append(prompt)
+            return {"content": "import discord\\n", "finish_reason": "STOP"}
+
+        def validator(files, bot2, require_discord):
+            return [f"validation_issue_{index}" for index in range(21)]
+
+        async def reviewer(**kwargs):
+            review_calls.append(kwargs)
+            return {"approved": True, "issues": []}
+
+        with self.assertRaisesRegex(RuntimeError, "понад 20 проблем"):
+            await generate_discord_project(
+                client_task="Створи Discord-бота.",
+                groq_request=groq_plan,
+                planning_request=groq_plan,
+                validate_project=validator,
+                bot2=False,
+                special_requirements="",
+                max_task_length=5000,
+                code_request=gemini_request,
+                review_request=reviewer,
+            )
+
+        self.assertEqual(len(gemini_calls), 1)
+        self.assertEqual(review_calls, [])
+
     async def test_validator_rejection_blocks_groq_review_until_gemini_fixes_code(self):
         validation_calls = []
         gemini_prompts = []
