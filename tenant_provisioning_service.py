@@ -31,6 +31,7 @@ from tenant_provisioning_ledger import (
     mark_tenant_project_created,
     persist_tenant_operation_ids,
     persist_tenant_credential_operation_ids,
+    mark_tenant_credential_reset_intent,
     mark_tenant_credential_ready,
     mark_tenant_reconciliation_required,
     release_tenant_lease,
@@ -108,6 +109,26 @@ async def provision_tenant_runtime_credentials(
             status="project_or_render_not_ready", attempt_count=attempt_count
         )
 
+    # A previous reset intent without a completed credential-ready transition
+    # is ambiguous (the worker may have died before persisting provider operation
+    # IDs). Never issue another password-reset POST automatically.
+    if claim.get("credential_reset_attempted_at") is not None:
+        async with pool.acquire() as connection:
+            async with connection.transaction():
+                recorded = await mark_tenant_reconciliation_required(
+                    connection,
+                    order_id=order_id,
+                    lease_token=lease_token,
+                    error_code="CREDENTIAL_RESET_OUTCOME_UNKNOWN",
+                )
+                released = await release_tenant_lease(
+                    connection, order_id=order_id, lease_token=lease_token
+                )
+        return TenantCredentialProvisioningOutcome(
+            status="needs_reconciliation" if recorded and released else "lease_lost",
+            attempt_count=attempt_count,
+        )
+
     delivery_callback = runtime_role_kwargs.get("deliver_connection_uri")
     owner_uri = runtime_role_kwargs.get("owner_connection_uri")
     owner_hostname = runtime_role_kwargs.get("owner_expected_hostname")
@@ -127,6 +148,22 @@ async def provision_tenant_runtime_credentials(
         raise TypeError(
             "Tenant credential stage requires a verified owner URI, database identity, schema, and Render delivery callback."
         )
+    async def mark_reset_intent(**identity: Any) -> bool:
+        expected_identity = {
+            "project_id": project_id,
+            "branch_id": branch_id,
+            "role_name": runtime_role_name,
+        }
+        if any(
+            key in identity and identity[key] != expected
+            for key, expected in expected_identity.items()
+        ) or set(identity) - set(expected_identity):
+            return False
+        async with pool.acquire() as connection:
+            return await mark_tenant_credential_reset_intent(
+                connection, order_id=order_id, lease_token=lease_token
+            )
+
     async def persist_operation_ids(*, operation_ids: tuple[str, ...], **identity: Any) -> bool:
         # The runtime-role helper may report identity values, but the ledger
         # claim is authoritative. Reject any callback identity drift.
@@ -166,6 +203,7 @@ async def provision_tenant_runtime_credentials(
         branch_id=branch_id,
         role_name=runtime_role_name,
         persist_operation_ids=persist_operation_ids,
+        mark_reset_intent=mark_reset_intent,
         deliver_connection_uri=deliver_to_ledger_service,
     )
     lease_released = False
