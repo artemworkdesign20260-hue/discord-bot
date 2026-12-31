@@ -174,6 +174,26 @@ def select_render_service_candidate(listed, service_name: str) -> dict | None:
     return matches[0]
 
 
+def render_service_page_cursor(listed, seen_cursors=()) -> str | None:
+    """Validate a Render service-list page and return its final pagination cursor."""
+    if not isinstance(listed, list):
+        raise RuntimeError("Render service page must be a list.")
+    if not listed:
+        return None
+    seen = set(seen_cursors)
+    last_cursor = None
+    for item in listed:
+        if not isinstance(item, dict):
+            raise RuntimeError("Render service page contains a malformed entry.")
+        cursor = item.get("cursor")
+        if not isinstance(cursor, str) or not cursor.strip():
+            raise RuntimeError("Render service page contains an invalid pagination cursor.")
+        if cursor in seen:
+            raise RuntimeError("Render service pagination repeated without progress.")
+        last_cursor = cursor
+    return last_cursor
+
+
 def render_recovery_payload_updates(service_id: str, service_url: str | None) -> dict:
     """Build only valid recovery fields; never pass SQL NULL into jsonb_set."""
     if not isinstance(service_id, str) or not service_id.strip():
