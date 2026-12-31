@@ -72,6 +72,11 @@ class ProviderResourceEvidenceTests(unittest.TestCase):
         item = dict(self.receipt, observed_state="GONE")
         with self.assertRaisesRegex(ValueError, "observed state"):
             ProviderDestroyReceipt.from_mapping(item, expected=self.identity)
+        item = dict(self.receipt, observed_state=[])
+        with self.assertRaisesRegex(ValueError, "observed state"):
+            ProviderDestroyReceipt.from_mapping(item, expected=self.identity)
+        with self.assertRaisesRegex(ValueError, "expected provider resource identity"):
+            ProviderDestroyReceipt.from_mapping(self.receipt, expected=None)
 
     def test_timestamp_must_be_timezone_aware(self):
         item = dict(self.receipt, observed_at="2026-12-31T12:00:00")
