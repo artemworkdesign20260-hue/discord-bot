@@ -109,16 +109,29 @@ async def provision_tenant_runtime_credentials(
             status="project_or_render_not_ready", attempt_count=attempt_count
         )
 
-    # A previous reset intent without a completed credential-ready transition
-    # is ambiguous (the worker may have died before persisting provider operation
-    # IDs). Never issue another password-reset POST automatically.
-    if claim.get("credential_reset_attempted_at") is not None:
+    reset_attempted = claim.get("credential_reset_attempted_at") is not None
+    persisted_credential_ids = claim.get("credential_operation_ids") or []
+    if isinstance(persisted_credential_ids, str):
+        try:
+            persisted_credential_ids = json.loads(persisted_credential_ids)
+        except (TypeError, ValueError):
+            raise TenantLedgerError("Stored credential operation IDs are malformed.") from None
+    if not isinstance(persisted_credential_ids, (list, tuple)) or any(
+        not isinstance(item, str)
+        or not re.fullmatch(
+            r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}",
+            item,
+        )
+        for item in persisted_credential_ids
+    ) or len(persisted_credential_ids) > 20 or len(set(persisted_credential_ids)) != len(persisted_credential_ids):
+        raise TenantLedgerError("Stored credential operation IDs are malformed.")
+    if reset_attempted != bool(persisted_credential_ids):
+        # Reset POST may have been accepted but its IDs were not durably saved,
+        # or ledger state is inconsistent. Do not guess or repeat the POST.
         async with pool.acquire() as connection:
             async with connection.transaction():
                 recorded = await mark_tenant_reconciliation_required(
-                    connection,
-                    order_id=order_id,
-                    lease_token=lease_token,
+                    connection, order_id=order_id, lease_token=lease_token,
                     error_code="CREDENTIAL_RESET_OUTCOME_UNKNOWN",
                 )
                 released = await release_tenant_lease(
@@ -204,6 +217,7 @@ async def provision_tenant_runtime_credentials(
         role_name=runtime_role_name,
         persist_operation_ids=persist_operation_ids,
         mark_reset_intent=mark_reset_intent,
+        resume_operation_ids=tuple(persisted_credential_ids),
         deliver_connection_uri=deliver_to_ledger_service,
     )
     lease_released = False
