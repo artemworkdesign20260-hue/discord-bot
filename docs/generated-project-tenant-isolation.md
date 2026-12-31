@@ -92,6 +92,20 @@ Preferred options, in order:
 2. Alternatively, require the project owner to supply their own provider key through a secure per-order secret flow, store it only in that service's secret store, and never persist or log it in Grox.
 3. Never expose `GROQ_API_KEY` belonging to Grox itself to generated code. A single shared builder key should not be treated as tenant isolation.
 
+
+## Render tenant deploy primitive (not yet production-wired)
+
+The new `render_tenant_deploy.py` module adds a single-attempt deploy trigger and bounded post-deploy verification:
+
+- It requires a durable `record_deploy_intent` callback before sending the Render deploy POST.
+- It requests one specific full Git commit SHA and never sends a second POST after a timeout or ambiguous provider response.
+- Ambiguous outcomes are reconciled through the read-only service deploy list, requiring one unique API-triggered deploy for the exact commit and time window.
+- The returned deploy ID must be durably persisted before it is returned to the caller.
+- The waiter verifies the exact service ID through Render, derives the health URL from that service's returned `onrender.com` URL (it does not trust a caller-supplied host), polls the exact deploy ID, and accepts success only when Render reports `live` and the service `/health` probe succeeds.
+- Failed, unknown, timed-out, or unpersisted states fail closed and require reconciliation.
+
+The primitive is covered by focused tests but is not yet wired to the tenant ledger, production order flow, or a real Render API client. No deploy has been triggered by these changes. The production integration still needs durable deploy-intent/deploy-ID ledger columns and helpers, a trusted Render API adapter, bounded health-probe implementation, and explicit release approval.
+
 ## Release gates
 
 - [ ] Per-tenant database provisioner is implemented and idempotent.
