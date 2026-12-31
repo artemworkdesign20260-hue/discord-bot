@@ -124,6 +124,7 @@ async def store_tenant_database_url_in_render(
     expected_hostname: str,
     database_url: str,
     request_json: RequestJson,
+    ensure_live_lease: Callable[[], Awaitable[bool]],
 ) -> bool:
     """Store DATABASE_URL only after verifying the exact service and URI identity.
 
@@ -157,6 +158,8 @@ async def store_tenant_database_url_in_render(
         raise ValueError("Expected Neon endpoint hostname is invalid.")
     if not callable(request_json):
         raise TypeError("request_json must be callable.")
+    if not callable(ensure_live_lease):
+        raise TypeError("ensure_live_lease must be callable.")
     if not _valid_neon_uri(database_url, role_name=role_name, database_name=database_name, expected_hostname=expected_hostname):
         raise ValueError("DATABASE_URL does not match the expected Neon tenant identity.")
 
@@ -199,6 +202,14 @@ async def store_tenant_database_url_in_render(
         if existing is not None:
             raise RenderTenantCredentialError(
                 "Render service already has a different DATABASE_URL; manual reconciliation is required."
+            )
+
+        # Service identity and env listing may take several network round trips.
+        # Re-fence immediately before the credential mutation, not merely before
+        # entering this handoff from the provisioning worker.
+        if await ensure_live_lease() is not True:
+            raise RenderTenantCredentialError(
+                "Tenant credential lease was lost before Render secret delivery."
             )
 
         env_url = f"{API_BASE_URL}/services/{quote(service_id, safe='')}/env-vars/DATABASE_URL"
