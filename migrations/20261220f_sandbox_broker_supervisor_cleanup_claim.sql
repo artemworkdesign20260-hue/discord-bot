@@ -451,15 +451,15 @@ BEGIN
         WHERE namespace.nspname = 'public'
           AND (
               (procedure.proname = 'sandbox_broker_claim_cleanup'
-               AND pg_catalog.pg_get_function_identity_arguments(procedure.oid)
+               AND pg_catalog.oidvectortypes(procedure.proargtypes)
                    = 'text, text, integer')
               OR
               (procedure.proname = 'sandbox_broker_heartbeat_cleanup'
-               AND pg_catalog.pg_get_function_identity_arguments(procedure.oid)
+               AND pg_catalog.oidvectortypes(procedure.proargtypes)
                    = 'text, text, text, bigint, integer')
               OR
               (procedure.proname = 'sandbox_broker_schedule_cleanup_retry'
-               AND pg_catalog.pg_get_function_identity_arguments(procedure.oid)
+               AND pg_catalog.oidvectortypes(procedure.proargtypes)
                    = 'text, text, text, bigint, timestamp with time zone, text')
           )
     ) <> 3 THEN
@@ -471,7 +471,7 @@ BEGIN
         SELECT
             procedure.oid,
             procedure.proname,
-            pg_catalog.pg_get_function_identity_arguments(procedure.oid) AS identity_arguments,
+            pg_catalog.oidvectortypes(procedure.proargtypes) AS identity_arguments,
             procedure.proowner,
             supervisor.oid AS supervisor_oid
         FROM pg_catalog.pg_proc procedure
@@ -482,15 +482,15 @@ BEGIN
         WHERE namespace.nspname = 'public'
           AND (
               (procedure.proname = 'sandbox_broker_claim_cleanup'
-               AND pg_catalog.pg_get_function_identity_arguments(procedure.oid)
+               AND pg_catalog.oidvectortypes(procedure.proargtypes)
                    = 'text, text, integer')
               OR
               (procedure.proname = 'sandbox_broker_heartbeat_cleanup'
-               AND pg_catalog.pg_get_function_identity_arguments(procedure.oid)
+               AND pg_catalog.oidvectortypes(procedure.proargtypes)
                    = 'text, text, text, bigint, integer')
               OR
               (procedure.proname = 'sandbox_broker_schedule_cleanup_retry'
-               AND pg_catalog.pg_get_function_identity_arguments(procedure.oid)
+               AND pg_catalog.oidvectortypes(procedure.proargtypes)
                    = 'text, text, text, bigint, timestamp with time zone, text')
           )
     LOOP
