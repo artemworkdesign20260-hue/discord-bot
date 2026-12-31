@@ -313,7 +313,7 @@ async def _build_technical_plan(client_task, special_requirements, bot2, groq_re
             "обрізання. Поверни ЛИШЕ відсутній суфікс JSON: без повторення "
             "попереднього тексту, без Markdown, пояснень або нового об'єкта. "
             "Збережи початкову структуру та заверши всі обов'язкові поля. "
-            "Попередній кінець JSON:\\n" + previous_tail
+            "Попередній кінець JSON:\n" + previous_tail
         )
         try:
             response = await groq_request(
