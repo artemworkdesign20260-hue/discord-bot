@@ -3863,22 +3863,26 @@ def validate_generated_project(
                 )
             if (
                 isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Call)
                 and (
                     (
-                        isinstance(node.func, ast.Attribute)
-                        and node.func.attr == "attrgetter"
-                        and isinstance(node.func.value, ast.Name)
-                        and node.func.value.id in operator_aliases
+                        isinstance(node.func.func, ast.Attribute)
+                        and node.func.func.attr == "attrgetter"
+                        and isinstance(node.func.func.value, ast.Name)
+                        and node.func.func.value.id in operator_aliases
                     )
                     or (
-                        isinstance(node.func, ast.Name)
-                        and node.func.id in attrgetter_aliases
+                        isinstance(node.func.func, ast.Name)
+                        and node.func.func.id in attrgetter_aliases
                     )
                 )
                 and any(
                     static_string_value(argument) in {"modules", "__dict__"}
-                    for argument in node.args
+                    for argument in node.func.args
                 )
+                and node.args
+                and isinstance(node.args[0], ast.Name)
+                and node.args[0].id in sys_aliases
             ):
                 errors.append(
                     f"У {filename} заборонено отримувати sys.modules або sys.__dict__ через attrgetter()."
