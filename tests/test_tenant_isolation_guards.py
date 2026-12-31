@@ -1,5 +1,6 @@
 import ast
 from pathlib import Path
+import re
 import unittest
 
 
@@ -81,6 +82,63 @@ class GeneratedTenantIsolationGuardTests(unittest.TestCase):
         self.assertNotIn('render_env["DATABASE_URL"] = BOT2_DATABASE_URL', self.source)
         self.assertNotIn("GROX_BUILDER_GROQ_API_KEY", self.source)
         self.assertNotIn('render_env["GROQ_API_KEY"]', self.source)
+
+
+    def test_tenant_provisioning_ledger_persists_identity_without_secrets(self):
+        migration_path = (
+            Path(__file__).resolve().parents[1]
+            / "migrations"
+            / "20261231_grox_tenant_database_provisioning.sql"
+        )
+        migration = migration_path.read_text(encoding="utf-8")
+        match = re.search(
+            r"CREATE TABLE IF NOT EXISTS public\\.grox_tenant_database_provisioning \\((.*?)\\n\\);",
+            migration,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(match)
+        table_definition = match.group(1).lower()
+        for required in (
+            "order_id bigint primary key",
+            "tenant_key text not null unique",
+            "neon_org_id text not null",
+            "neon_project_name text not null unique",
+            "neon_project_id text unique",
+            "neon_branch_id text",
+            "runtime_role_name text",
+            "lease_token uuid",
+            "lease_expires_at timestamptz",
+        ):
+            with self.subTest(required=required):
+                self.assertIn(required, table_definition)
+        self.assertNotRegex(
+            table_definition,
+            r"\\b(password|api_key|connection_string|database_url)\\b",
+        )
+
+    def test_tenant_provisioning_ledger_has_recovery_and_state_constraints(self):
+        migration_path = (
+            Path(__file__).resolve().parents[1]
+            / "migrations"
+            / "20261231_grox_tenant_database_provisioning.sql"
+        )
+        migration = migration_path.read_text(encoding="utf-8").lower()
+        for required in (
+            "'requested'",
+            "'creating'",
+            "'project_created'",
+            "'credential_ready'",
+            "'ready'",
+            "'needs_reconciliation'",
+            "'cleanup_pending'",
+            "'deleted'",
+            "lease_token is null and lease_expires_at is null",
+            "lease_token is not null and lease_expires_at is not null",
+            "on delete restrict",
+            "grant select, insert, update",
+        ):
+            with self.subTest(required=required):
+                self.assertIn(required, migration)
 
 
 if __name__ == "__main__":
