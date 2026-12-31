@@ -7,8 +7,10 @@ until the exact recorded deployment is live and its own /health endpoint passes.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import re
 from typing import Any, Awaitable, Callable
 
+from render_tenant_http import aiohttp_render_request_json, aiohttp_tenant_health_check
 from render_tenant_deploy import (
     RenderTenantDeployError,
     RenderTenantDeployReconciliationRequired,
@@ -44,12 +46,20 @@ async def deploy_tenant_render_service(
     neon_region_id: str,
     commit_sha: str,
     render_api_key: str,
-    render_request_json: Callable[..., Awaitable[tuple[int, Any]]],
-    health_check: Callable[[str], Awaitable[bool]],
+    render_request_json: Callable[..., Awaitable[tuple[int, Any]]] | None = None,
+    health_check: Callable[[str], Awaitable[bool]] | None = None,
 ) -> TenantRenderDeployOutcome:
     """Trigger once, persist exact identity, wait for health, and mark ready."""
     if pool is None:
         raise ValueError("Grox control-plane database is unavailable.")
+    if not isinstance(render_api_key, str) or not render_api_key.strip():
+        raise ValueError("RENDER_API_KEY is required.")
+    if not isinstance(commit_sha, str) or re.fullmatch(r"[0-9a-fA-F]{40}", commit_sha) is None:
+        raise ValueError("commit_sha must be a full Git commit hash.")
+    if render_request_json is None:
+        render_request_json = aiohttp_render_request_json
+    if health_check is None:
+        health_check = aiohttp_tenant_health_check
     if not callable(render_request_json) or not callable(health_check):
         raise TypeError("Render API and health-check callbacks must be callable.")
 
