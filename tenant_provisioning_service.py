@@ -34,6 +34,7 @@ from tenant_provisioning_ledger import (
     mark_tenant_project_created,
     persist_tenant_operation_ids,
     persist_tenant_credential_operation_ids,
+    mark_tenant_credential_reset_intent,
     mark_tenant_credential_ready,
     mark_tenant_reconciliation_required,
     release_tenant_lease,
@@ -87,7 +88,10 @@ async def provision_tenant_runtime_credentials(
             )
             if (
                 ledger_row.get("status") == "needs_reconciliation"
-                and ledger_row.get("last_error_code") == "CREDENTIAL_RESET_OUTCOME_UNKNOWN"
+                and ledger_row.get("last_error_code") in {
+                    "CREDENTIAL_RESET_OUTCOME_UNKNOWN", "CREDENTIAL_RESET_INTENT_PENDING"
+                }
+            ) or ledger_row.get("credential_reset_attempted_at") is not None:
             ):
                 return TenantCredentialProvisioningOutcome(
                     status="needs_reconciliation",
@@ -113,6 +117,25 @@ async def provision_tenant_runtime_credentials(
     render_service_id = claim.get("render_service_id")
     if not lease_token:
         raise TenantLedgerError("Tenant credential lease has no fencing token.")
+    if claim.get("credential_reset_attempted_at") is not None:
+        async with pool.acquire() as connection:
+            recorded = await mark_tenant_reconciliation_required(
+                connection,
+                order_id=order_id,
+                lease_token=lease_token,
+                error_code="CREDENTIAL_RESET_INTENT_PENDING",
+            )
+        async with pool.acquire() as connection:
+            await release_tenant_lease(
+                connection, order_id=order_id, lease_token=lease_token
+            )
+        return TenantCredentialProvisioningOutcome(
+            status="needs_reconciliation" if recorded else "lease_lost",
+            role_name=runtime_role_name,
+            branch_id=branch_id,
+            attempt_count=attempt_count,
+        )
+
     if not all(isinstance(value, str) and value for value in (project_id, branch_id, render_service_id)):
         async with pool.acquire() as connection:
             await release_tenant_lease(connection, order_id=order_id, lease_token=lease_token)
@@ -202,7 +225,24 @@ async def provision_tenant_runtime_credentials(
             expected_database=database_name,
         )
 
+    async def record_reset_intent(**identity: Any) -> bool:
+        expected_identity = {
+            "project_id": project_id,
+            "branch_id": branch_id,
+            "role_name": runtime_role_name,
+        }
+        if any(
+            key in identity and identity[key] != expected
+            for key, expected in expected_identity.items()
+        ) or set(identity) - set(expected_identity):
+            return False
+        async with pool.acquire() as connection:
+            return await mark_tenant_credential_reset_intent(
+                connection, order_id=order_id, lease_token=lease_token
+            )
+
     kwargs["verify_connection"] = verify_tenant_connection
+    kwargs["mark_reset_intent"] = record_reset_intent
     kwargs.update(
         project_id=project_id,
         branch_id=branch_id,
@@ -308,7 +348,10 @@ async def provision_tenant_neon_project(
             terminal_status = ledger_row.get("status")
             if (
                 terminal_status == "needs_reconciliation"
-                and ledger_row.get("last_error_code") == "CREDENTIAL_RESET_OUTCOME_UNKNOWN"
+                and ledger_row.get("last_error_code") in {
+                    "CREDENTIAL_RESET_OUTCOME_UNKNOWN", "CREDENTIAL_RESET_INTENT_PENDING"
+                }
+            ) or ledger_row.get("credential_reset_attempted_at") is not None:
             ):
                 return TenantProjectProvisioningOutcome(
                     status="needs_reconciliation",
