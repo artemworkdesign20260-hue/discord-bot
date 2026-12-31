@@ -4879,8 +4879,11 @@ MANDATORY REQUIREMENTS:
    interval relative to the lease TTL. On every startup, load unfinished
    checkpoint records (such as pending or processing events) from PostgreSQL
    and safely resume/replay them
-   before accepting new Discord message work. Never silently mark unfinished
-   events complete or discard them during recovery. Support PostgreSQL through
+   before accepting new Discord message work. Fetch the unfinished checkpoint
+   rows and release the pool connection before calling process_checkpoint for
+   replay; never hold a pool.acquire() context across checkpoint processing,
+   because each worker needs its own database connection. Never silently mark
+   unfinished events complete or discard them during recovery. Support PostgreSQL through
    DATABASE_URL (or BOT2_DATABASE_URL) for production; SQLite may be used for
    local development. Clearly warn if deployed without durable database
    storage. Do not pretend ephemeral local files are durable.
@@ -7115,10 +7118,32 @@ def validate_generated_project(
     # are not forced to implement unrelated commands.
     main_tree = python_trees.get("main.py")
     if main_tree is not None:
+        # Discord application command handlers are registered at module scope.
+        # Nested helpers with the same name must never shadow the real handler.
         function_map = {
-            node.name: node for node in ast.walk(main_tree)
+            node.name: node
+            for node in main_tree.body
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
         }
+        # Also inspect direct methods on Cog/classes, but never descend into
+        # nested helpers. Keep class-qualified keys so same-named commands
+        # in separate Cogs are all validated.
+        for class_node in main_tree.body:
+            if not isinstance(class_node, ast.ClassDef):
+                continue
+            for method in class_node.body:
+                if isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    function_map[f"{class_node.name}.{method.name}"] = method
+                    function_map.setdefault(method.name, method)
+        def handler_executable_nodes(handler_node):
+            pending = list(handler_node.body)
+            while pending:
+                node = pending.pop()
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                    continue
+                yield node
+                pending.extend(ast.iter_child_nodes(node))
+
         def attribute_path(node):
             if isinstance(node, ast.Name):
                 return node.id
@@ -7130,12 +7155,12 @@ def validate_generated_project(
         def has_attribute(handler_node, expected_path):
             return any(
                 attribute_path(node) == expected_path
-                for node in ast.walk(handler_node)
+                for node in handler_executable_nodes(handler_node)
             )
 
         def has_protection_tuple(handler_node):
             required = {"guild.owner_id", "bot.user.id", "interaction.user.id"}
-            for node in ast.walk(handler_node):
+            for node in handler_executable_nodes(handler_node):
                 if not isinstance(node, ast.Compare) or not any(
                     isinstance(op, ast.In) for op in node.ops
                 ):
@@ -7154,7 +7179,7 @@ def validate_generated_project(
             return False
 
         def has_role_hierarchy_guard(handler_node, left_path, right_path):
-            for node in ast.walk(handler_node):
+            for node in handler_executable_nodes(handler_node):
                 if not isinstance(node, ast.Compare) or len(node.ops) != 1:
                     continue
                 op = node.ops[0]
@@ -7214,7 +7239,7 @@ def validate_generated_project(
                     isinstance(node, ast.Call)
                     and isinstance(node.func, ast.Attribute)
                     and node.func.attr == action_name
-                    for node in ast.walk(handler)
+                    for node in handler_executable_nodes(handler)
                 )
                 if not performs_action:
                     continue
@@ -7249,11 +7274,11 @@ def validate_generated_project(
                 isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Attribute)
                 and node.func.attr == "purge"
-                for node in ast.walk(clear_handler)
+                for node in handler_executable_nodes(clear_handler)
             )
             if performs_purge:
                 comparisons = [
-                    node for node in ast.walk(clear_handler)
+                    node for node in handler_executable_nodes(clear_handler)
                     if isinstance(node, ast.Compare)
                 ]
                 has_lower_bound = any(
@@ -7317,11 +7342,11 @@ def validate_generated_project(
                         and keyword.value.value is True
                         for keyword in node.keywords
                     )
-                    for node in ast.walk(clear_handler)
+                    for node in handler_executable_nodes(clear_handler)
                 )
                 handles_old_message_error = any(
                     isinstance(node, ast.Constant) and node.value == 50034
-                    for node in ast.walk(clear_handler)
+                    for node in handler_executable_nodes(clear_handler)
                 )
                 if has_bulk_delete and not handles_old_message_error:
                     errors.append(
@@ -7335,13 +7360,13 @@ def validate_generated_project(
                 isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Attribute)
                 and node.func.attr == "unban"
-                for node in ast.walk(unban_handler)
+                for node in handler_executable_nodes(unban_handler)
             )
             checks_existing_ban = any(
                 isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Attribute)
                 and node.func.attr in {"fetch_ban", "bans"}
-                for node in ast.walk(unban_handler)
+                for node in handler_executable_nodes(unban_handler)
             )
             if performs_unban and not checks_existing_ban:
                 errors.append(
@@ -8124,6 +8149,23 @@ def validate_generated_project(
             for sql in startup_sql
         )
 
+        has_expired_checkpoint_recovery_filter = any(
+            (executable_sql := re.sub(r"/\*.*?\*/|--[^\r\n]*", " ", sql, flags=re.DOTALL))
+            and re.search(r"\bselect\b", executable_sql)
+            and re.search(r"\bfrom\s+processing_checkpoints\b", executable_sql)
+            and re.search(r"\bwhere\b", executable_sql)
+            and re.search(
+                r"""\bwhere\s+state\s*=\s*['"]pending['"]\s+or\s*\(\s*state\s*=\s*['"]processing['"]\s+and\s*\(\s*lease_until\s+is\s+null\s+or\s+lease_until\s*(?:<=|<)\s*clock_timestamp\s*\(\s*\)\s*\)\s*\)""",
+                executable_sql,
+                re.IGNORECASE,
+            )
+            # Exactly two ORs: pending vs processing, then NULL vs expired.
+            # An extra disjunction could admit an active processing lease.
+            and len(re.findall(r"\bor\b", executable_sql, re.IGNORECASE))
+            == 2
+            for sql in startup_sql
+        )
+
         checkpoint_payload_columns = {"content", "payload", "message_content", "event_payload"}
         required_checkpoint_identity_columns = {"guild_id", "channel_id", "message_id"}
         has_checkpoint_identity_columns = any(
@@ -8356,6 +8398,256 @@ def validate_generated_project(
             and recovery_startup_line < gateway_startup_line
         )
         recovery_function = storage_functions.get("recover_incomplete_checkpoints")
+        def recovery_helper_replays_checkpoints(function_name, visited=None):
+            # A replay helper called while a pool connection is checked out
+            # can deadlock when process_checkpoint acquires another connection.
+            # Follow the local helper call graph, but inspect only executable
+            # statements and stop recursion on already visited functions.
+            if function_name == "process_checkpoint":
+                return True
+            if visited is None:
+                visited = set()
+            if function_name in visited:
+                return False
+            visited.add(function_name)
+            helper_function = storage_functions.get(function_name)
+            if helper_function is None:
+                return False
+            for helper_node in reachable_executable_nodes(helper_function):
+                if not isinstance(helper_node, ast.Call) or not isinstance(helper_node.func, ast.Name):
+                    continue
+                if recovery_helper_replays_checkpoints(helper_node.func.id, visited):
+                    return True
+            return False
+
+        # Track simple local aliases of the database pool so renaming
+        # pool to database_pool cannot bypass the connection-lifetime check.
+        recovery_pool_names = {"pool", "db_pool"}
+        if recovery_function is not None:
+            aliases_changed = True
+            while aliases_changed:
+                aliases_changed = False
+                for alias_node in reachable_executable_nodes(recovery_function):
+                    if isinstance(alias_node, ast.Assign):
+                        alias_value = alias_node.value
+                        alias_targets = alias_node.targets
+                    elif isinstance(alias_node, ast.AnnAssign):
+                        alias_value = alias_node.value
+                        alias_targets = [alias_node.target]
+                    else:
+                        continue
+                    if not isinstance(alias_value, ast.Name) or alias_value.id not in recovery_pool_names:
+                        continue
+                    for alias_target in alias_targets:
+                        for alias_name in ast.walk(alias_target):
+                            if (
+                                isinstance(alias_name, ast.Name)
+                                and isinstance(alias_name.ctx, ast.Store)
+                                and alias_name.id not in recovery_pool_names
+                            ):
+                                recovery_pool_names.add(alias_name.id)
+                                aliases_changed = True
+
+        recovery_holds_pool_connection_during_replay = False
+        if recovery_function is not None:
+            for recovery_node in reachable_executable_nodes(recovery_function):
+                if not isinstance(recovery_node, (ast.With, ast.AsyncWith)):
+                    continue
+                acquires_pool_connection = any(
+                    isinstance(item.context_expr, ast.Call)
+                    and isinstance(item.context_expr.func, ast.Attribute)
+                    and item.context_expr.func.attr == "acquire"
+                    and isinstance(item.context_expr.func.value, ast.Name)
+                    and item.context_expr.func.value.id in recovery_pool_names
+                    for item in recovery_node.items
+                )
+                if not acquires_pool_connection:
+                    continue
+                pending_recovery_nodes = list(recovery_node.body)
+                while pending_recovery_nodes:
+                    nested = pending_recovery_nodes.pop()
+                    if isinstance(nested, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                        continue
+                    if (
+                        isinstance(nested, ast.Await)
+                        and isinstance(nested.value, ast.Call)
+                        and isinstance(nested.value.func, ast.Name)
+                        and nested.value.func.id in storage_functions
+                        and recovery_helper_replays_checkpoints(nested.value.func.id)
+                    ):
+                        recovery_holds_pool_connection_during_replay = True
+                        break
+                    if isinstance(nested, (ast.For, ast.AsyncFor)):
+                        loop_target_names = {
+                            target.id
+                            for target in ast.walk(nested.target)
+                            if isinstance(target, ast.Name)
+                        }
+                        loop_replays_checkpoint = any(
+                            isinstance(call, ast.Call)
+                            and isinstance(call.func, ast.Name)
+                            and call.func.id == "process_checkpoint"
+                            and any(
+                                isinstance(argument, ast.Name)
+                                and argument.id in loop_target_names
+                                for argument in call.args
+                            )
+                            for call in reachable_executable_nodes(nested)
+                        )
+                        if loop_replays_checkpoint:
+                            recovery_holds_pool_connection_during_replay = True
+                            break
+                    pending_recovery_nodes.extend(ast.iter_child_nodes(nested))
+                if recovery_holds_pool_connection_during_replay:
+                    break
+        recovery_retry_function = storage_functions.get("recover_checkpoint_loop")
+        recovery_retry_nodes = (
+            list(reachable_executable_nodes(recovery_retry_function))
+            if recovery_retry_function is not None else []
+        )
+        # The retry delay must run on the normal path before each sweep.
+        # A sleep only in the exception handler still permits successful
+        # sweeps to spin continuously and overload the database.
+        recovery_retry_has_loop = any(
+            isinstance(node, ast.While)
+            and (
+                sleep_indices := [
+                    index for index, statement in enumerate(node.body)
+                    if isinstance(statement, ast.Expr)
+                    and isinstance(statement.value, ast.Await)
+                    and isinstance(statement.value.value, ast.Call)
+                    and isinstance(statement.value.value.func, ast.Attribute)
+                    and statement.value.value.func.attr == "sleep"
+                    and statement.value.value.args
+                    and isinstance(statement.value.value.args[0], ast.Constant)
+                    and type(statement.value.value.args[0].value) in (int, float)
+                    and 1 <= statement.value.value.args[0].value <= 60
+                ]
+            )
+            and (
+                sweep_indices := [
+                    index for index, statement in enumerate(node.body)
+                    if any(
+                        isinstance(child, ast.Await)
+                        and isinstance(child.value, ast.Call)
+                        and isinstance(child.value.func, ast.Name)
+                        and child.value.func.id == "recover_incomplete_checkpoints"
+                        for child in ast.walk(statement)
+                    )
+                ]
+            )
+            and min(sleep_indices) < min(sweep_indices)
+            for node in recovery_retry_nodes
+        )
+        # A failed sweep must not terminate the background recovery task.
+        # Require the replay await to be inside a try that catches Exception,
+        # so transient database/runtime failures are logged/handled and the
+        # while-loop can make another attempt.
+        recovery_retry_catches_sweep_errors = any(
+            isinstance(loop_node, ast.While)
+            and any(
+                isinstance(try_node, ast.Try)
+                and any(
+                    isinstance(handler.type, ast.Name)
+                    and handler.type.id == "Exception"
+                    # A handler that exits or re-raises terminates the retry
+                    # loop instead of allowing the next recovery sweep.
+                    and not any(
+                        isinstance(statement, (ast.Return, ast.Raise, ast.Break, ast.Continue))
+                        for statement in reachable_executable_nodes(handler)
+                    )
+                    for handler in try_node.handlers
+                )
+                and any(
+                    isinstance(body_node, ast.Expr)
+                    and isinstance(body_node.value, ast.Await)
+                    and isinstance(body_node.value.value, ast.Call)
+                    and isinstance(body_node.value.value.func, ast.Name)
+                    and body_node.value.value.func.id == "recover_incomplete_checkpoints"
+                    for body_node in try_node.body
+                )
+                for try_node in reachable_executable_nodes(loop_node)
+            )
+            for loop_node in recovery_retry_nodes
+        )
+        recovery_retry_started = (
+            main_startup_function is not None
+            and any(
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "create_task"
+                and any(
+                    isinstance(argument, ast.Call)
+                    and isinstance(argument.func, ast.Name)
+                    and argument.func.id == "recover_checkpoint_loop"
+                    for argument in node.args
+                )
+                for node in reachable_executable_nodes(main_startup_function)
+            )
+        )
+        has_checkpoint_recovery_retry = recovery_retry_has_loop and recovery_retry_started
+        recovery_task_cleanup_is_safe = False
+        if main_startup_function is not None:
+            for startup_node in reachable_executable_nodes(main_startup_function):
+                if not isinstance(startup_node, ast.Try):
+                    continue
+                # Inspect only executable statements in finally. ast.walk()
+                # also descends into nested helpers that may never be called,
+                # allowing dead cleanup code to satisfy the shutdown contract.
+                finalbody_nodes = []
+                pending_finalbody_nodes = list(startup_node.finalbody)
+                while pending_finalbody_nodes:
+                    child = pending_finalbody_nodes.pop()
+                    if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                        continue
+                    finalbody_nodes.append(child)
+                    pending_finalbody_nodes.extend(ast.iter_child_nodes(child))
+                cancels_recovery_task = any(
+                    isinstance(child, ast.Call)
+                    and isinstance(child.func, ast.Attribute)
+                    and child.func.attr == "cancel"
+                    and isinstance(child.func.value, ast.Name)
+                    and child.func.value.id == "recovery_task"
+                    for child in finalbody_nodes
+                )
+                awaits_recovery_task_with_cancellation_handler = False
+                for cleanup_try in finalbody_nodes:
+                    if not isinstance(cleanup_try, ast.Try):
+                        continue
+                    handles_cancellation = any(
+                        (
+                            isinstance(handler.type, ast.Attribute)
+                            and handler.type.attr == "CancelledError"
+                        )
+                        or (
+                            isinstance(handler.type, ast.Name)
+                            and handler.type.id == "CancelledError"
+                        )
+                        for handler in cleanup_try.handlers
+                    )
+                    if not handles_cancellation:
+                        continue
+                    pending_try_body = list(cleanup_try.body)
+                    while pending_try_body:
+                        protected_node = pending_try_body.pop()
+                        if isinstance(
+                            protected_node,
+                            (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda),
+                        ):
+                            continue
+                        if (
+                            isinstance(protected_node, ast.Await)
+                            and isinstance(protected_node.value, ast.Name)
+                            and protected_node.value.id == "recovery_task"
+                        ):
+                            awaits_recovery_task_with_cancellation_handler = True
+                            break
+                        pending_try_body.extend(ast.iter_child_nodes(protected_node))
+                    if awaits_recovery_task_with_cancellation_handler:
+                        break
+                if cancels_recovery_task and awaits_recovery_task_with_cancellation_handler:
+                    recovery_task_cleanup_is_safe = True
+                    break
         checkpoint_processor = storage_functions.get("process_checkpoint")
         checkpoint_processor_exists = checkpoint_processor is not None
         classifier_call_lines = []
@@ -8376,6 +8668,12 @@ def validate_generated_project(
         checkpoint_claim_precedes_processing = False
         if checkpoint_processor is not None:
             processor_nodes = list(reachable_executable_nodes(checkpoint_processor))
+            awaited_processor_call_ids = {
+                id(awaited.value)
+                for awaited in ast.walk(checkpoint_processor)
+                if isinstance(awaited, ast.Await)
+                and isinstance(awaited.value, ast.Call)
+            }
             for candidate in processor_nodes:
                 if isinstance(candidate, ast.If):
                     test = candidate.test
@@ -8410,22 +8708,39 @@ def validate_generated_project(
                     isinstance(candidate, ast.Call)
                     and isinstance(candidate.func, ast.Attribute)
                     and candidate.func.attr in {"execute", "executemany", "fetchrow"}
+                    and id(candidate) in awaited_processor_call_ids
                 ):
                     sql_node = candidate.args[0] if candidate.args else next(
                         (keyword.value for keyword in candidate.keywords if keyword.arg in {"query", "sql"}),
                         None,
                     )
                     sql = static_sql(sql_node) if sql_node is not None else None
-                    claim_owner_match = re.search(r"\blease_owner\s*=\s*\$(\d+)", sql, re.IGNORECASE) if sql else None
+                    if sql is not None:
+                        sql = re.sub(r"/\*.*?\*/|--[^\r\n]*", " ", sql, flags=re.DOTALL)
+                    claim_set_match = re.search(
+                        r"\bset\b(.*?)(?:\bwhere\b)",
+                        sql,
+                        re.IGNORECASE | re.DOTALL,
+                    ) if sql else None
+                    claim_set_clause = claim_set_match.group(1) if claim_set_match else ""
+                    claim_owner_match = re.search(
+                        r"\blease_owner\s*=\s*\$(\d+)",
+                        claim_set_clause,
+                        re.IGNORECASE,
+                    )
                     if (
                         sql
                         and claim_owner_match
-                        and re.search(r"\bupdate\s+processing_checkpoints\b", sql)
-                        and re.search(r"\bset\b[^;]*\bstate\s*=\s*'processing'", sql, re.IGNORECASE)
-                        and re.search(r"\bwhere\b[^;]*\bevent_key\b", sql)
+                        and re.search(r"\bupdate\s+processing_checkpoints\b", sql, re.IGNORECASE)
+                        and re.search(r"\bstate\s*=\s*'processing'", claim_set_clause, re.IGNORECASE)
+                        and re.search(r"\blease_until\s*=\s*clock_timestamp\s*\(\s*\)\s*\+", claim_set_clause, re.IGNORECASE)
+                        and re.search(r"\bwhere\b[^;]*\bevent_key\s*=\s*\$\d+", sql, re.IGNORECASE)
                         and re.search(r"\bstate\s+in\s*\(\s*'pending'\s*,\s*'processing'", sql, re.IGNORECASE)
-                        and re.search(r"\blease_owner\s*=\s*\$\d+", sql, re.IGNORECASE)
-                        and re.search(r"\blease_until\s+is\s+null\s+or\s+[^;]*\blease_until\s*<\s*clock_timestamp\s*\(\s*\)", sql, re.IGNORECASE)
+                        and re.search(r"\band\s*\(\s*lease_until\s+is\s+null\s+or\s+[^)]*\blease_until\s*<\s*clock_timestamp\s*\(\s*\)\s*\)", sql, re.IGNORECASE)
+                        # The claim predicate needs exactly one OR: the
+                        # parenthesized NULL-or-expired lease check. Any extra
+                        # OR can weaken the guard and admit an active lease.
+                        and len(re.findall(r"\bor\b", sql, re.IGNORECASE)) == 1
                         and re.search(r"\breturning\s+event_key\b", sql, re.IGNORECASE)
                     ):
                         checkpoint_claim_lines.append(candidate.lineno)
@@ -8444,6 +8759,7 @@ def validate_generated_project(
                     isinstance(candidate, ast.Call)
                     and isinstance(candidate.func, ast.Attribute)
                     and candidate.func.attr in {"execute", "executemany", "fetchrow"}
+                    and id(candidate) in awaited_processor_call_ids
                 ):
                     continue
                 sql_node = candidate.args[0] if candidate.args else next(
@@ -8451,15 +8767,20 @@ def validate_generated_project(
                     None,
                 )
                 sql = static_sql(sql_node) if sql_node is not None else None
+                if sql is not None:
+                    sql = re.sub(r"/\*.*?\*/|--[^\r\n]*", " ", sql, flags=re.DOTALL)
                 completion_owner_match = re.search(r"\blease_owner\s*=\s*\$(\d+)", sql, re.IGNORECASE) if sql else None
                 if (
                     sql
                     and completion_owner_match
-                    and re.search(r"\bupdate\s+processing_checkpoints\b", sql)
+                        and re.search(r"\bupdate\s+processing_checkpoints\b", sql, re.IGNORECASE)
                     and re.search(r"\bset\b[^;]*\bstate\s*=", sql)
                     and re.search(r"""['"](?:processed|completed|done)['"]""", sql, re.IGNORECASE)
                     and re.search(r"\bwhere\b(?:(?!\breturning\b)[^;])*\b(?:event_key|message_id|checkpoint_id)\b", sql)
                     and re.search(r"\blease_owner\s*=\s*\$\d+", sql, re.IGNORECASE)
+                    and re.search(r"\bstate\s*=\s*[\'\"]processing[\'\"]", sql, re.IGNORECASE)
+                    and re.search(r"\blease_until\s*>\s*clock_timestamp\s*\(\s*\)", sql, re.IGNORECASE)
+                        and re.search(r"\breturning\s+event_key\b", sql, re.IGNORECASE)
                 ):
                     checkpoint_completion_update_lines.append(candidate.lineno)
                     checkpoint_completion_owner_parameters.append(int(completion_owner_match.group(1)))
@@ -8492,6 +8813,7 @@ def validate_generated_project(
                     line < completion_line for line in deduplicator_call_lines
                 )
         checkpoint_completion_is_atomic_with_lead = False
+        checkpoint_completion_result_checked_in_transaction = False
         if checkpoint_processor is not None:
             for context in processor_nodes:
                 if not isinstance(context, (ast.With, ast.AsyncWith)):
@@ -8504,20 +8826,38 @@ def validate_generated_project(
                 )
                 if not is_transaction:
                     continue
+                transaction_connection_names = {
+                    item.context_expr.func.value.id
+                    for item in context.items
+                    if isinstance(item.context_expr, ast.Call)
+                    and isinstance(item.context_expr.func, ast.Attribute)
+                    and item.context_expr.func.attr == "transaction"
+                    and isinstance(item.context_expr.func.value, ast.Name)
+                }
                 transaction_sql = []
                 transaction_calls = []
-                pending_transaction_nodes = list(context.body)
-                while pending_transaction_nodes:
-                    child = pending_transaction_nodes.pop()
-                    if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
-                        continue
-                    if isinstance(child, ast.Call) and isinstance(child.func, ast.Attribute):
+                reachable_transaction_nodes = list(reachable_executable_nodes(context))
+                awaited_transaction_call_ids = {
+                    id(awaited.value)
+                    for awaited in reachable_transaction_nodes
+                    if isinstance(awaited, ast.Await)
+                    and isinstance(awaited.value, ast.Call)
+                }
+                for child in reachable_transaction_nodes:
+                    if (
+                        isinstance(child, ast.Call)
+                        and isinstance(child.func, ast.Attribute)
+                        and isinstance(child.func.value, ast.Name)
+                        and child.func.value.id in transaction_connection_names
+                        and id(child) in awaited_transaction_call_ids
+                    ):
                         if child.func.attr in {"execute", "executemany", "fetchrow"} and child.args:
                             query = static_sql(child.args[0])
+                            if query is not None:
+                                query = re.sub(r"/\*.*?\*/|--[^\r\n]*", " ", query, flags=re.DOTALL)
                             if query:
                                 transaction_sql.append(query)
                                 transaction_calls.append((query, child))
-                    pending_transaction_nodes.extend(ast.iter_child_nodes(child))
                 expected_owner_value = checkpoint_claim_owner_values[0] if checkpoint_claim_owner_values else None
                 def is_checkpoint_event_key_argument(argument):
                     return (
@@ -8541,24 +8881,71 @@ def validate_generated_project(
                     and re.search(r"\blease_until\s*>\s*clock_timestamp\s*\(\s*\)", query, re.IGNORECASE)
                     for query, call in transaction_calls
                 )
-                fenced_completion = any(
-                    re.search(r"\bupdate\s+processing_checkpoints\b", query, re.IGNORECASE)
-                    and re.search(r"\bset\b[^;]*\bstate\s*=", query, re.IGNORECASE)
-                    and any(value in query.lower() for value in ("'processed'", "'completed'", "'done'"))
-                    and re.search(r"\bwhere\b(?:(?!\breturning\b)[^;])*\bevent_key\b", query, re.IGNORECASE)
-                    and (completion_event_match := re.search(r"\bevent_key\s*=\s*\$(\d+)", query, re.IGNORECASE)) is not None
-                    and len(call.args) > int(completion_event_match.group(1))
-                    and is_checkpoint_event_key_argument(call.args[int(completion_event_match.group(1))])
-                    and (completion_owner_match := re.search(r"\blease_owner\s*=\s*\$(\d+)", query, re.IGNORECASE)) is not None
-                    and expected_owner_value is not None
-                    and len(call.args) > int(completion_owner_match.group(1))
-                    and ast.dump(call.args[int(completion_owner_match.group(1))]) == ast.dump(expected_owner_value)
-                    and re.search(r"\blease_until\s*>\s*clock_timestamp\s*\(\s*\)", query, re.IGNORECASE)
-                    and re.search(r"\breturning\s+event_key\b", query, re.IGNORECASE)
+                fenced_completion_calls = [
+                    (query, call)
                     for query, call in transaction_calls
+                    if (
+                        re.search(r"\bupdate\s+processing_checkpoints\b", query, re.IGNORECASE)
+                        and re.search(r"\bset\b[^;]*\bstate\s*=", query, re.IGNORECASE)
+                        and any(value in query.lower() for value in ("'processed'", "'completed'", "'done'"))
+                        and re.search(r"\bwhere\b(?:(?!\breturning\b)[^;])*\bevent_key\b", query, re.IGNORECASE)
+                        and (completion_event_match := re.search(r"\bevent_key\s*=\s*\$(\d+)", query, re.IGNORECASE)) is not None
+                        and len(call.args) > int(completion_event_match.group(1))
+                        and is_checkpoint_event_key_argument(call.args[int(completion_event_match.group(1))])
+                        and (completion_owner_match := re.search(r"\blease_owner\s*=\s*\$(\d+)", query, re.IGNORECASE)) is not None
+                        and expected_owner_value is not None
+                        and len(call.args) > int(completion_owner_match.group(1))
+                        and ast.dump(call.args[int(completion_owner_match.group(1))]) == ast.dump(expected_owner_value)
+                        and re.search(r"\blease_until\s*>\s*clock_timestamp\s*\(\s*\)", query, re.IGNORECASE)
+                        and re.search(r"\breturning\s+event_key\b", query, re.IGNORECASE)
+                    )
+                ]
+                fenced_completion = bool(fenced_completion_calls)
+                transaction_completion_result_names = set()
+                transaction_nodes = reachable_transaction_nodes
+                for candidate in transaction_nodes:
+                    if not isinstance(candidate, (ast.Assign, ast.AnnAssign)):
+                        continue
+                    value = candidate.value
+                    awaited_calls = [
+                        node.value for node in ast.walk(value)
+                        if isinstance(node, ast.Await)
+                        and isinstance(node.value, ast.Call)
+                        and isinstance(node.value.func, ast.Attribute)
+                        and node.value.func.attr == "fetchrow"
+                        and node.value.args
+                    ]
+                    if not any(
+                        call is fenced_call
+                        for call in awaited_calls
+                        for _, fenced_call in fenced_completion_calls
+                    ):
+                        continue
+                    targets = candidate.targets if isinstance(candidate, ast.Assign) else [candidate.target]
+                    for target in targets:
+                        transaction_completion_result_names.update(
+                            node.id for node in ast.walk(target)
+                            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)
+                        )
+                transaction_completion_result_checked = any(
+                    isinstance(candidate, ast.If)
+                    and isinstance(candidate.test, ast.Compare)
+                    and isinstance(candidate.test.left, ast.Name)
+                    and candidate.test.left.id in transaction_completion_result_names
+                    and len(candidate.test.ops) == 1
+                    and isinstance(candidate.test.ops[0], ast.Is)
+                    and len(candidate.test.comparators) == 1
+                    and isinstance(candidate.test.comparators[0], ast.Constant)
+                    and candidate.test.comparators[0].value is None
+                    and any(
+                        isinstance(statement, ast.Raise)
+                        for statement in candidate.body
+                    )
+                    for candidate in transaction_nodes
                 )
-                if guarded_lead_insert and fenced_completion:
+                if guarded_lead_insert and fenced_completion and transaction_completion_result_checked:
                     checkpoint_completion_is_atomic_with_lead = True
+                    checkpoint_completion_result_checked_in_transaction = True
                     break
         completion_without_live_lease = any(
             isinstance(candidate, ast.Call)
@@ -8566,8 +8953,8 @@ def validate_generated_project(
             and candidate.func.attr in {"execute", "executemany", "fetchrow"}
             and candidate.args
             and (sql := static_sql(candidate.args[0]))
-            and re.search(r"\bupdate\s+processing_checkpoints\b", sql, re.IGNORECASE)
-            and re.search(r"""\bset\b[^;]*\bstate\s*=\s*['"](?:processed|completed|done)['"]""", sql, re.IGNORECASE)
+             and re.search(r"\bupdate\s+processing_checkpoints\b", sql, re.IGNORECASE)
+             and re.search(r"""\bset\b[^;]*\bstate\s*=\s*['"](?:processed|completed|done)['"]""", sql, re.IGNORECASE)
             and re.search(r"\blease_owner\s*=\s*\$\d+", sql, re.IGNORECASE)
             and not re.search(r"\blease_until\s*>\s*clock_timestamp\s*\(\s*\)", sql, re.IGNORECASE)
             for candidate in processor_nodes
@@ -8575,6 +8962,10 @@ def validate_generated_project(
         if checkpoint_processor_exists and not checkpoint_completion_is_atomic_with_lead:
             errors.append(
                 "Запис ліда та завершення контрольної точки мають бути в одній транзакції, із перевіркою чинного lease перед записом і fenced UPDATE ... RETURNING."
+            )
+        if checkpoint_processor_exists and checkpoint_completion_update_lines and not checkpoint_completion_result_checked_in_transaction:
+            errors.append(
+                "process_checkpoint(checkpoint) має перевіряти результат fenced UPDATE всередині тієї самої транзакції; якщо RETURNING не повернув рядок, потрібно підняти виняток до виходу з транзакції, щоб відкотити вставку ліда."
             )
         if checkpoint_processor_exists and completion_without_live_lease:
             errors.append(
@@ -8665,13 +9056,33 @@ def validate_generated_project(
                         for item in context.items
                     )
                     if transaction_context:
+                        transaction_connection_names = {
+                            item.context_expr.func.value.id
+                            for item in context.items
+                            if isinstance(item.context_expr, ast.Call)
+                            and isinstance(item.context_expr.func, ast.Attribute)
+                            and item.context_expr.func.attr == "transaction"
+                            and isinstance(item.context_expr.func.value, ast.Name)
+                        }
+                        awaited_transaction_call_ids = {
+                            id(awaited.value)
+                            for awaited in ast.walk(context)
+                            if isinstance(awaited, ast.Await)
+                            and isinstance(awaited.value, ast.Call)
+                        }
                         transaction_sql = []
                         pending_nodes = list(context.body)
                         while pending_nodes:
                             node = pending_nodes.pop()
                             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
                                 continue
-                            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+                            if (
+                                isinstance(node, ast.Call)
+                                and isinstance(node.func, ast.Attribute)
+                                and isinstance(node.func.value, ast.Name)
+                                and node.func.value.id in transaction_connection_names
+                                and id(node) in awaited_transaction_call_ids
+                            ):
                                 if node.func.attr in {"execute", "executemany"}:
                                     sql_node = node.args[0] if node.args else next(
                                         (keyword.value for keyword in node.keywords if keyword.arg in {"query", "sql"}),
@@ -8747,8 +9158,8 @@ def validate_generated_project(
                     and candidate.func.attr in {"execute", "executemany", "fetchrow"}
                     and candidate.args
                     and (completion_sql := static_sql(candidate.args[0]))
-                    and re.search(r"\bupdate\s+processing_checkpoints\b", completion_sql, re.IGNORECASE)
-                    and re.search(r"""\bset\b[^;]*\bstate\s*=\s*['"](?:processed|completed|done)['"]""", completion_sql, re.IGNORECASE)
+                        and re.search(r"\bupdate\s+processing_checkpoints\b", completion_sql, re.IGNORECASE)
+                        and re.search(r"""\bset\b[^;]*\bstate\s*=\s*['"](?:processed|completed|done)['"]""", completion_sql, re.IGNORECASE)
                 ),
                 default=None,
             )
@@ -9017,6 +9428,30 @@ def validate_generated_project(
             errors.append(
                 "Bot 2 має під час запуску знаходити незавершені processing_checkpoints для безпечного відновлення після перезапуску."
             )
+        elif not has_expired_checkpoint_recovery_filter:
+            errors.append(
+                "recover_incomplete_checkpoints() має вибирати pending checkpoint і лише processing checkpoint із відсутньою або простроченою lease, а не сканувати активні lease."
+            )
+        if recovery_holds_pool_connection_during_replay:
+            errors.append(
+                "recover_incomplete_checkpoints() не повинна утримувати pool.acquire() під час replay: спочатку отримай checkpoint через pool.fetch(), відпусти з'єднання, потім викликай process_checkpoint(), щоб уникнути deadlock при вичерпанні пулу."
+            )
+        if has_startup_checkpoint_recovery and not has_checkpoint_recovery_retry:
+            errors.append(
+                "Bot 2 має запускати фоновий recovery loop із повторним пошуком pending/прострочених checkpoint після пропуску активної чужої lease; цикл повинен мати паузу та запускатися через asyncio.create_task до bot.start()."
+            )
+        if (
+            has_startup_checkpoint_recovery
+            and recovery_retry_has_loop
+            and not recovery_retry_catches_sweep_errors
+        ):
+            errors.append(
+                "recover_checkpoint_loop() має перехоплювати Exception навколо кожного recovery sweep, щоб тимчасова помилка одного проходу не зупинила всі наступні спроби відновлення."
+            )
+        if has_checkpoint_recovery_retry and not recovery_task_cleanup_is_safe:
+            errors.append(
+                "main() має скасовувати recovery_task і await-ити її у finally, обробляючи asyncio.CancelledError під час завершення бота."
+            )
         if not recovery_function_is_startup_reachable:
             errors.append(
                 "main() має викликати recover_incomplete_checkpoints() до запуску приймання нових повідомлень."
@@ -9065,6 +9500,38 @@ def validate_generated_project(
             and node.func.attr == "sleep"
             for node in heartbeat_nodes
         )
+        # The delay must be awaited as a direct loop-body statement before
+        # the renewal query. A sleep hidden only in an error handler still
+        # allows the successful path to spin on PostgreSQL without a pause.
+        heartbeat_sleep_within_safe_window = any(
+            isinstance(loop_node, (ast.While, ast.AsyncFor, ast.For))
+            and (
+                renewal_indices := [
+                    index for index, statement in enumerate(loop_node.body)
+                    if any(
+                        isinstance(child, ast.Call)
+                        and isinstance(child.func, ast.Attribute)
+                        and child.func.attr == "fetchrow"
+                        for child in ast.walk(statement)
+                    )
+                ]
+            )
+            and any(
+                index < min(renewal_indices)
+                and isinstance(statement, ast.Expr)
+                and isinstance(statement.value, ast.Await)
+                and isinstance(statement.value.value, ast.Call)
+                and isinstance(statement.value.value.func, ast.Attribute)
+                and statement.value.value.func.attr == "sleep"
+                and statement.value.value.args
+                and isinstance(statement.value.value.args[0], ast.Constant)
+                and isinstance(statement.value.value.args[0].value, (int, float))
+                and 0 < statement.value.value.args[0].value <= 60
+                for index, statement in enumerate(loop_node.body)
+            )
+            for loop_node in heartbeat_nodes
+            if isinstance(loop_node, (ast.While, ast.AsyncFor, ast.For))
+        )
         heartbeat_signals_loss = any(
             isinstance(node, ast.Call)
             and isinstance(node.func, ast.Attribute)
@@ -9073,18 +9540,22 @@ def validate_generated_project(
             and node.func.value.id == "lease_lost"
             for node in heartbeat_nodes
         )
+        def executable_handler_nodes(handler):
+            # Reuse the validator's control-flow-aware traversal so a signal
+            # hidden behind an unreachable branch cannot satisfy this guard.
+            yield from reachable_executable_nodes(
+                ast.AsyncFunctionDef(body=handler.body)
+            )
+
         heartbeat_handles_errors = any(
             isinstance(node, ast.Try)
             and any(
-                any(
-                    isinstance(child, ast.Call)
-                    and isinstance(child.func, ast.Attribute)
-                    and child.func.attr == "set"
-                    and isinstance(child.func.value, ast.Name)
-                    and child.func.value.id == "lease_lost"
-                    for child in ast.walk(statement)
-                )
-                for statement in handler.body
+                isinstance(child, ast.Call)
+                and isinstance(child.func, ast.Attribute)
+                and child.func.attr == "set"
+                and isinstance(child.func.value, ast.Name)
+                and child.func.value.id == "lease_lost"
+                for child in executable_handler_nodes(handler)
             )
             for node in heartbeat_nodes
             if isinstance(node, ast.Try)
@@ -9107,13 +9578,21 @@ def validate_generated_project(
                 and isinstance(child.func.value, ast.Name)
                 and child.func.value.id == "lease_lost"
                 for statement in node.body
-                for child in ast.walk(statement)
+                for child in executable_handler_nodes(
+                    ast.ExceptHandler(body=[statement])
+                )
             )
             for node in heartbeat_nodes
         )
         heartbeat_has_fenced_update = False
         heartbeat_sql_binds_event_and_owner = False
         if heartbeat_function is not None:
+            awaited_heartbeat_call_ids = {
+                id(awaited.value)
+                for awaited in ast.walk(heartbeat_function)
+                if isinstance(awaited, ast.Await)
+                and isinstance(awaited.value, ast.Call)
+            }
             heartbeat_parameters = [
                 argument.arg for argument in heartbeat_function.args.args
             ]
@@ -9124,10 +9603,13 @@ def validate_generated_project(
                     isinstance(node, ast.Call)
                     and isinstance(node.func, ast.Attribute)
                     and node.func.attr == "fetchrow"
+                    and id(node) in awaited_heartbeat_call_ids
                 ):
                     continue
                 sql_node = node.args[0] if node.args else None
                 heartbeat_sql = static_sql(sql_node) if sql_node is not None else ""
+                if heartbeat_sql:
+                    heartbeat_sql = re.sub(r"/\*.*?\*/|--[^\r\n]*", " ", heartbeat_sql, flags=re.DOTALL)
                 event_match = re.search(
                     r"\bevent_key\s*=\s*\$(\d+)", heartbeat_sql, re.IGNORECASE
                 )
@@ -9144,15 +9626,25 @@ def validate_generated_project(
                     if owner_match is not None and len(node.args) > int(owner_match.group(1))
                     else None
                 )
+                heartbeat_set_match = re.search(
+                    r"\bset\b(.*?)(?:\bwhere\b)",
+                    heartbeat_sql,
+                    re.IGNORECASE | re.DOTALL,
+                )
                 if (
                     heartbeat_sql
                     and re.search(r"\bupdate\s+processing_checkpoints\b", heartbeat_sql, re.IGNORECASE)
-                    and re.search(r"\bset\b[^;]*\blease_until\s*=", heartbeat_sql, re.IGNORECASE)
+                    and heartbeat_set_match is not None
+                    and re.search(
+                        r"\blease_until\s*=\s*clock_timestamp\s*\(\s*\)\s*\+",
+                        heartbeat_set_match.group(1),
+                        re.IGNORECASE,
+                    )
                     and event_match is not None
                     and owner_match is not None
                     and re.search(r"\bstate\s*=\s*'processing'", heartbeat_sql, re.IGNORECASE)
                     and re.search(r"\blease_until\s*>\s*clock_timestamp\s*\(\s*\)", heartbeat_sql, re.IGNORECASE)
-                    and re.search(r"\breturning\s+event_key\b", heartbeat_sql, re.IGNORECASE)
+                     and re.search(r"\breturning\s+event_key\b", heartbeat_sql, re.IGNORECASE)
                 ):
                     heartbeat_has_fenced_update = True
                     heartbeat_sql_binds_event_and_owner = (
@@ -9167,14 +9659,23 @@ def validate_generated_project(
                         break
         processor_starts_heartbeat = False
         processor_starts_heartbeat_for_claimed_event = False
+        processor_starts_heartbeat_after_claim = False
         if checkpoint_processor is not None:
+            processor_nodes_for_heartbeat = list(reachable_executable_nodes(checkpoint_processor))
+            # Reuse the already validated atomic-claim locations. A second,
+            # weaker SQL parser here can reject valid parameterized/aliased
+            # connection calls and drift from the canonical claim contract.
+            claim_call_lines = checkpoint_claim_lines
+            claim_guard_lines_for_heartbeat = [
+                line for line in checkpoint_claim_guard_lines
+            ]
             expected_claim_owner = (
                 checkpoint_claim_owner_values[0].id
                 if checkpoint_claim_owner_values
                 and isinstance(checkpoint_claim_owner_values[0], ast.Name)
                 else None
             )
-            for node in reachable_executable_nodes(checkpoint_processor):
+            for node in processor_nodes_for_heartbeat:
                 if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute) or node.func.attr != "create_task":
                     continue
                 for child in ast.walk(node):
@@ -9201,6 +9702,11 @@ def validate_generated_project(
                         and lost_argument.id == "lease_lost"
                     ):
                         processor_starts_heartbeat_for_claimed_event = True
+                        if claim_call_lines and claim_guard_lines_for_heartbeat:
+                            processor_starts_heartbeat_after_claim = (
+                                node.lineno > max(claim_call_lines)
+                                and node.lineno > max(claim_guard_lines_for_heartbeat)
+                            )
                         break
                 if processor_starts_heartbeat_for_claimed_event:
                     break
@@ -9242,19 +9748,60 @@ def validate_generated_project(
                 ):
                     processor_stops_heartbeat = True
                     break
+        # A heartbeat can signal lease loss after a transient database error
+        # even while the old lease has not expired yet. The processor must
+        # observe that signal inside its write transaction before inserting
+        # a lead; the fenced SQL remains the final race-safe protection.
+        processor_aborts_after_lease_loss = False
+        if checkpoint_processor is not None and processor_lead_insert_line is not None:
+            for transaction_node in processor_nodes_for_heartbeat:
+                if not isinstance(transaction_node, (ast.With, ast.AsyncWith)):
+                    continue
+                if not any(
+                    isinstance(item.context_expr, ast.Call)
+                    and isinstance(item.context_expr.func, ast.Attribute)
+                    and item.context_expr.func.attr == "transaction"
+                    for item in transaction_node.items
+                ):
+                    continue
+                for guard_node in reachable_executable_nodes(transaction_node):
+                    if not (
+                        isinstance(guard_node, ast.If)
+                        and isinstance(guard_node.test, ast.Call)
+                        and isinstance(guard_node.test.func, ast.Attribute)
+                        and guard_node.test.func.attr == "is_set"
+                        and isinstance(guard_node.test.func.value, ast.Name)
+                        and guard_node.test.func.value.id == "lease_lost"
+                    ):
+                        continue
+                    guard_body_nodes = reachable_executable_nodes(
+                        ast.AsyncFunctionDef(body=guard_node.body)
+                    )
+                    if (
+                        guard_node.lineno < processor_lead_insert_line
+                        and any(isinstance(child, ast.Raise) for child in guard_body_nodes)
+                    ):
+                        processor_aborts_after_lease_loss = True
+                        break
+                if processor_aborts_after_lease_loss:
+                    break
+
         if checkpoint_processor_exists and not (
             heartbeat_function is not None
             and heartbeat_has_loop
             and heartbeat_has_sleep
+            and heartbeat_sleep_within_safe_window
             and heartbeat_has_fenced_update
             and heartbeat_sql_binds_event_and_owner
             and heartbeat_checks_lost_lease
             and processor_starts_heartbeat_for_claimed_event
+            and processor_starts_heartbeat_after_claim
             and heartbeat_handles_errors
             and heartbeat_signals_loss
             and processor_starts_heartbeat
             and processor_stops_heartbeat
             and processor_awaits_heartbeat_cleanup
+            and processor_aborts_after_lease_loss
         ):
             errors.append(
                 "Bot 2 має запускати періодичне поновлення lease через renew_checkpoint_lease(): heartbeat повинен циклічно поновлювати lease, перевіряти RETURNING і сигналізувати про втрату lease також при помилках БД, запускатися після захоплення та скасовуватися та очікувати завершення у finally."
@@ -9334,6 +9881,116 @@ def validate_generated_project(
             for node in ast.walk(main_tree_for_storage)
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
         }
+
+        # Check that Bot 2's durable checkpoint helpers are actually wired
+        # into startup, message ingestion, and recovery—not merely defined.
+        # Ensure the PostgreSQL pool returned by the connection factory is
+        # retained in the module scope used by message, recovery, and lease
+        # helpers. Merely awaiting connect_database() and discarding its
+        # return value leaves every later pool access uninitialized.
+        database_pool_initializers = []
+        for initializer_name, initializer_node in storage_functions.items():
+            initializer_pool_names = set()
+            initializer_globals = {
+                name
+                for statement in reachable_executable_nodes(initializer_node)
+                if isinstance(statement, ast.Global)
+                for name in statement.names
+            }
+            for initializer_statement in reachable_executable_nodes(initializer_node):
+                if not isinstance(initializer_statement, (ast.Assign, ast.AnnAssign)):
+                    continue
+                initializer_value = initializer_statement.value
+                if not any(
+                    isinstance(child, ast.Call)
+                    and isinstance(child.func, ast.Attribute)
+                    and child.func.attr == "create_pool"
+                    for child in ast.walk(initializer_value)
+                ):
+                    continue
+                targets = (
+                    initializer_statement.targets
+                    if isinstance(initializer_statement, ast.Assign)
+                    else [initializer_statement.target]
+                )
+                initializer_pool_names.update(
+                    target.id for target in targets if isinstance(target, ast.Name)
+                )
+            if initializer_pool_names:
+                database_pool_initializers.append(
+                    (initializer_name, initializer_pool_names, initializer_globals)
+                )
+
+        database_pool_is_retained = False
+        for initializer_name, pool_names, initializer_globals in database_pool_initializers:
+            if pool_names & initializer_globals:
+                database_pool_is_retained = True
+                break
+            main_initializer = storage_functions.get("main")
+            if main_initializer is None:
+                continue
+            main_globals = {
+                name
+                for statement in reachable_executable_nodes(main_initializer)
+                if isinstance(statement, ast.Global)
+                for name in statement.names
+            }
+            for assignment in reachable_executable_nodes(main_initializer):
+                if not isinstance(assignment, (ast.Assign, ast.AnnAssign)):
+                    continue
+                value = assignment.value
+                if not (
+                    isinstance(value, ast.Await)
+                    and isinstance(value.value, ast.Call)
+                    and isinstance(value.value.func, ast.Name)
+                    and value.value.func.id == initializer_name
+                ):
+                    continue
+                targets = assignment.targets if isinstance(assignment, ast.Assign) else [assignment.target]
+                assigned_names = {
+                    target.id for target in targets if isinstance(target, ast.Name)
+                }
+                if assigned_names & pool_names & main_globals:
+                    database_pool_is_retained = True
+                    break
+            if database_pool_is_retained:
+                break
+        if database_pool_initializers and not database_pool_is_retained:
+            errors.append(
+                "Bot 2 має зберігати створений PostgreSQL pool у спільній змінній: "
+                "connect_database() не може повертати pool, який main() просто відкидає."
+            )
+
+        def awaited_function_calls(function_node):
+            # Count only awaits in reachable executable code. A dead branch
+            # such as "if False: await process_checkpoint(...)" must not
+            # satisfy a required checkpoint pipeline edge.
+            return {
+                node.value.func.id
+                for node in reachable_executable_nodes(function_node)
+                if isinstance(node, ast.Await)
+                and isinstance(node.value, ast.Call)
+                and isinstance(node.value.func, ast.Name)
+            }
+
+        top_level_function_nodes = {
+            node.name: node
+            for node in main_tree_for_storage.body
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        }
+        required_pipeline_edges = (
+            ("main", "recover_incomplete_checkpoints", "startup recovery"),
+            ("on_message", "persist_message_and_checkpoint", "message checkpoint persistence"),
+            ("persist_message_and_checkpoint", "process_checkpoint", "checkpoint processing"),
+            ("recover_incomplete_checkpoints", "process_checkpoint", "checkpoint replay"),
+        )
+        for caller_name, callee_name, label in required_pipeline_edges:
+            caller_node = top_level_function_nodes.get(caller_name)
+            if caller_node is None or callee_name not in awaited_function_calls(caller_node):
+                errors.append(
+                    f"Bot 2 має реально з'єднувати {label}: "
+                    f"{caller_name}() має викликати {callee_name}()."
+                )
         self_test_helpers = {
             "test_lead_classification": "classify_lead",
             "test_deduplication": "is_duplicate_lead_key",

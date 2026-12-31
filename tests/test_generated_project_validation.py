@@ -92,6 +92,7 @@ async def main():
     await start_health_server()
     await bot.start(os.getenv("DISCORD_TOKEN"))
 
+
 if __name__ == "__main__":
     if "--self-test" in sys.argv:
         run_self_tests()
@@ -226,8 +227,8 @@ class GeneratedProjectValidationTests(unittest.TestCase):
                 "async def persist_review_decision(interaction):\n"
                 "    await pool.execute('UPDATE leads SET status = $1, review_decision = $2, reviewed_by = $3 WHERE lead_id = $4', 'reviewed', 'approved', str(interaction.user.id), 'fixture')\n"
                 "async def recover_incomplete_checkpoints():\n"
-                "    async with pool.acquire() as connection:\n"
-                "        pending = await connection.fetch(\"SELECT event_key, guild_id, channel_id, message_id, content FROM processing_checkpoints WHERE state IN ('pending', 'processing')\")\n"
+                "    pending = await pool.fetch(\"SELECT event_key, guild_id, channel_id, message_id, content FROM processing_checkpoints WHERE state = 'pending' OR (state = 'processing' AND (lease_until IS NULL OR lease_until <= clock_timestamp()))\")\n"
+                "    if pending:\n"
                 "        for checkpoint in pending:\n"
                 "            await process_checkpoint(checkpoint)\n"
                 "async def renew_checkpoint_lease(event_key, worker_id, lease_lost):\n"
@@ -284,9 +285,196 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         if database_driver == "asyncpg":
             files["main.py"] = files["main.py"].replace(
                 "async def main():\n",
-                "async def main():\n    await connect_database()\n    await recover_incomplete_checkpoints()\n",
+                "async def main():\n    global pool\n    pool = await connect_database()\n    await recover_incomplete_checkpoints()\n    recovery_task = asyncio.create_task(recover_checkpoint_loop())\n",
+            )
+            files["main.py"] = files["main.py"].replace(
+                '    await bot.start(os.getenv("DISCORD_TOKEN"))',
+                '    try:\n'
+                '        await bot.start(os.getenv("DISCORD_TOKEN"))\n'
+                '    finally:\n'
+                '        recovery_task.cancel()\n'
+                '        try:\n'
+                '            await recovery_task\n'
+                '        except asyncio.CancelledError:\n'
+                '            pass',
+                1,
+            )
+            files["main.py"] = files["main.py"].replace(
+                'if __name__ == "__main__":',
+                "async def recover_checkpoint_loop():\n"
+                "    while True:\n"
+                "        await asyncio.sleep(30)\n"
+                "        try:\n"
+                "            await recover_incomplete_checkpoints()\n"
+                "        except Exception:\n"
+                "            logger.exception('checkpoint recovery sweep failed')\n\n"
+                'if __name__ == "__main__":',
+                1,
             )
         return files
+
+    def test_bot2_rejects_recovery_task_without_shutdown_cancellation(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "        recovery_task.cancel()\n",
+            "",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("скасовувати recovery_task і await-ити її у finally" in error for error in errors))
+
+    def test_bot2_rejects_recovery_task_without_shutdown_await(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "            await recovery_task\n",
+            "            pass # await removed\n",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("скасовувати recovery_task і await-ити її у finally" in error for error in errors))
+
+    def test_bot2_rejects_recovery_task_without_cancelled_error_handling(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "            await recovery_task\n        except asyncio.CancelledError:",
+            "            await recovery_task\n        except RuntimeError:",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("скасовувати recovery_task і await-ити її у finally" in error for error in errors))
+
+    def test_bot2_rejects_recovery_delay_only_on_error_path(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "async def recover_checkpoint_loop():\n"
+            "    while True:\n"
+            "        await asyncio.sleep(30)\n",
+            "async def recover_checkpoint_loop():\n"
+            "    while True:\n",
+            1,
+        ).replace(
+            "        except Exception:\n"
+            "            logger.exception('checkpoint recovery sweep failed')\n",
+            "        except Exception:\n"
+            "            await asyncio.sleep(30)\n"
+            "            logger.exception('checkpoint recovery sweep failed')\n",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(
+            any("фоновий recovery loop" in error for error in errors),
+            msg=repr(errors),
+        )
+
+    def test_bot2_rejects_recovery_loop_with_unsafe_sleep_interval(self):
+        for delay in ("0", "3600"):
+            with self.subTest(delay=delay):
+                files = self.bot2_files("asyncpg")
+                files["main.py"] = files["main.py"].replace(
+                    "async def recover_checkpoint_loop():\n"
+                    "    while True:\n"
+                    "        await asyncio.sleep(30)",
+                    "async def recover_checkpoint_loop():\n"
+                    "    while True:\n"
+                    f"        await asyncio.sleep({delay})",
+                    1,
+                )
+                errors = validate_generated_project(files, bot2=True, require_discord=True)
+                self.assertTrue(
+                    any("фоновий recovery loop" in error for error in errors),
+                    msg=repr(errors),
+                )
+
+    def test_bot2_rejects_recovery_loop_without_sweep_error_handling(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "async def recover_checkpoint_loop():\n"
+            "    while True:\n"
+            "        await asyncio.sleep(30)\n"
+            "        try:\n"
+            "            await recover_incomplete_checkpoints()\n"
+            "        except Exception:\n"
+            "            logger.exception('checkpoint recovery sweep failed')\n",
+            "async def recover_checkpoint_loop():\n"
+            "    while True:\n"
+            "        await asyncio.sleep(30)\n"
+            "        await recover_incomplete_checkpoints()\n",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(
+            any("перехоплювати Exception навколо кожного recovery sweep" in error for error in errors),
+            msg=repr(errors),
+        )
+
+    def test_bot2_rejects_recovery_sweep_handler_that_exits_retry_loop(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "        except Exception:\n"
+            "            logger.exception('checkpoint recovery sweep failed')\n",
+            "        except Exception:\n"
+            "            logger.exception('checkpoint recovery sweep failed')\n"
+            "            return\n",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(
+            any("перехоплювати Exception навколо кожного recovery sweep" in error for error in errors),
+            msg=repr(errors),
+        )
+
+    def test_bot2_rejects_nested_return_in_recovery_sweep_handler(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "            logger.exception('checkpoint recovery sweep failed')",
+            "            if should_stop:\n"
+            "                return\n"
+            "            logger.exception('checkpoint recovery sweep failed')",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(
+            any("перехоплювати Exception навколо кожного recovery sweep" in error for error in errors),
+            msg=repr(errors),
+        )
+
+    def test_bot2_rejects_unrelated_exception_handler_for_recovery_sweep(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "        try:\n"
+            "            await recover_incomplete_checkpoints()\n"
+            "        except Exception:\n"
+            "            logger.exception('checkpoint recovery sweep failed')\n",
+            "        try:\n"
+            "            await asyncio.sleep(0)\n"
+            "        except Exception:\n"
+            "            logger.exception('unrelated operation failed')\n"
+            "        await recover_incomplete_checkpoints()\n",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(
+            any("перехоплювати Exception навколо кожного recovery sweep" in error for error in errors),
+            msg=repr(errors),
+        )
+
+    def test_bot2_requires_background_retry_for_live_checkpoint_leases(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "async def recover_checkpoint_loop():\n"
+            "    while True:\n"
+            "        await asyncio.sleep(30)\n"
+            "        try:\n"
+            "            await recover_incomplete_checkpoints()\n"
+            "        except Exception:\n"
+            "            logger.exception('checkpoint recovery sweep failed')\n",
+            "",
+        ).replace(
+            "    recovery_task = asyncio.create_task(recover_checkpoint_loop())\n",
+            "",
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("фоновий recovery loop" in error for error in errors))
 
     def test_rejects_regular_discord_bot_without_self_tests(self):
         files = self.valid_files()
@@ -385,6 +573,23 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         self.assertTrue(any("asyncio.run(main())" in error for error in errors))
 
 
+    def test_bot2_rejects_discarded_database_pool_and_accepts_global_assignment(self):
+        files = self.bot2_files("asyncpg")
+        message = "connect_database() не може повертати pool, який main() просто відкидає"
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertFalse(any(message in error for error in errors), msg=repr(errors))
+
+        files["main.py"] = files["main.py"].replace(
+            "async def main():\n"
+            "    global pool\n"
+            "    pool = await connect_database()\n",
+            "async def main():\n"
+            "    await connect_database()\n",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any(message in error for error in errors), msg=repr(errors))
+
     def test_bot2_rejects_sqlite_as_the_only_production_storage(self):
         errors = validate_generated_project(
             self.bot2_files("sqlite3"),
@@ -475,9 +680,9 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "",
             1,
         ).replace(
-            '    await bot.start(os.getenv("DISCORD_TOKEN"))\n',
-            '    await bot.start(os.getenv("DISCORD_TOKEN"))\n'
-            "    await recover_incomplete_checkpoints()\n",
+            '        await bot.start(os.getenv("DISCORD_TOKEN"))\n',
+            '        await bot.start(os.getenv("DISCORD_TOKEN"))\n'
+            "        await recover_incomplete_checkpoints()\n",
             1,
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
@@ -488,9 +693,10 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         files["main.py"] = files["main.py"].replace(
             "    await recover_incomplete_checkpoints()\n",
             "",
+            1,
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
-        self.assertTrue(any("main() має викликати recover_incomplete_checkpoints()" in error for error in errors))
+        self.assertTrue(any("main() має викликати recover_incomplete_checkpoints()" in error for error in errors), msg=repr(errors))
 
     def test_bot2_rejects_missing_checkpoint_processor_function(self):
         files = self.bot2_files("asyncpg")
@@ -554,6 +760,34 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         errors = validate_generated_project(files, bot2=True, require_discord=True)
         self.assertTrue(any("атомарно захоплювати" in error for error in errors))
 
+    def test_bot2_rejects_checkpoint_claim_without_parenthesized_lease_guard(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "AND (lease_until IS NULL OR lease_until < clock_timestamp())",
+            "AND lease_until IS NULL OR lease_until < clock_timestamp()",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(
+            any("має атомарно захоплювати pending або прострочену processing-контрольну точку" in error for error in errors),
+            msg=repr(errors),
+        )
+
+    def test_bot2_rejects_checkpoint_claim_with_tautological_lease_guard(self):
+        for bypass in ("OR TRUE", "OR 1 = 1", "OR 'x' = 'x'", "OR 2 > 1"):
+            with self.subTest(bypass=bypass):
+                files = self.bot2_files("asyncpg")
+                files["main.py"] = files["main.py"].replace(
+                    "(lease_until IS NULL OR lease_until < clock_timestamp())",
+                    f"(lease_until IS NULL OR lease_until < clock_timestamp() {bypass})",
+                    1,
+                )
+                errors = validate_generated_project(files, bot2=True, require_discord=True)
+                self.assertTrue(
+                    any("має атомарно захоплювати pending або прострочену processing-контрольну точку" in error for error in errors),
+                    msg=repr(errors),
+                )
+
     def test_bot2_rejects_checkpoint_processor_that_ignores_failed_claim(self):
         files = self.bot2_files("asyncpg")
         lines = files["main.py"].splitlines(keepends=True)
@@ -572,6 +806,60 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
         self.assertTrue(any("очікувати завершення" in error for error in errors))
+
+    def test_bot2_rejects_heartbeat_exception_handler_that_only_defines_nested_signal(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "        except Exception:\n"
+            "            lease_lost.set()\n"
+            "            return\n",
+            "        except Exception:\n"
+            "            def unused_signal():\n"
+            "                lease_lost.set()\n"
+            "            return\n",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(
+            any("періодичне поновлення lease" in error for error in errors),
+            msg=repr(errors),
+        )
+
+    def test_bot2_rejects_renewal_loss_check_that_only_defines_nested_signal(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "        if renewed is None:\n"
+            "            lease_lost.set()\n"
+            "            return\n",
+            "        if renewed is None:\n"
+            "            def unused_signal():\n"
+            "                lease_lost.set()\n"
+            "            return\n",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(
+            any("періодичне поновлення lease" in error for error in errors),
+            msg=repr(errors),
+        )
+
+    def test_bot2_rejects_heartbeat_exception_signal_in_unreachable_branch(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "        except Exception:\n"
+            "            lease_lost.set()\n"
+            "            return\n",
+            "        except Exception:\n"
+            "            if False:\n"
+            "                lease_lost.set()\n"
+            "            return\n",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(
+            any("періодичне поновлення lease" in error for error in errors),
+            msg=repr(errors),
+        )
 
     def test_bot2_rejects_heartbeat_with_wrong_event_key_sql_argument(self):
         files = self.bot2_files("asyncpg")
@@ -602,6 +890,84 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
         self.assertTrue(any("періодичне поновлення lease" in error for error in errors))
+
+    def test_bot2_rejects_unawaited_heartbeat_renewal(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "renewed = await pool.fetchrow(\"UPDATE processing_checkpoints",
+            "renewed = pool.fetchrow(\"UPDATE processing_checkpoints",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(
+            any("періодичне поновлення lease" in error for error in errors),
+            msg=repr(errors),
+        )
+
+    def test_bot2_rejects_unawaited_heartbeat_sleep(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "        await asyncio.sleep(30)\n",
+            "        asyncio.sleep(30)\n",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(
+            any("періодичне поновлення lease" in error for error in errors),
+            msg=repr(errors),
+        )
+
+    def test_bot2_rejects_heartbeat_delay_only_on_error_path(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "        await asyncio.sleep(30)\n",
+            "",
+            1,
+        ).replace(
+            "        except Exception:\n"
+            "            lease_lost.set()\n"
+            "            return\n",
+            "        except Exception:\n"
+            "            lease_lost.set()\n"
+            "            await asyncio.sleep(30)\n"
+            "            return\n",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(
+            any("періодичне поновлення lease" in error for error in errors),
+            msg=repr(errors),
+        )
+
+    def test_bot2_rejects_heartbeat_interval_that_can_outlive_lease(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "async def renew_checkpoint_lease(event_key, worker_id, lease_lost):\n"
+            "    while True:\n"
+            "        await asyncio.sleep(30)",
+            "async def renew_checkpoint_lease(event_key, worker_id, lease_lost):\n"
+            "    while True:\n"
+            "        await asyncio.sleep(180)",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(
+            any("періодичне поновлення lease" in error for error in errors),
+            msg=repr(errors),
+        )
+
+    def test_bot2_rejects_heartbeat_without_extending_lease_in_set_clause(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "SET lease_until = clock_timestamp() + INTERVAL '2 minutes'",
+            "SET state = 'processing'",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(
+            any("періодичне поновлення lease" in error for error in errors),
+            msg=repr(errors),
+        )
 
     def test_bot2_rejects_heartbeat_that_does_not_return_updated_row(self):
         files = self.bot2_files("asyncpg")
@@ -635,6 +1001,87 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
         self.assertTrue(any("унікальний worker_id" in error for error in errors))
+
+    def test_bot2_rejects_checkpoint_claim_lease_guard_hidden_in_sql_comment(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "(lease_until IS NULL OR lease_until < clock_timestamp())",
+            "/* lease_until IS NULL OR lease_until < clock_timestamp() */ TRUE",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("атомарно захоплювати" in error for error in errors), msg=repr(errors))
+
+    def test_bot2_rejects_checkpoint_completion_fence_hidden_in_sql_comment(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "state = 'processed' WHERE event_key = $1 AND state = 'processing' AND lease_owner = $2 AND lease_until > clock_timestamp() RETURNING event_key",
+            "state = 'processed' WHERE event_key = $1 AND state = 'processing' AND lease_owner = $2 /* AND lease_until > clock_timestamp() */ TRUE RETURNING event_key",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(
+            any("чинного lease" in error or "одній транзакції" in error or "clock_timestamp()" in error for error in errors),
+            msg=repr(errors),
+        )
+
+    def test_bot2_rejects_checkpoint_claim_without_assigning_new_owner(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "lease_owner = $2, ",
+            "",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("атомарно захоплювати" in error for error in errors))
+
+    def test_bot2_rejects_checkpoint_claim_without_extending_lease(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            ", lease_until = clock_timestamp() + INTERVAL '2 minutes'",
+            "",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("атомарно захоплювати" in error for error in errors))
+
+    def test_bot2_rejects_unawaited_lead_insert_inside_transaction(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "await connection.execute(\"INSERT INTO leads",
+            "connection.execute(\"INSERT INTO leads",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(
+            any("одній транзакції" in error for error in errors),
+            msg=repr(errors),
+        )
+
+    def test_bot2_rejects_lead_insert_on_connection_outside_transaction(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "await connection.execute(\"INSERT INTO leads",
+            "await pool.execute(\"INSERT INTO leads",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(
+            any("одній транзакції" in error for error in errors),
+            msg=repr(errors),
+        )
+
+    def test_bot2_rejects_lead_insert_hidden_in_dead_transaction_branch(self):
+        files = self.bot2_files("asyncpg")
+        lines = files["main.py"].splitlines(keepends=True)
+        index = next(i for i, line in enumerate(lines) if "INSERT INTO leads" in line)
+        lines[index] = "                    if False:" + chr(10) + "    " + lines[index]
+        files["main.py"] = "".join(lines)
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(
+            any("одній транзакції" in error or "реальне збереження лідів" in error for error in errors),
+            msg=repr(errors),
+        )
 
     def test_bot2_rejects_checkpoint_completion_not_atomic_with_lead(self):
         files = self.bot2_files("asyncpg")
@@ -717,6 +1164,16 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         errors = validate_generated_project(files, bot2=True, require_discord=True)
         self.assertTrue(any("той самий параметр lease_owner" in error for error in errors))
 
+    def test_bot2_rejects_heartbeat_lease_fence_hidden_in_sql_comment(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "AND lease_until > clock_timestamp() RETURNING event_key",
+            "/* AND lease_until > clock_timestamp() */ TRUE RETURNING event_key",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("renew_checkpoint_lease" in error for error in errors), msg=repr(errors))
+
     def test_bot2_rejects_heartbeat_that_renews_an_expired_lease(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
@@ -764,9 +1221,14 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         files["main.py"] = files["main.py"].replace(
             "    await recover_incomplete_checkpoints()\n",
             "",
+            1,
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
-        self.assertTrue(any("незавершені processing_checkpoints" in error for error in errors))
+        self.assertTrue(any(
+            "main() має await-ити recover_incomplete_checkpoints()" in error
+            or "main() має викликати recover_incomplete_checkpoints()" in error
+            for error in errors
+        ), msg=repr(errors))
 
     def test_bot2_rejects_checkpoint_schema_without_recoverable_payload(self):
         files = self.bot2_files("asyncpg")
@@ -1015,8 +1477,9 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_bot2_rejects_unreachable_postgres_schema_initialization(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
-            "    await connect_database()\n",
-            "",
+            "    pool = await connect_database()\n",
+            "    pool = await asyncpg.create_pool(DATABASE_URL)\n",
+            1,
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
         self.assertTrue(any("схему PostgreSQL" in error for error in errors))
@@ -1381,6 +1844,71 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
         self.assertTrue(any("slash-команда модерації" in error for error in errors))
+
+    def test_bot2_nested_same_name_helper_cannot_shadow_unsafe_kick_command(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] += (
+            "\n@bot.tree.command(name='kick')\n"
+            "async def kick(interaction, member):\n"
+            "    await member.kick()\n"
+            "\ndef unrelated_wrapper():\n"
+            "    async def kick(interaction, member):\n"
+            "        if interaction.user.guild_permissions.kick_members:\n"
+            "            await member.kick()\n"
+            "    return kick\n"
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(
+            any("Команда /kick не має повного захисту" in error for error in errors),
+            msg=repr(errors),
+        )
+
+    def test_bot2_cog_kick_method_is_included_in_moderation_validation(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] += (
+            "\nclass ModerationCog:\n"
+            "    @app_commands.command(name='kick')\n"
+            "    async def kick(self, interaction, member):\n"
+            "        await member.kick()\n"
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(
+            any("Команда /kick не має повного захисту" in error for error in errors),
+            msg=repr(errors),
+        )
+
+    def test_bot2_unban_nested_helper_cannot_supply_ban_existence_check(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] += (
+            "\n@bot.tree.command(name='unban')\n"
+            "async def unban(interaction, user):\n"
+            "    await interaction.guild.unban(user)\n"
+            "    async def unused_check():\n"
+            "        await interaction.guild.fetch_ban(user)\n"
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(
+            any("Команда /unban має перевіряти існування бану" in error for error in errors),
+            msg=repr(errors),
+        )
+
+    def test_bot2_clear_nested_helper_cannot_supply_input_and_permission_guards(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] += (
+            "\n@bot.tree.command(name='clear')\n"
+            "async def clear(interaction, count):\n"
+            "    await interaction.channel.purge(limit=count)\n"
+            "    async def unused_guard():\n"
+            "        if count < 1 or count > 100:\n"
+            "            raise ValueError('bad count')\n"
+            "        if not interaction.user.guild_permissions.manage_messages:\n"
+            "            raise PermissionError()\n"
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(
+            any("Команда /clear має перевіряти межі кількості 1–100" in error for error in errors),
+            msg=repr(errors),
+        )
 
     def test_bot2_rejects_an_unprotected_second_moderation_command(self):
         files = self.bot2_files("asyncpg")
@@ -2661,6 +3189,449 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         errors = validate_generated_project(files, bot2=True, require_discord=True)
         self.assertTrue(
             any("dedupe_key" in error for error in errors),
+            msg=repr(errors),
+        )
+
+
+    def test_bot2_rejects_recovery_query_that_scans_active_leases(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            " OR (state = 'processing' AND (lease_until IS NULL OR lease_until <= clock_timestamp()))",
+            " OR state = 'processing'",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(
+            any("лише processing checkpoint із відсутньою або простроченою lease" in error for error in errors),
+            msg=repr(errors),
+        )
+
+    def test_bot2_rejects_recovery_query_that_bypasses_expired_lease_filter(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "AND (lease_until IS NULL OR lease_until <= clock_timestamp()))",
+            "AND (lease_until IS NULL OR lease_until <= clock_timestamp())) OR state = 'processing'",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(
+            any("лише processing checkpoint із відсутньою або простроченою lease" in error for error in errors),
+            msg=repr(errors),
+        )
+
+
+    def test_bot2_rejects_recovery_lease_filter_hidden_in_sql_comment(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "(lease_until IS NULL OR lease_until <= clock_timestamp())",
+            "/* lease_until IS NULL OR lease_until <= clock_timestamp() */ TRUE",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(
+            any("лише processing checkpoint із відсутньою або простроченою lease" in error for error in errors),
+            msg=repr(errors),
+        )
+
+    def test_bot2_rejects_recovery_holding_pool_connection_during_replay(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "    pending = await pool.fetch(\"SELECT event_key, guild_id, channel_id, message_id, content FROM processing_checkpoints WHERE state = 'pending' OR (state = 'processing' AND (lease_until IS NULL OR lease_until <= clock_timestamp()))\")\n"
+            "    if pending:\n"
+            "        for checkpoint in pending:\n"
+            "            await process_checkpoint(checkpoint)\n",
+            "    async with pool.acquire() as connection:\n"
+            "        pending = await connection.fetch(\"SELECT event_key, guild_id, channel_id, message_id, content FROM processing_checkpoints WHERE state = 'pending' OR (state = 'processing' AND (lease_until IS NULL OR lease_until <= clock_timestamp()))\")\n"
+            "        if pending:\n"
+            "            for checkpoint in pending:\n"
+            "                await process_checkpoint(checkpoint)\n",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(
+            any("не повинна утримувати pool.acquire()" in error for error in errors),
+            msg=repr(errors),
+        )
+    def test_bot2_rejects_recovery_holding_pool_connection_through_helper(self):
+        files = self.bot2_files("asyncpg")
+        old = (
+            "async def recover_incomplete_checkpoints():\n"
+            "    pending = await pool.fetch(\"SELECT event_key, guild_id, channel_id, message_id, content FROM processing_checkpoints WHERE state = 'pending' OR (state = 'processing' AND (lease_until IS NULL OR lease_until <= clock_timestamp()))\")\n"
+            "    if pending:\n"
+            "        for checkpoint in pending:\n"
+            "            await process_checkpoint(checkpoint)\n"
+        )
+        new = (
+            "async def replay_pending_checkpoints(pending):\n"
+            "    for checkpoint in pending:\n"
+            "        await process_checkpoint(checkpoint)\n"
+            "async def recover_incomplete_checkpoints():\n"
+            "    async with pool.acquire() as connection:\n"
+            "        pending = await connection.fetch(\"SELECT event_key, guild_id, channel_id, message_id, content FROM processing_checkpoints WHERE state = 'pending' OR (state = 'processing' AND (lease_until IS NULL OR lease_until <= clock_timestamp()))\")\n"
+            "        await replay_pending_checkpoints(pending)\n"
+        )
+        self.assertIn(old, files["main.py"])
+        files["main.py"] = files["main.py"].replace(old, new, 1)
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(
+            any("не повинна утримувати pool.acquire()" in error for error in errors),
+            msg=repr(errors),
+        )
+
+
+    def test_bot2_rejects_recovery_holding_aliased_pool_connection_during_replay(self):
+        files = self.bot2_files("asyncpg")
+        old = (
+            "async def recover_incomplete_checkpoints():\n"
+            "    pending = await pool.fetch(\"SELECT event_key, guild_id, channel_id, message_id, content FROM processing_checkpoints WHERE state = 'pending' OR (state = 'processing' AND (lease_until IS NULL OR lease_until <= clock_timestamp()))\")\n"
+            "    if pending:\n"
+            "        for checkpoint in pending:\n"
+            "            await process_checkpoint(checkpoint)\n"
+        )
+        new = (
+            "async def recover_incomplete_checkpoints():\n"
+            "    database_pool = pool\n"
+            "    async with database_pool.acquire() as connection:\n"
+            "        pending = await connection.fetch(\"SELECT event_key, guild_id, channel_id, message_id, content FROM processing_checkpoints WHERE state = 'pending' OR (state = 'processing' AND (lease_until IS NULL OR lease_until <= clock_timestamp()))\")\n"
+            "        if pending:\n"
+            "            for checkpoint in pending:\n"
+            "                await process_checkpoint(checkpoint)\n"
+        )
+        self.assertIn(old, files["main.py"])
+        files["main.py"] = files["main.py"].replace(old, new, 1)
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(
+            any("не повинна утримувати pool.acquire()" in error for error in errors),
+            msg=repr(errors),
+        )
+
+
+    def test_bot2_rejects_recovery_not_wired_into_startup(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "    await recover_incomplete_checkpoints()\n",
+            "",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any(
+            "main() має викликати recover_incomplete_checkpoints()" in error
+            for error in errors
+        ), msg=repr(errors))
+
+    def test_bot2_rejects_unawaited_checkpoint_claim(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "claim = await pool.fetchrow(\"UPDATE processing_checkpoints",
+            "claim = pool.fetchrow(\"UPDATE processing_checkpoints",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(
+            any("атомарно захоплювати pending" in error for error in errors),
+            msg=repr(errors),
+        )
+
+    def test_bot2_rejects_unawaited_checkpoint_completion(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "completed = await connection.fetchrow(\"UPDATE processing_checkpoints",
+            "completed = connection.fetchrow(\"UPDATE processing_checkpoints",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(
+            any("позначати контрольну точку як processed/completed" in error for error in errors),
+            msg=repr(errors),
+        )
+
+    def test_bot2_rejects_unawaited_checkpoint_insert_in_persistence_transaction(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "await connection.execute(\"INSERT INTO processing_checkpoints",
+            "connection.execute(\"INSERT INTO processing_checkpoints",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(
+            any("payload повідомлення й pending checkpoint" in error for error in errors),
+            msg=repr(errors),
+        )
+
+    def test_bot2_rejects_message_handler_without_checkpoint_persistence(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "    await persist_message_and_checkpoint(message)\n",
+            "",
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any(
+            "on_message() має викликати persist_message_and_checkpoint()" in error
+            for error in errors
+        ))
+
+    def test_bot2_rejects_persistence_without_processing_checkpoint(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "    await process_checkpoint({'event_key': str(message.id)",
+            "    pass # checkpoint processing removed",
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any(
+            "persist_message_and_checkpoint() має викликати process_checkpoint()" in error
+            for error in errors
+        ))
+
+    def test_bot2_rejects_unawaited_message_checkpoint_persistence(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "await persist_message_and_checkpoint(message)",
+            "persist_message_and_checkpoint(message)",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any(
+            "on_message() має викликати persist_message_and_checkpoint()" in error
+            for error in errors
+        ))
+
+    def test_bot2_rejects_unawaited_checkpoint_processing(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "await process_checkpoint({'event_key': str(message.id)",
+            "process_checkpoint({'event_key': str(message.id)",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any(
+            "persist_message_and_checkpoint() має викликати process_checkpoint()" in error
+            for error in errors
+        ))
+
+    def test_bot2_rejects_unawaited_recovery_replay(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "await process_checkpoint(checkpoint)",
+            "process_checkpoint(checkpoint)",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any(
+            "recover_incomplete_checkpoints() має викликати process_checkpoint()" in error
+            for error in errors
+        ))
+
+    def test_bot2_rejects_recovery_without_replaying_checkpoints(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "            await process_checkpoint(checkpoint)\n",
+            "            pass # checkpoint replay removed\n",
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any(
+            "recover_incomplete_checkpoints() має викликати process_checkpoint()" in error
+            for error in errors
+        ))
+
+
+    def test_bot2_rejects_checkpoint_pipeline_call_in_unreachable_branch(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "    await recover_incomplete_checkpoints()\n",
+            "    if False:\n"
+            "        await recover_incomplete_checkpoints()\n",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any(
+            "main() має викликати recover_incomplete_checkpoints()" in error
+            for error in errors
+        ))
+
+
+    def test_bot2_rejects_checkpoint_completion_without_processing_state_guard(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "UPDATE processing_checkpoints SET state = 'processed' WHERE event_key = $1 AND state = 'processing' AND lease_owner = $2 AND lease_until > clock_timestamp() RETURNING event_key",
+            "UPDATE processing_checkpoints SET state = 'processed' WHERE event_key = $1 AND lease_owner = $2 AND lease_until > clock_timestamp() RETURNING event_key",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("позначати контрольну точку як processed/completed" in error for error in errors))
+
+    def test_bot2_rejects_checkpoint_completion_without_returned_row(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "UPDATE processing_checkpoints SET state = 'processed' WHERE event_key = $1 AND state = 'processing' AND lease_owner = $2 AND lease_until > clock_timestamp() RETURNING event_key",
+            "UPDATE processing_checkpoints SET state = 'processed' WHERE event_key = $1 AND state = 'processing' AND lease_owner = $2 AND lease_until > clock_timestamp()",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("позначати контрольну точку як processed/completed" in error for error in errors))
+
+
+    def test_bot2_rejects_unchecked_checkpoint_completion_result(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "                if completed is None:\n"
+            "                    raise RuntimeError('checkpoint lease lost before commit')\n",
+            "",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("перевіряти результат fenced UPDATE всередині тієї самої транзакції" in error for error in errors))
+
+
+    def test_bot2_rejects_checkpoint_completion_failure_check_outside_transaction(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "                if completed is None:\n"
+            "                    raise RuntimeError('checkpoint lease lost before commit')\n",
+            "",
+            1,
+        ).replace(
+            "        return checkpoint\n",
+            "        if completed is None:\n"
+            "            raise RuntimeError('checkpoint lease lost before commit')\n"
+            "        return checkpoint\n",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("перевіряти результат fenced UPDATE всередині тієї самої транзакції" in error for error in errors))
+
+
+    def test_bot2_rejects_unreachable_checkpoint_completion_raise(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "                    raise RuntimeError('checkpoint lease lost before commit')\n",
+            "                    if False:\n"
+            "                        raise RuntimeError('checkpoint lease lost before commit')\n",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("перевіряти результат fenced UPDATE всередині тієї самої транзакції" in error for error in errors))
+
+
+    def test_bot2_rejects_rollback_guard_in_separate_transaction(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "                if completed is None:\n"
+            "                    raise RuntimeError('checkpoint lease lost before commit')\n",
+            "",
+            1,
+        ).replace(
+            "        return checkpoint\n",
+            "            async with connection.transaction():\n"
+            "                other_completed = await connection.fetchrow(\"UPDATE processing_checkpoints SET state = 'processed' WHERE event_key = $1 AND state = 'processing' AND lease_owner = $2 AND lease_until > clock_timestamp() RETURNING event_key\", checkpoint['event_key'], worker_id)\n"
+            "                if other_completed is None:\n"
+            "                    raise RuntimeError('other transaction')\n"
+            "        return checkpoint\n",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("перевіряти результат fenced UPDATE всередині тієї самої транзакції" in error for error in errors))
+
+
+    def test_bot2_rejects_raise_for_unfenced_checkpoint_update_result(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "                if completed is None:\n"
+            "                    raise RuntimeError('checkpoint lease lost before commit')\n",
+            "                other_completed = await connection.fetchrow(\"UPDATE processing_checkpoints SET state = 'processed' WHERE event_key = $1 AND state = 'processing' RETURNING event_key\", checkpoint['event_key'])\n"
+            "                if other_completed is None:\n"
+            "                    raise RuntimeError('unfenced completion result')\n",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("перевіряти результат fenced UPDATE всередині тієї самої транзакції" in error for error in errors))
+
+
+    def test_bot2_rejects_recovery_cleanup_hidden_in_uninvoked_nested_helper(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "        recovery_task.cancel()\n"
+            "        try:\n"
+            "            await recovery_task\n"
+            "        except asyncio.CancelledError:\n"
+            "            pass",
+            "        async def cleanup_recovery_task():\n"
+            "            recovery_task.cancel()\n"
+            "            try:\n"
+            "                await recovery_task\n"
+            "            except asyncio.CancelledError:\n"
+            "                pass",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(
+            any("скасовувати recovery_task і await-ити її у finally" in error for error in errors),
+            msg=repr(errors),
+        )
+
+
+    def test_bot2_rejects_checkpoint_processing_after_heartbeat_lease_loss(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "        if lease_lost.is_set():\n"
+            "            raise RuntimeError('checkpoint lease lost')\n",
+            "",
+            1,
+        ).replace(
+            "                if lease_lost.is_set():\n"
+            "                    raise RuntimeError('checkpoint lease lost')\n",
+            "",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(
+            any("періодичне поновлення lease" in error for error in errors),
+            msg=repr(errors),
+        )
+
+    def test_bot2_rejects_heartbeat_started_before_checkpoint_claim(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "    claim = await pool.fetchrow(",
+            "    lease_lost = asyncio.Event()\n"
+            "    heartbeat = asyncio.create_task(renew_checkpoint_lease(checkpoint['event_key'], worker_id, lease_lost))\n"
+            "    claim = await pool.fetchrow(",
+            1,
+        ).replace(
+            "    lease_lost = asyncio.Event()\n"
+            "    heartbeat = asyncio.create_task(renew_checkpoint_lease(checkpoint['event_key'], worker_id, lease_lost))\n"
+            "    try:\n",
+            "    try:\n",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(
+            any("періодичне поновлення lease" in error for error in errors),
+            msg=repr(errors),
+        )
+
+
+    def test_bot2_rejects_cancelled_error_handler_unrelated_to_recovery_task(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "        recovery_task.cancel()\n"
+            "        try:\n"
+            "            await recovery_task\n"
+            "        except asyncio.CancelledError:\n"
+            "            pass",
+            "        recovery_task.cancel()\n"
+            "        try:\n"
+            "            await recovery_task\n"
+            "        except RuntimeError:\n"
+            "            pass\n"
+            "        try:\n"
+            "            await asyncio.sleep(0)\n"
+            "        except asyncio.CancelledError:\n"
+            "            pass",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(
+            any("скасовувати recovery_task і await-ити її у finally" in error for error in errors),
             msg=repr(errors),
         )
 
