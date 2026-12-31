@@ -7,13 +7,20 @@ Reviewed against the Grox code on 2026-12-31.
 
 ### Bot 2 database credentials are shared
 
-The current order flow reads one process-level `BOT2_DATABASE_URL` and forwards it to every generated Bot 2 service as `DATABASE_URL`. A PostgreSQL URL being syntactically valid does not prove that the database, role, schema, or grants belong exclusively to that order.
+Earlier versions of the order flow read one process-level `BOT2_DATABASE_URL` and forwarded it to every generated Bot 2 service as `DATABASE_URL`. That path is now removed from `main.py`, and `render_deploy.py` rejects every Bot 2 payload. A PostgreSQL URL being syntactically valid does not prove that the database, role, schema, or grants belong exclusively to that order.
 
 Do not describe Bot 2 data as tenant-isolated while this shared credential path exists. Do not copy Grox's own `GROX_DATABASE_URL` into a generated service.
 
 ### Groq provider credentials are shared
 
-Projects that require Groq receive `GROX_BUILDER_GROQ_API_KEY` as `GROQ_API_KEY`. It is separate from Grox's own key, but it is still a shared credential with a shared quota and compromise scope.
+Earlier versions passed `GROX_BUILDER_GROQ_API_KEY` to generated services as `GROQ_API_KEY`. That path is now removed from `main.py`, and `render_deploy.py` rejects `GROQ_API_KEY` in generated service environments. The required per-tenant proxy or owner-key flow is not implemented yet.
+
+## Implemented fail-closed controls (PR #340)
+
+- Bot 2 requests are rejected before code generation, Discord-token collection/reservation, GitHub publication, and Render creation. The Render payload builder independently rejects Bot 2 payloads, even if a caller supplies a syntactically valid PostgreSQL URL.
+- The legacy shared `BOT2_DATABASE_URL` setting is removed from the Grox control plane and generated Bot 2 technical requirements. Bot 2 code must use `DATABASE_URL` when the provisioner is eventually implemented.
+- Generated projects that read `GROQ_API_KEY` are rejected before token collection/reservation and publication. The shared `GROX_BUILDER_GROQ_API_KEY` forwarding path is removed, and the Render env allowlist rejects `GROQ_API_KEY`.
+- These are protective deployment blocks, not the completed database provisioner, provider proxy, or QA Sandbox.
 
 ## Neon account and plan prerequisite
 
