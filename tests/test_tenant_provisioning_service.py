@@ -76,6 +76,7 @@ class TenantProvisioningServiceTests(unittest.IsolatedAsyncioTestCase):
         }
         operation_id = "12345678-1234-4234-8234-123456789abc"
         observed = {}
+        caller_verify = AsyncMock(return_value=True)
 
         async def deliver(uri, *, service_id):
             observed["delivered_service_id"] = service_id
@@ -88,6 +89,7 @@ class TenantProvisioningServiceTests(unittest.IsolatedAsyncioTestCase):
                 role_name="grox_runtime_921", operation_ids=(operation_id,),
             ))
             self.assertTrue(await kwargs["deliver_connection_uri"]("postgresql://secret"))
+            self.assertTrue(await kwargs["verify_connection"]("postgresql://secret"))
             return NeonRuntimeRole(
                 role_name="grox_runtime_921", branch_id="br-main",
                 database_name="neondb",
@@ -101,6 +103,7 @@ class TenantProvisioningServiceTests(unittest.IsolatedAsyncioTestCase):
             patch("tenant_provisioning_service.release_tenant_lease", new=AsyncMock(return_value=True)) as release,
             patch("tenant_provisioning_service.provision_neon_runtime_role", new=AsyncMock(side_effect=fake_role_provisioner)),
             patch("tenant_provisioning_service.NeonOwnerSqlSession", return_value=AsyncContext(FakeOwnerSql())),
+            patch("tenant_provisioning_service.verify_neon_runtime_connection", new=AsyncMock(return_value=True)) as verify_smoke,
         ):
             outcome = await provision_tenant_runtime_credentials(
                 pool, order_id=ORDER_ID, tenant_project_name=TENANT_NAME,
@@ -114,6 +117,7 @@ class TenantProvisioningServiceTests(unittest.IsolatedAsyncioTestCase):
                     "deliver_connection_uri": deliver,
                     "neon_api_key": "test-neon-key",
                     "neon_request_json": AsyncMock(return_value=(200, {})),
+                    "verify_connection": caller_verify,
                 },
             )
         self.assertEqual(outcome.status, "credential_ready")
@@ -130,6 +134,11 @@ class TenantProvisioningServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(callable(observed["get_connection_uri"]))
         self.assertTrue(callable(observed["wait_for_operations"]))
         self.assertTrue(callable(observed["verify_connection"]))
+        caller_verify.assert_not_awaited()
+        verify_smoke.assert_awaited_once_with(
+            "postgresql://secret", expected_hostname="ep-example.neon.tech",
+            expected_role="grox_runtime_921", expected_database="neondb",
+        )
         self.assertNotIn("neon_api_key", observed)
         self.assertNotIn("neon_request_json", observed)
         self.assertEqual(observed["delivered_service_id"], "srv-12345678")
