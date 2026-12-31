@@ -56,7 +56,7 @@ class NeonOwnerSqlAdapterTests(IsolatedAsyncioTestCase):
     async def test_opens_verifies_owner_and_database_and_closes_pool(self):
         connection = FakeConnection()
         pool = FakePool(connection)
-        with patch("neon_owner_sql.asyncpg.create_pool", new=AsyncMock(return_value=pool)) as create:
+        with patch("neon_owner_sql._create_pool", new=AsyncMock(return_value=pool)) as create:
             async with NeonOwnerSqlSession(
                 connection_uri=URI, expected_hostname=HOST,
                 expected_database="neondb", expected_owner_role="neondb_owner",
@@ -74,7 +74,7 @@ class NeonOwnerSqlAdapterTests(IsolatedAsyncioTestCase):
         pool = FakePool(FakeConnection(identity={
             "role_name": "neondb_owner", "database_name": "otherdb"
         }))
-        with patch("neon_owner_sql.asyncpg.create_pool", new=AsyncMock(return_value=pool)):
+        with patch("neon_owner_sql._create_pool", new=AsyncMock(return_value=pool)):
             with self.assertRaises(NeonOwnerSqlError) as error:
                 async with NeonOwnerSqlSession(
                     connection_uri=URI, expected_hostname=HOST,
@@ -92,7 +92,7 @@ class NeonOwnerSqlAdapterTests(IsolatedAsyncioTestCase):
             ("postgresql://wrong:secret@ep-example.us-east-2.aws.neon.tech/neondb?sslmode=require", HOST, "neondb", "neondb_owner"),
             ("postgresql://neondb_owner:secret@ep-example.us-east-2.aws.neon.tech/neondb", HOST, "neondb", "neondb_owner"),
         )
-        with patch("neon_owner_sql.asyncpg.create_pool", new=AsyncMock()) as create:
+        with patch("neon_owner_sql._create_pool", new=AsyncMock()) as create:
             for uri, host, database, role in invalid:
                 with self.subTest(uri=uri), self.assertRaises(ValueError):
                     NeonOwnerSqlSession(
@@ -108,7 +108,7 @@ class NeonOwnerSqlAdapterTests(IsolatedAsyncioTestCase):
             "memberships": ["app_group"],
         })
         pool = FakePool(connection)
-        with patch("neon_owner_sql.asyncpg.create_pool", new=AsyncMock(return_value=pool)):
+        with patch("neon_owner_sql._create_pool", new=AsyncMock(return_value=pool)):
             async with NeonOwnerSqlSession(
                 connection_uri=URI, expected_hostname=HOST,
                 expected_database="neondb", expected_owner_role="neondb_owner",
@@ -129,7 +129,7 @@ class NeonOwnerSqlAdapterTests(IsolatedAsyncioTestCase):
             "memberships": [],
         })
         pool = FakePool(connection)
-        with patch("neon_owner_sql.asyncpg.create_pool", new=AsyncMock(return_value=pool)):
+        with patch("neon_owner_sql._create_pool", new=AsyncMock(return_value=pool)):
             async with NeonOwnerSqlSession(
                 connection_uri=URI, expected_hostname=HOST,
                 expected_database="neondb", expected_owner_role="neondb_owner",
@@ -142,7 +142,7 @@ class NeonOwnerSqlAdapterTests(IsolatedAsyncioTestCase):
         connection = FakeConnection()
         connection.execute = AsyncMock(side_effect=RuntimeError("secret sql and dsn"))
         pool = FakePool(connection)
-        with patch("neon_owner_sql.asyncpg.create_pool", new=AsyncMock(return_value=pool)):
+        with patch("neon_owner_sql._create_pool", new=AsyncMock(return_value=pool)):
             async with NeonOwnerSqlSession(
                 connection_uri=URI, expected_hostname=HOST,
                 expected_database="neondb", expected_owner_role="neondb_owner",
