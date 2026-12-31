@@ -77,6 +77,10 @@ class GeneratedTenantIsolationGuardTests(unittest.TestCase):
         self.assertLess(groq_guard_index, token_index)
         self.assertLess(groq_guard_index, publish_index)
 
+    def test_tenant_provisioning_service_is_not_enabled_in_production_order_flow(self):
+        self.assertNotIn("tenant_provisioning_service", self.source)
+        self.assertNotIn("provision_tenant_neon_project(", self.source)
+
     def test_shared_tenant_credentials_are_not_forwarded(self):
         self.assertNotIn('os.getenv("BOT2_DATABASE_URL")', self.source)
         self.assertNotIn('render_env["DATABASE_URL"] = BOT2_DATABASE_URL', self.source)
