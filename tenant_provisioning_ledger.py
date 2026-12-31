@@ -314,19 +314,33 @@ async def persist_tenant_credential_operation_ids(
             raise ValueError("credential operation_ids contains an invalid operation ID.")
         if operation_id not in normalized:
             normalized.append(operation_id)
+    # Append rather than replace: a worker may crash after Neon accepted a
+    # password reset and its operation IDs were persisted, but before the
+    # secret was delivered. A later fenced attempt may rotate again; preserve
+    # the complete bounded audit trail while deduplicating IDs atomically.
     row = await connection.fetchrow(
         f"""
         UPDATE {TABLE}
-        SET credential_operation_ids = $3::jsonb,
+        SET credential_operation_ids = (
+                SELECT COALESCE(jsonb_agg(value ORDER BY value), '[]'::jsonb)
+                FROM (
+                    SELECT DISTINCT value
+                    FROM jsonb_array_elements_text(
+                        credential_operation_ids || $3::jsonb
+                    ) AS operation_values(value)
+                ) AS deduplicated
+            ),
             updated_at = clock_timestamp()
         WHERE order_id = $1
           AND lease_token = $2
           AND lease_expires_at > clock_timestamp()
           AND status = 'project_created'
           AND (
-              credential_operation_ids = '[]'::jsonb
-              OR credential_operation_ids = $3::jsonb
-          )
+              SELECT COUNT(DISTINCT value)
+              FROM jsonb_array_elements_text(
+                  credential_operation_ids || $3::jsonb
+              ) AS operation_values(value)
+          ) <= 20
         RETURNING order_id
         """,
         order_id,
