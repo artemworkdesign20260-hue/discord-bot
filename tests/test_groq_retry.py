@@ -14,6 +14,20 @@ class GroqRetryHelpersTests(unittest.TestCase):
         self.assertEqual(result["content"], content)
         self.assertEqual(result["finish_reason"], "length")
 
+    def test_rejects_unknown_or_missing_finish_reason(self):
+        from groq_retry import format_groq_response
+
+        for reason in (None, "tool_calls", "content_filter", "function_call", "unknown"):
+            with self.subTest(reason=reason):
+                with self.assertRaisesRegex(RuntimeError, "неприйнятною або невідомою"):
+                    format_groq_response("partial", reason, {}, True)
+
+    def test_rejects_truncated_response_without_metadata_opt_in(self):
+        from groq_retry import format_groq_response
+
+        with self.assertRaisesRegex(RuntimeError, "обрізав відповідь"):
+            format_groq_response("partial", "length", {}, False)
+
     def test_non_metadata_response_remains_trimmed(self):
         from groq_retry import format_groq_response
 
