@@ -6,6 +6,7 @@ from neon_tenant_provisioner import (
     NeonProvisioningReconciliationRequired,
     NeonTenantProjectProvisioner,
     derive_tenant_project_name,
+    validate_tenant_project_name,
 )
 
 
@@ -71,6 +72,10 @@ class NeonTenantProjectProvisionerTests(unittest.IsolatedAsyncioTestCase):
             derive_tenant_project_name(0, TENANT_SECRET)
         with self.assertRaises(ValueError):
             derive_tenant_project_name(701, "short")
+        persisted = derive_tenant_project_name(701, TENANT_SECRET)
+        self.assertEqual(validate_tenant_project_name(701, persisted), persisted)
+        with self.assertRaises(ValueError):
+            validate_tenant_project_name(702, persisted)
 
     async def test_create_uses_explicit_org_region_and_free_pilot_ceilings(self):
         project = project_record()
@@ -89,7 +94,7 @@ class NeonTenantProjectProvisionerTests(unittest.IsolatedAsyncioTestCase):
             ),
         )
         result = await provisioner(fake).provision_project(
-            order_id=701, tenant_key_secret=TENANT_SECRET
+            order_id=701, tenant_project_name=derive_tenant_project_name(701, TENANT_SECRET)
         )
         self.assertTrue(result.created)
         self.assertEqual(result.project_id, "project-701")
