@@ -635,11 +635,28 @@ os.getenv("DISCORD_TOKEN").
                 ) from error
             if not isinstance(review, dict) or not isinstance(review.get("approved"), bool):
                 raise RuntimeError("Groq reviewer повернув некоректний результат; проєкт не опубліковано.")
+            review_issues = review.get("issues")
+            if (
+                not isinstance(review_issues, list)
+                or any(not isinstance(item, str) or not item.strip() for item in review_issues)
+                or len(review_issues) > 20
+            ):
+                raise RuntimeError(
+                    "Groq reviewer повернув некоректний список issues; проєкт не опубліковано."
+                )
+            if review["approved"] and review_issues:
+                raise RuntimeError(
+                    "Groq reviewer схвалив код із невиправленими issues; проєкт не опубліковано."
+                )
             if not review["approved"]:
-                review_issues = review.get("issues")
-                if not isinstance(review_issues, list) or not review_issues:
-                    review_issues = ["Groq reviewer відхилив код без конкретного опису; потрібна повторна перевірка."]
-                errors = [f"Перевірка Groq: {str(item)[:500]}" for item in review_issues[:20]]
+                if not review_issues:
+                    raise RuntimeError(
+                        "Groq reviewer відхилив код без конкретних причин; проєкт не опубліковано."
+                    )
+                errors = [
+                    f"Перевірка Groq: {item.strip()[:500]}"
+                    for item in review_issues
+                ]
         if not errors:
             return files
     raise RuntimeError(f"Проєкт не пройшов перевірку після {max_generation_attempts} спроб; файли НЕ опубліковано:\n- " + "\n- ".join(errors[:20]))
