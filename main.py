@@ -6245,7 +6245,7 @@ async def reconcile_render_service(
 
         next_cursor = render_service_page_cursor(page, seen_cursors)
         listed_all.extend(page)
-        if next_cursor is None:
+        if next_cursor is None or len(page) < 100:
             exhausted = True
             break
         seen_cursors.update(item["cursor"] for item in page)
