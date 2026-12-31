@@ -42,32 +42,6 @@ def _deploy_object(value: Any) -> Mapping[str, Any] | None:
     return item if isinstance(item, Mapping) else None
 
 
-async def _reconcile_deploy(
-    request_json: RequestJson, *, service_id: str, headers: Mapping[str, str],
-    commit_id: str, created_after: str,
-) -> Mapping[str, Any] | None:
-    status, body = await request_json(
-        "GET",
-        f"{API_BASE_URL}/services/{quote(service_id, safe='')}/deploys",
-        headers=headers,
-        params={"createdAfter": created_after, "limit": 20},
-        payload=None,
-    )
-    if status != 200 or not isinstance(body, list):
-        return None
-    matches = []
-    for row in body:
-        deploy = _deploy_object(row)
-        if not deploy:
-            continue
-        commit = deploy.get("commit")
-        deploy_commit = commit.get("id") if isinstance(commit, Mapping) else None
-        if deploy_commit == commit_id and deploy.get("trigger") == "api":
-            matches.append(deploy)
-    # Multiple matches are ambiguous; never select an arbitrary deployment.
-    return matches[0] if len(matches) == 1 else None
-
-
 def _utc_datetime(value: Any) -> datetime | None:
     if isinstance(value, datetime):
         parsed = value
@@ -252,16 +226,15 @@ async def trigger_tenant_deploy(
         deploy = None
 
     if deploy is None:
-        try:
-            deploy = await _reconcile_deploy(
-                request_json, service_id=service_id, headers=headers,
-                commit_id=commit_id, created_after=created_after,
-            )
-        except Exception:
-            deploy = None
-    if deploy is None:
-        raise RenderTenantDeployReconciliationRequired(
-            "Deploy outcome is unresolved; no second deploy request was sent."
+        # The POST may have succeeded despite a timeout or incomplete response.
+        # Reconcile read-only across bounded pages and persist the exact ID.
+        return await reconcile_tenant_deploy(
+            api_key=api_key,
+            service_id=service_id,
+            commit_id=commit_id,
+            intent_at=timestamp,
+            request_json=request_json,
+            persist_deploy_id=persist_deploy_id,
         )
 
     deploy_id = deploy.get("id")
