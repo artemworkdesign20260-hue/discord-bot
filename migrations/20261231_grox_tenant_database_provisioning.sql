@@ -55,9 +55,46 @@ CREATE TABLE IF NOT EXISTS public.grox_tenant_database_provisioning (
     deleted_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+
     CHECK (tenant_key = neon_project_name),
-    CHECK (runtime_role_name IS NULL OR (length(runtime_role_name) BETWEEN 1 AND 63 AND left(runtime_role_name, 1) >= 'a' AND left(runtime_role_name, 1) <= 'z' AND runtime_role_name = lower(runtime_role_name) AND runtime_role_name !~ '[^a-z0-9_]')),
-    CHECK (render_service_id IS NULL OR (length(render_service_id) BETWEEN 12 AND 84 AND left(render_service_id, 4) = 'srv-' AND substring(render_service_id, 5) !~ '[^A-Za-z0-9-]')),
+    CHECK (
+        runtime_role_name IS NULL OR (
+            length(runtime_role_name) BETWEEN 1 AND 63
+            AND left(runtime_role_name, 1) >= 'a'
+            AND left(runtime_role_name, 1) <= 'z'
+            AND runtime_role_name = lower(runtime_role_name)
+            AND runtime_role_name !~ '[^a-z0-9_]'
+        )
+    ),
+    CHECK (
+        render_service_id IS NULL OR (
+            length(render_service_id) BETWEEN 12 AND 84
+            AND left(render_service_id, 4) = 'srv-'
+            AND substring(render_service_id, 5) !~ '[^A-Za-z0-9-]'
+        )
+    ),
+    CHECK (
+        render_deploy_id IS NULL OR (
+            length(render_deploy_id) BETWEEN 12 AND 104
+            AND left(render_deploy_id, 4) = 'dep-'
+            AND substring(render_deploy_id, 5) !~ '[^A-Za-z0-9-]'
+        )
+    ),
+    CHECK (
+        render_deploy_commit_sha IS NULL
+        OR render_deploy_commit_sha ~ '^[0-9a-fA-F]{40}$'
+    ),
+    CHECK (
+        (render_deploy_id IS NULL) = (render_deploy_commit_sha IS NULL)
+    ),
+    CHECK (
+        render_deployed_at IS NULL
+        OR (
+            render_deploy_attempted_at IS NOT NULL
+            AND render_deploy_id IS NOT NULL
+            AND render_deploy_commit_sha IS NOT NULL
+        )
+    ),
     CHECK (
         status <> 'creating' OR create_attempted_at IS NOT NULL
     ),
@@ -83,43 +120,21 @@ CREATE TABLE IF NOT EXISTS public.grox_tenant_database_provisioning (
     ),
     CHECK (
         status NOT IN ('credential_ready', 'ready')
-        OR (credential_ready_at IS NOT NULL AND credential_operation_ids <> '[]'::jsonb)
-    ),
-    CHECK (
-        render_deploy_id IS NULL OR (length(render_deploy_id) BETWEEN 12 AND 104 AND left(render_deploy_id, 4) = 'dep-' AND substring(render_deploy_id, 5) !~ '[^A-Za-z0-9-]')
-    ),
-    CHECK (
-        render_deploy_commit_sha IS NULL OR render_deploy_commit_sha ~ '^[0-9a-fA-F]{40}
-    CHECK (
-        status <> 'deleted'
-        OR (deleted_at IS NOT NULL AND lease_token IS NULL)
-    )
-);
-
-CREATE INDEX IF NOT EXISTS grox_tenant_database_provisioning_reconcile_idx
-    ON public.grox_tenant_database_provisioning (updated_at)
-    WHERE status IN (
-        'creating',
-        'project_created',
-        'credential_ready',
-        'retryable_error',
-        'needs_reconciliation',
-        'cleanup_pending'
-    );
-
-CREATE INDEX IF NOT EXISTS grox_tenant_database_provisioning_lease_idx
-    ON public.grox_tenant_database_provisioning (lease_expires_at)
-    WHERE lease_token IS NOT NULL;
-
-GRANT SELECT, INSERT, UPDATE
-    ON TABLE public.grox_tenant_database_provisioning TO grox_runtime;
-
-COMMIT;
-
+        OR (
+            credential_ready_at IS NOT NULL
+            AND credential_operation_ids <> '[]'::jsonb
+        )
     ),
     CHECK (
         status <> 'ready'
-        OR (render_service_id IS NOT NULL AND render_deploy_attempted_at IS NOT NULL AND render_deploy_id IS NOT NULL AND render_deploy_commit_sha IS NOT NULL AND render_deployed_at IS NOT NULL AND ready_at IS NOT NULL)
+        OR (
+            render_service_id IS NOT NULL
+            AND render_deploy_attempted_at IS NOT NULL
+            AND render_deploy_id IS NOT NULL
+            AND render_deploy_commit_sha IS NOT NULL
+            AND render_deployed_at IS NOT NULL
+            AND ready_at IS NOT NULL
+        )
     ),
     CHECK (
         status <> 'deleted'
