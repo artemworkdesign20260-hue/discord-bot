@@ -293,6 +293,49 @@ async def persist_tenant_operation_ids(
     return row is not None
 
 
+async def persist_tenant_credential_operation_ids(
+    connection: Any,
+    *,
+    order_id: int,
+    lease_token: uuid.UUID | str,
+    operation_ids: list[str] | tuple[str, ...],
+) -> bool:
+    """Persist role/password apply_config IDs before polling, fenced by live lease."""
+    _positive_int(order_id, "order_id")
+    token = _lease_token(lease_token)
+    if not isinstance(operation_ids, (list, tuple)) or not 1 <= len(operation_ids) <= 20:
+        raise ValueError("credential operation_ids must contain between 1 and 20 IDs.")
+    normalized: list[str] = []
+    for operation_id in operation_ids:
+        if not isinstance(operation_id, str) or not re.fullmatch(
+            r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}",
+            operation_id,
+        ):
+            raise ValueError("credential operation_ids contains an invalid operation ID.")
+        if operation_id not in normalized:
+            normalized.append(operation_id)
+    row = await connection.fetchrow(
+        f"""
+        UPDATE {TABLE}
+        SET credential_operation_ids = $3::jsonb,
+            updated_at = clock_timestamp()
+        WHERE order_id = $1
+          AND lease_token = $2
+          AND lease_expires_at > clock_timestamp()
+          AND status = 'project_created'
+          AND (
+              credential_operation_ids = '[]'::jsonb
+              OR credential_operation_ids = $3::jsonb
+          )
+        RETURNING order_id
+        """,
+        order_id,
+        token,
+        json.dumps(normalized),
+    )
+    return row is not None
+
+
 async def mark_tenant_reconciliation_required(
     connection: Any,
     *,
