@@ -34,6 +34,7 @@ CREATE TABLE IF NOT EXISTS public.grox_tenant_database_provisioning (
         CHECK (jsonb_typeof(neon_operation_ids) = 'array'),
     credential_operation_ids JSONB NOT NULL DEFAULT '[]'::jsonb
         CHECK (jsonb_typeof(credential_operation_ids) = 'array'),
+    credential_reset_attempted_at TIMESTAMPTZ,
     database_name TEXT NOT NULL DEFAULT 'neondb',
     runtime_role_name TEXT,
     render_service_id TEXT,
