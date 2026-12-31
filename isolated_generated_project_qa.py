@@ -6,6 +6,7 @@ remote runner adapter must be supplied before generated code can be published.
 from __future__ import annotations
 
 import hashlib
+import unicodedata
 from collections.abc import Mapping
 
 from sandbox_broker_protocol import QATerminalResult
@@ -26,7 +27,19 @@ def artifact_sha256(files: dict[str, str]) -> str:
             or not path
             or path.startswith("/")
             or "\\" in path
-            or any(part in {"", ".", ".."} for part in path.split("/"))
+            or ":" in path
+            or unicodedata.normalize("NFC", path) != path
+            or any(
+                part in {"", ".", ".."}
+                or part.endswith((".", " "))
+                or part.split(".", 1)[0].upper() in {
+                    "CON", "PRN", "AUX", "NUL",
+                    *(f"COM{index}" for index in range(1, 10)),
+                    *(f"LPT{index}" for index in range(1, 10)),
+                }
+                for part in path.split("/")
+            )
+            or any(ord(character) < 32 or ord(character) == 127 for character in path)
             or not isinstance(content, str)
         ):
             raise ValueError("Generated project artifact contains an invalid path or file.")
