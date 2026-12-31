@@ -232,6 +232,12 @@ async def mark_tenant_project_created(
           AND lease_token = $2
           AND lease_expires_at > clock_timestamp()
           AND status = ANY($5::text[])
+          AND (neon_project_id IS NULL OR neon_project_id = $3)
+          AND (
+              neon_branch_id IS NULL
+              OR $4 IS NULL
+              OR neon_branch_id = $4
+          )
         RETURNING order_id
         """,
         order_id,
