@@ -44,6 +44,16 @@ class FakePool:
         return AsyncContext(self.connection)
 
 
+class FakeOwnerSql:
+    async def execute_sql(self, statement):
+        return None
+
+    async def inspect_role(self, *, role_name):
+        return {"exists": False, "can_login": False, "superuser": False,
+                "create_db": False, "create_role": False, "bypass_rls": False,
+                "memberships": []}
+
+
 def make_provisioner():
     return NeonTenantProjectProvisioner(
         api_key="test-key",
@@ -87,12 +97,19 @@ class TenantProvisioningServiceTests(unittest.IsolatedAsyncioTestCase):
             patch("tenant_provisioning_service.mark_tenant_credential_ready", new=AsyncMock(return_value=True)) as mark_ready,
             patch("tenant_provisioning_service.release_tenant_lease", new=AsyncMock(return_value=True)) as release,
             patch("tenant_provisioning_service.provision_neon_runtime_role", new=AsyncMock(side_effect=fake_role_provisioner)),
+            patch("tenant_provisioning_service.NeonOwnerSqlSession", return_value=AsyncContext(FakeOwnerSql())),
         ):
             outcome = await provision_tenant_runtime_credentials(
                 pool, order_id=ORDER_ID, tenant_project_name=TENANT_NAME,
                 neon_org_id=ORG_ID, neon_region_id=REGION_ID,
                 runtime_role_name="grox_runtime_921",
-                runtime_role_kwargs={"database_name": "neondb", "schema_name": "public", "deliver_connection_uri": deliver},
+                runtime_role_kwargs={
+                    "owner_connection_uri": "postgresql://neondb_owner:secret@ep-example.neon.tech/neondb?sslmode=require",
+                    "owner_expected_hostname": "ep-example.neon.tech",
+                    "database_name": "neondb", "schema_name": "public",
+                    "database_owner_role": "neondb_owner",
+                    "deliver_connection_uri": deliver,
+                },
             )
         self.assertEqual(outcome.status, "credential_ready")
         self.assertEqual(observed["project_id"], "project-921")
