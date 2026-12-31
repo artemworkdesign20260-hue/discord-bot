@@ -92,7 +92,7 @@ class GeneratedTenantIsolationGuardTests(unittest.TestCase):
         )
         migration = migration_path.read_text(encoding="utf-8")
         match = re.search(
-            r"CREATE TABLE IF NOT EXISTS public\\.grox_tenant_database_provisioning \\((.*?)\\n\\);",
+            r"CREATE TABLE IF NOT EXISTS public\.grox_tenant_database_provisioning \((.*?)\n\);",
             migration,
             re.DOTALL,
         )
@@ -113,7 +113,7 @@ class GeneratedTenantIsolationGuardTests(unittest.TestCase):
                 self.assertIn(required, table_definition)
         self.assertNotRegex(
             table_definition,
-            r"\\b(password|api_key|connection_string|database_url)\\b",
+            r"\b(password|api_key|connection_string|database_url)\b",
         )
 
     def test_tenant_provisioning_ledger_has_recovery_and_state_constraints(self):
