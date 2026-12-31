@@ -135,6 +135,7 @@ class GeneratedTenantIsolationGuardTests(unittest.TestCase):
             "lease_token is null and lease_expires_at is null",
             "lease_token is not null and lease_expires_at is not null",
             "on delete restrict",
+            "check (tenant_key = neon_project_name)",
             "grant select, insert, update",
         ):
             with self.subTest(required=required):
