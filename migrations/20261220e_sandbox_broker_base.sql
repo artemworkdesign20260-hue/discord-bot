@@ -87,13 +87,16 @@ CREATE TABLE IF NOT EXISTS public.sandbox_broker_jobs (
     lease_expires_at TIMESTAMPTZ,
     lease_deadline_at TIMESTAMPTZ,
     revision BIGINT NOT NULL DEFAULT 0 CHECK (revision >= 0),
-    outcome_candidate JSONB,
+    outcome_candidate JSONB
+        CHECK (outcome_candidate IS NULL OR (
+            jsonb_typeof(outcome_candidate) = 'object'
+            AND octet_length(outcome_candidate::text) <= 8192
+        )),
     result_status TEXT
         CHECK (result_status IS NULL OR result_status IN (
             'PASSED', 'FAILED', 'TIMED_OUT',
             'UNSUPPORTED_DEPENDENCY', 'INFRA_ERROR'
         )),
-    result_metadata JSONB,
     cleanup_succeeded BOOLEAN,
     worker_isolation_confirmed BOOLEAN,
     checks_passed BOOLEAN,
