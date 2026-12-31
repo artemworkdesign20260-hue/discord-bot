@@ -21,6 +21,8 @@ class SandboxBrokerOutcomeFinalizeMigrationTests(unittest.TestCase):
         lines = self.sql.strip().splitlines()
         self.assertEqual(lines[0], "BEGIN;")
         self.assertEqual(lines[-1], "COMMIT;")
+        self.assertEqual(self.sql.count("COMMIT;"), 1)
+        self.assertNotIn("COMMIT; THEN", self.sql)
         self.assertEqual(sum(line == "BEGIN;" for line in self.sql.splitlines()), 1)
         self.assertEqual(sum(line == "COMMIT;" for line in self.sql.splitlines()), 1)
         self.assertLess(self.sql.index("DO $preflight$"), self.sql.index("CREATE OR REPLACE FUNCTION"))
