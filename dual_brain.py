@@ -145,6 +145,44 @@ def _python_structure_context(source: str, limit: int = 6000) -> str:
         context = context[:limit] + "\n[структурну карту скорочено]"
     return context
 
+def _project_structure_context(files: dict, limit: int = 10000) -> str:
+    """Summarize module boundaries and symbols across all generated Python files."""
+    entries = []
+    python_files = sorted(
+        name for name, value in files.items()
+        if isinstance(name, str) and name.lower().endswith(".py")
+        and isinstance(value, str) and value
+    )
+    for filename in python_files:
+        try:
+            tree = ast.parse(files[filename])
+        except SyntaxError:
+            entries.append(f"{filename}: синтаксис не розібрано; перевіряється окремо.")
+            continue
+        imports, definitions = [], []
+        for node in tree.body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                definitions.append(node.name)
+            elif isinstance(node, ast.ImportFrom):
+                imports.append(
+                    f"from {node.module or ''} import "
+                    + ", ".join(alias.asname or alias.name for alias in node.names)
+                )
+            elif isinstance(node, ast.Import):
+                imports.extend(f"import {alias.name}" for alias in node.names)
+        called_names = sorted({
+            node.func.id for node in ast.walk(tree)
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+        })
+        entries.append(
+            f"{filename}: definitions=[{', '.join(definitions[:60]) or 'none'}]; "
+            f"imports=[{'; '.join(imports[:30]) or 'none'}]; "
+            f"calls=[{', '.join(called_names[:60]) or 'none'}]"
+        )
+    context = "\n".join(entries)
+    return context if len(context) <= limit else context[:limit] + "\n[міжфайлову карту скорочено]"
+
+
 async def review_generated_project(
     *, client_task: str, files: dict, bot2: bool, special_requirements: str,
     groq_request, technical_plan: str = "",
@@ -169,6 +207,7 @@ async def review_generated_project(
 
     all_issues = []
     reviewed_chunks = 0
+    project_structure_context = _project_structure_context(files)
     total_chunks = sum(len(_text_chunks(value)) for _, value in review_targets)
     if total_chunks > MAX_REVIEW_REQUESTS_PER_PROJECT:
         raise ValueError(
@@ -202,6 +241,8 @@ async def review_generated_project(
                 f"ЧАСТИНА {reviewed_chunks}/{total_chunks}; ФАЙЛ {filename}; "
                 f"ФРАГМЕНТ {index}/{len(chunks)}\n"
                 f"СТРУКТУРНА КАРТА ВСЬОГО ФАЙЛУ (для зв’язків між фрагментами):\n{structure_context}\n"
+                f"КАРТА ВСЬОГО ПРОЄКТУ (модулі, імпорти, символи та виклики):\n{project_structure_context}\n"
+                "Перевір узгодженість імпортів, назв і викликів між файлами; не аналізуй фрагмент ізольовано.\n"
                 f"ТЕХНІЧНЕ ЗАВДАННЯ:\n{client_task}\n"
                 f"СПЕЦІАЛЬНІ ВИМОГИ:\n{special_requirements or ''}\n"
                 f"ПЛАН РЕАЛІЗАЦІЇ GROQ (перевір відповідність коду):\n{technical_plan}\n"
