@@ -1,0 +1,87 @@
+import re
+import unittest
+from pathlib import Path
+
+
+MIGRATION = (
+    Path(__file__).resolve().parents[1]
+    / "migrations"
+    / "20261220g_sandbox_broker_job_api.sql"
+)
+
+
+class SandboxBrokerJobApiMigrationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.sql = MIGRATION.read_text(encoding="utf-8")
+
+    def test_migration_is_atomic_and_requires_base_schema(self):
+        lines = [line.strip() for line in self.sql.splitlines() if line.strip()]
+        self.assertEqual(lines[0], "BEGIN;")
+        self.assertEqual(lines[-1], "COMMIT;")
+        self.assertLess(self.sql.index("DO $preflight$"), self.sql.index("CREATE OR REPLACE FUNCTION"))
+        self.assertIn("sandbox_broker_jobs base table is required", self.sql)
+
+    def test_all_functions_are_security_definer_with_fixed_search_path(self):
+        for name in (
+            "sandbox_broker_enqueue_job",
+            "sandbox_broker_claim_job",
+            "sandbox_broker_heartbeat_job",
+        ):
+            with self.subTest(function=name):
+                match = re.search(
+                    rf"CREATE OR REPLACE FUNCTION public\\.{name}\\(.*?AS \\$[a-z_]+\\$",
+                    self.sql,
+                    re.DOTALL,
+                )
+                self.assertIsNotNone(match)
+                header = match.group(0)
+                self.assertIn("SECURITY DEFINER", header)
+                self.assertIn("SET search_path = pg_catalog", header)
+
+    def test_enqueue_is_idempotent_and_rejects_conflicting_reuse(self):
+        enqueue = self.sql.split("AS $enqueue$", 1)[1].split("$enqueue$;", 1)[0]
+        self.assertIn("ON CONFLICT (idempotency_key) DO NOTHING", enqueue)
+        self.assertIn("idempotency key conflicts with a different QA submission", enqueue)
+        self.assertIn("p_deadline_seconds NOT BETWEEN 30 AND 900", enqueue)
+        self.assertIn("p_attempt_limit NOT BETWEEN 1 AND 3", enqueue)
+        self.assertIn("artifact_ref", enqueue)
+
+    def test_claim_is_atomic_and_excludes_expired_or_exhausted_jobs(self):
+        claim = self.sql.split("AS $claim$", 1)[1].split("$claim$;", 1)[0]
+        self.assertIn("FOR UPDATE SKIP LOCKED", claim)
+        self.assertIn("deadline_at > clock_timestamp()", claim)
+        self.assertIn("attempt_count < attempt_limit", claim)
+        self.assertIn("lease_token_hash = p_lease_token_hash", claim)
+        self.assertIn("revision = revision + 1", claim)
+
+    def test_heartbeat_is_fenced_and_bounded_by_absolute_deadline(self):
+        heartbeat = self.sql.split("AS $heartbeat$", 1)[1].split("$heartbeat$;", 1)[0]
+        self.assertIn("lease_owner = p_supervisor_id", heartbeat)
+        self.assertIn("lease_token_hash = p_lease_token_hash", heartbeat)
+        self.assertIn("revision = p_expected_revision", heartbeat)
+        self.assertIn("lease_expires_at > clock_timestamp()", heartbeat)
+        self.assertIn("lease_deadline_at > clock_timestamp()", heartbeat)
+        self.assertIn("LEAST(", heartbeat)
+
+    def test_worker_has_no_execute_grants_and_api_roles_are_separated(self):
+        self.assertIn("TO sandbox_broker_api", self.sql)
+        self.assertIn("TO sandbox_broker_supervisor", self.sql)
+        self.assertIn("FROM PUBLIC, sandbox_broker_worker", self.sql)
+        self.assertIn("worker has no DB access", self.sql)
+
+    def test_dedicated_function_owner_is_non_login_and_membership_isolated(self):
+        self.assertIn("CREATE ROLE sandbox_broker_job_api_owner NOLOGIN", self.sql)
+        self.assertIn("sandbox_broker_job_api_owner must not participate in role memberships", self.sql)
+        self.assertIn("REVOKE sandbox_broker_job_api_owner FROM CURRENT_USER", self.sql)
+
+    def test_no_production_or_secret_fields_are_introduced(self):
+        for forbidden in (
+            "discord_token", "render_api_key", "github_token",
+            "groq_api_key", "gemini_api_key", "DATABASE_URL",
+        ):
+            self.assertNotIn(forbidden.lower(), self.sql.lower())
+
+
+if __name__ == "__main__":
+    unittest.main()
