@@ -75,6 +75,18 @@ class SandboxBrokerBaseMigrationTests(unittest.TestCase):
         )
         self.assertIn("worker receives no database credentials", self.sql)
 
+    def test_cleanup_metadata_is_bounded_and_free_form_result_json_is_absent(self):
+        self.assertIn("octet_length(outcome_candidate::text) <= 8192", self.sql)
+        self.assertIn("jsonb_typeof(outcome_candidate) = 'object'", self.sql)
+        self.assertNotIn("result_metadata", self.sql)
+
+    def test_base_migration_sorts_before_cleanup_claim_migration(self):
+        base = MIGRATION
+        cleanup = pathlib.Path(
+            "migrations/20261220f_sandbox_broker_supervisor_cleanup_claim.sql"
+        )
+        self.assertLess(base.name, cleanup.name)
+
     def test_no_secrets_or_unbounded_log_columns_are_stored(self):
         for forbidden in (
             "discord_token", "render_api_key", "github_token",
