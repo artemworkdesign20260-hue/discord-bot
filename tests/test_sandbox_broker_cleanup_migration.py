@@ -25,14 +25,14 @@ class SandboxBrokerCleanupMigrationTests(unittest.TestCase):
             with self.subTest(function=function_name):
                 self.assertEqual(
                     len(re.findall(
-                        rf"CREATE OR REPLACE FUNCTION public\\.{function_name}\\s*\\(",
+                        rf"CREATE OR REPLACE FUNCTION public\.{function_name}\s*\(",
                         self.sql,
                     )),
                     count,
                 )
 
     def test_all_dollar_quoted_blocks_are_balanced(self):
-        tags = re.findall(r"\\$[A-Za-z_][A-Za-z0-9_]*\\$", self.sql)
+        tags = re.findall(r"\$[A-Za-z_][A-Za-z0-9_]*\$", self.sql)
         counts = {tag: tags.count(tag) for tag in set(tags)}
         self.assertTrue(counts)
         self.assertTrue(all(count == 2 for count in counts.values()), counts)
@@ -57,7 +57,7 @@ class SandboxBrokerCleanupMigrationTests(unittest.TestCase):
         ):
             with self.subTest(function=function_name):
                 match = re.search(
-                    rf"CREATE OR REPLACE FUNCTION public\\.{function_name}\\s*\\(.*?\\nAS \\$[A-Za-z_][A-Za-z0-9_]*\\$(.*?)\\n\\$[A-Za-z_][A-Za-z0-9_]*\\$;",
+                    rf"CREATE OR REPLACE FUNCTION public\.{function_name}\s*\(.*?\nAS \$[A-Za-z_][A-Za-z0-9_]*\$(.*?)\n\$[A-Za-z_][A-Za-z0-9_]*\$;",
                     self.sql,
                     re.DOTALL,
                 )
