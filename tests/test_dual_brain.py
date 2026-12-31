@@ -113,7 +113,7 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
         result = await review_generated_project(
             client_task="Create a Discord bot.",
             files={
-                "main.py": "from helper import run\\n",
+                "main.py": "from helper import run\n",
                 "helper.py": "def run():\n    return True\n",
                 "nested/worker.py": "def work():\\n    return False\\n",
                 "requirements.txt": "discord.py==2.7.1\\n",
@@ -137,7 +137,7 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
 
         context = _project_structure_context({
             "main.py": "from helper import run\n\ndef start():\n    return run()\n",
-            "helper.py": "def run():\\n    return True\\n",
+            "helper.py": "def run():\n    return True\n",
         })
         self.assertIn("main.py", context)
         self.assertIn("from helper import run", context)
@@ -154,8 +154,8 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
         await review_generated_project(
             client_task="Create a Discord bot.",
             files={
-                "main.py": "from helper import run\\n",
-                "helper.py": "def run():\\n    return True\\n",
+                "main.py": "from helper import run\n",
+                "helper.py": "def run():\n    return True\n",
             },
             bot2=False,
             special_requirements="",
