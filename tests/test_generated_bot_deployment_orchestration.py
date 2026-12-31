@@ -40,7 +40,7 @@ class FakeCreationError(Exception):
         self.creation_uncertain = creation_uncertain
 
 
-def load_build_function(state, *, readiness=True, generation_error=None, publish_error=None,
+def load_build_function(state, *, readiness=True, generation_error=None, qa_error=None, publish_error=None,
                         render_error=None, persist_error_on_call=None,
                         generated_groq_key=None, request_token_value=("separate-discord-token", "123456789012345678")):
     source_path = Path(__file__).resolve().parents[1] / "main.py"
@@ -82,6 +82,22 @@ def load_build_function(state, *, readiness=True, generation_error=None, publish
         if generation_error:
             raise generation_error
         return {"main.py": "print('bot')", "requirements.txt": "discord.py\n"}
+
+    async def run_qa(files, *, platform):
+        from isolated_generated_project_qa import artifact_sha256
+        state["events"].append(("isolated_qa", platform))
+        if qa_error:
+            raise qa_error
+        return {
+            "status": "PASSED",
+            "job_id": "qa-job-test",
+            "artifact_sha256": artifact_sha256(files),
+            "worker_isolation_confirmed": True,
+            "checks_passed": True,
+            "cleanup_succeeded": True,
+        }
+
+    from isolated_generated_project_qa import verify_isolated_qa_result
 
     async def reserve(_order_id, _token, _bot_id):
         state["events"].append(("reserve_token",))
@@ -133,6 +149,8 @@ def load_build_function(state, *, readiness=True, generation_error=None, publish
         "retry_discord_request": retry_send,
         "save_order": save_order,
         "generate_software_project": generate,
+        "run_isolated_generated_project_qa": run_qa,
+        "verify_isolated_qa_result": verify_isolated_qa_result,
         "request_generated_discord_token": request_token,
         "reserve_generated_discord_token": reserve,
         "release_generated_discord_token": release,
@@ -215,7 +233,7 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
         names = [event[0] for event in state["events"]]
         self.assertEqual(
             names,
-            ["generate", "request_token", "reserve_token", "publish", "save", "deploy", "save", "readiness"],
+            ["generate", "isolated_qa", "request_token", "reserve_token", "publish", "save", "deploy", "save", "readiness"],
         )
         self.assertEqual(state["events"][-1][1]["require_discord_ready"], True)
         self.assertEqual(state["render_env"]["DISCORD_TOKEN"], "separate-discord-token")
@@ -233,6 +251,21 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
 
         names = [event[0] for event in state["events"]]
         self.assertEqual(names, ["generate"])
+        self.assertNotIn("request_token", names)
+        self.assertNotIn("reserve_token", names)
+        self.assertNotIn("publish", names)
+        self.assertNotIn("deploy", names)
+
+    async def test_isolated_qa_failure_stops_before_token_publication_and_render(self):
+        state = {"events": [], "notifications": []}
+        function = load_build_function(
+            state,
+            qa_error=RuntimeError("isolated runner unavailable"),
+        )
+        result = await function(self.make_order(), FakeThread())
+        self.assertFalse(result)
+        names = [event[0] for event in state["events"]]
+        self.assertEqual(names, ["generate", "isolated_qa"])
         self.assertNotIn("request_token", names)
         self.assertNotIn("reserve_token", names)
         self.assertNotIn("publish", names)
