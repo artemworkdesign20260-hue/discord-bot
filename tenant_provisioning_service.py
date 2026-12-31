@@ -72,9 +72,6 @@ async def provision_tenant_runtime_credentials(
         raise TenantLedgerError("Grox control-plane database is unavailable.")
     if not isinstance(runtime_role_kwargs, Mapping):
         raise TypeError("runtime_role_kwargs must be a mapping.")
-    delivery_callback = runtime_role_kwargs.get("deliver_connection_uri")
-    if not callable(delivery_callback):
-        raise TypeError("runtime_role_kwargs must include a tenant-scoped Render delivery callback.")
     async with pool.acquire() as connection:
         async with connection.transaction():
             ledger_row = await ensure_tenant_record(
@@ -109,6 +106,14 @@ async def provision_tenant_runtime_credentials(
         return TenantCredentialProvisioningOutcome(
             status="project_or_render_not_ready", attempt_count=attempt_count
         )
+
+    delivery_callback = runtime_role_kwargs.get("deliver_connection_uri")
+    if not callable(delivery_callback):
+        async with pool.acquire() as connection:
+            await release_tenant_lease(
+                connection, order_id=order_id, lease_token=lease_token
+            )
+        raise TypeError("runtime_role_kwargs must include a tenant-scoped Render delivery callback.")
 
     async def persist_operation_ids(*, operation_ids: tuple[str, ...], **_identity: Any) -> bool:
         async with pool.acquire() as connection:
