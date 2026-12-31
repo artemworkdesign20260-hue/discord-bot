@@ -1,5 +1,7 @@
 import ast
+import io
 import re
+import tokenize
 import unittest
 from pathlib import Path
 
@@ -14,7 +16,7 @@ def load_validator():
     )
     isolated = ast.Module(body=[function], type_ignores=[])
     import sys
-    namespace = {"ast": ast, "re": re, "sys": sys}
+    namespace = {"ast": ast, "io": io, "re": re, "sys": sys, "tokenize": tokenize}
     exec(compile(isolated, "main.py", "exec"), namespace)
     return namespace["validate_generated_project"]
 
