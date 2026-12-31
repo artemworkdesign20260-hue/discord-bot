@@ -122,6 +122,20 @@ async def provision_neon_runtime_role(
     login_may_be_enabled = False
     completed = False
 
+    async def require_live_lease() -> None:
+        if await ensure_live_lease() is not True:
+            raise NeonRuntimeRoleError(
+                "Tenant credential lease was lost before a provider or database mutation."
+            )
+
+    async def execute_sql_with_lease(statement: str) -> Any:
+        await require_live_lease()
+        return await execute_sql(statement)
+
+    async def create_role_with_lease(name: str, password: str) -> Any:
+        await require_live_lease()
+        return await create_role(name, password)
+
     try:
         role_state = await inspect_role(role_name=role_name)
         if not isinstance(role_state, Mapping):
@@ -137,27 +151,27 @@ async def provision_neon_runtime_role(
             if not isinstance(memberships, (list, tuple)) or memberships:
                 raise NeonRuntimeRoleError("Existing runtime role has unreviewed role memberships.")
             if role_state.get("can_login") is True:
-                await execute_sql(f"ALTER ROLE {role} NOLOGIN")
+                await execute_sql_with_lease(f"ALTER ROLE {role} NOLOGIN")
             elif role_state.get("can_login") is not False:
                 raise NeonRuntimeRoleError("Existing runtime role login state is unknown.")
         else:
             # Password is passed separately to the owner adapter, never embedded
             # in SQL text or included in a command string.
-            await create_role(role_name, temporary_password)
+            await create_role_with_lease(role_name, temporary_password)
 
-        await execute_sql(f"GRANT CONNECT ON DATABASE {db} TO {role}")
-        await execute_sql(f"GRANT USAGE ON SCHEMA {schema} TO {role}")
-        await execute_sql(
+        await execute_sql_with_lease(f"GRANT CONNECT ON DATABASE {db} TO {role}")
+        await execute_sql_with_lease(f"GRANT USAGE ON SCHEMA {schema} TO {role}")
+        await execute_sql_with_lease(
             f"GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA {schema} TO {role}"
         )
-        await execute_sql(
+        await execute_sql_with_lease(
             f"GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA {schema} TO {role}"
         )
-        await execute_sql(
+        await execute_sql_with_lease(
             f"ALTER DEFAULT PRIVILEGES FOR ROLE {owner} IN SCHEMA {schema} "
             f"GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO {role}"
         )
-        await execute_sql(
+        await execute_sql_with_lease(
             f"ALTER DEFAULT PRIVILEGES FOR ROLE {owner} IN SCHEMA {schema} "
             f"GRANT USAGE, SELECT ON SEQUENCES TO {role}"
         )
@@ -215,7 +229,7 @@ async def provision_neon_runtime_role(
             raise NeonRuntimeRoleError("Tenant credential lease was lost before enabling login.")
 
         login_may_be_enabled = True
-        await execute_sql(f"ALTER ROLE {role} LOGIN")
+        await execute_sql_with_lease(f"ALTER ROLE {role} LOGIN")
 
         uri = await get_connection_uri(
             project_id=project_id,
