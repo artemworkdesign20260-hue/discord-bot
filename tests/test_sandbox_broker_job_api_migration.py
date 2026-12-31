@@ -48,6 +48,9 @@ class SandboxBrokerJobApiMigrationTests(unittest.TestCase):
         self.assertIn("deadline_seconds <> p_deadline_seconds", enqueue)
         self.assertIn("deadline_seconds, deadline_at, attempt_limit", enqueue)
         self.assertIn("cannot add deadline_seconds while broker jobs already exist", self.sql)
+        self.assertIn("ADD COLUMN IF NOT EXISTS deadline_seconds INTEGER NOT NULL DEFAULT 300", self.sql)
+        self.assertLess(self.sql.index("DO $deadline_column$"), self.sql.index("ALTER TABLE public.sandbox_broker_jobs"))
+        self.assertIn("AND EXISTS (SELECT 1 FROM public.sandbox_broker_jobs)", self.sql)
         self.assertIn("artifact_ref", enqueue)
 
     def test_claim_is_atomic_and_excludes_expired_or_exhausted_jobs(self):
