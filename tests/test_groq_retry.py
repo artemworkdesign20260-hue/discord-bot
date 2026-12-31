@@ -4,6 +4,24 @@ from groq_retry import is_groq_tpm_limit_error, is_retryable_groq_error, is_retr
 
 
 class GroqRetryHelpersTests(unittest.TestCase):
+    def test_metadata_response_preserves_exact_content_boundaries(self):
+        from groq_retry import format_groq_response
+
+        content = '{"summary":"Plan with '
+        result = format_groq_response(
+            content, "length", {"total_tokens": 10}, True
+        )
+        self.assertEqual(result["content"], content)
+        self.assertEqual(result["finish_reason"], "length")
+
+    def test_non_metadata_response_remains_trimmed(self):
+        from groq_retry import format_groq_response
+
+        self.assertEqual(
+            format_groq_response("  ordinary response  ", "stop", {}, False),
+            "ordinary response",
+        )
+
     def test_parses_numeric_seconds(self):
         self.assertEqual(parse_retry_delay_seconds("12"), 12)
         self.assertEqual(parse_retry_delay_seconds("1.5"), 2)
