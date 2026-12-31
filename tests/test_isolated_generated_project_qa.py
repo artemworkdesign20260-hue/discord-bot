@@ -1,0 +1,71 @@
+import unittest
+
+from isolated_generated_project_qa import (
+    IsolatedQAUnavailable,
+    artifact_sha256,
+    run_isolated_generated_project_qa,
+    verify_isolated_qa_result,
+)
+
+
+class IsolatedGeneratedProjectQATests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.files = {
+            "main.py": "print('hello')\n",
+            "requirements.txt": "discord.py==2.7.1\n",
+        }
+
+    def valid_proof(self):
+        return {
+            "status": "PASSED",
+            "job_id": "qa-job-123",
+            "artifact_sha256": artifact_sha256(self.files),
+            "worker_isolation_confirmed": True,
+            "checks_passed": True,
+            "cleanup_succeeded": True,
+        }
+
+    def test_artifact_digest_is_stable_and_order_independent(self):
+        reordered = dict(reversed(list(self.files.items())))
+        self.assertEqual(artifact_sha256(self.files), artifact_sha256(reordered))
+
+    def test_artifact_digest_changes_when_any_file_changes(self):
+        changed = dict(self.files)
+        changed["main.py"] += "# changed\n"
+        self.assertNotEqual(artifact_sha256(self.files), artifact_sha256(changed))
+
+    def test_rejects_empty_artifact_and_unsafe_paths(self):
+        for files in ({}, {"../escape.py": "pass"}, {"/absolute.py": "pass"},
+                      {"folder\\escape.py": "pass"}, {"folder//file.py": "pass"}):
+            with self.subTest(files=files):
+                with self.assertRaises(ValueError):
+                    artifact_sha256(files)
+
+    async def test_missing_isolated_runner_fails_closed(self):
+        with self.assertRaises(IsolatedQAUnavailable):
+            await run_isolated_generated_project_qa(self.files, platform="Discord")
+
+    def test_accepts_only_complete_proof_for_exact_artifact(self):
+        verify_isolated_qa_result(self.files, self.valid_proof())
+
+    def test_rejects_proof_for_different_artifact(self):
+        proof = self.valid_proof()
+        proof["artifact_sha256"] = "0" * 64
+        with self.assertRaisesRegex(ValueError, "digest"):
+            verify_isolated_qa_result(self.files, proof)
+
+    def test_rejects_pass_without_confirmed_cleanup(self):
+        proof = self.valid_proof()
+        proof["cleanup_succeeded"] = False
+        with self.assertRaisesRegex(ValueError, "cleanup_succeeded"):
+            verify_isolated_qa_result(self.files, proof)
+
+    def test_rejects_pass_without_confirmed_isolation(self):
+        proof = self.valid_proof()
+        proof["worker_isolation_confirmed"] = False
+        with self.assertRaisesRegex(ValueError, "worker_isolation_confirmed"):
+            verify_isolated_qa_result(self.files, proof)
+
+
+if __name__ == "__main__":
+    unittest.main()
