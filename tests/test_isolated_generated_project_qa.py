@@ -19,9 +19,11 @@ class IsolatedGeneratedProjectQATests(unittest.IsolatedAsyncioTestCase):
         return {
             "status": "PASSED",
             "job_id": "qa-job-123",
+            "qa_profile": "discord-offline-v1",
             "artifact_sha256": artifact_sha256(self.files),
             "worker_isolation_confirmed": True,
             "checks_passed": True,
+            "health_check_passed": True,
             "cleanup_succeeded": True,
         }
 
@@ -58,6 +60,18 @@ class IsolatedGeneratedProjectQATests(unittest.IsolatedAsyncioTestCase):
         proof = self.valid_proof()
         proof["cleanup_succeeded"] = False
         with self.assertRaisesRegex(ValueError, "cleanup_succeeded"):
+            verify_isolated_qa_result(self.files, proof)
+
+    def test_rejects_pass_without_health_check(self):
+        proof = self.valid_proof()
+        proof["health_check_passed"] = False
+        with self.assertRaisesRegex(ValueError, "health_check_passed"):
+            verify_isolated_qa_result(self.files, proof)
+
+    def test_rejects_unsupported_qa_profile(self):
+        proof = self.valid_proof()
+        proof["qa_profile"] = "discord-live"
+        with self.assertRaisesRegex(ValueError, "profile"):
             verify_isolated_qa_result(self.files, proof)
 
     def test_rejects_pass_without_confirmed_isolation(self):
