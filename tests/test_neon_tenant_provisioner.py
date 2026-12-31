@@ -5,6 +5,7 @@ from neon_tenant_provisioner import (
     NeonProvisioningIdentityError,
     NeonProvisioningReconciliationRequired,
     NeonTenantProjectProvisioner,
+    NeonRuntimeRoleApiAdapter,
     derive_tenant_project_name,
     validate_tenant_project_name,
 )
@@ -382,6 +383,78 @@ class NeonTenantProjectProvisionerTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(fake.calls, [])
 
+
+
+
+class NeonRuntimeRoleApiAdapterTests(unittest.IsolatedAsyncioTestCase):
+    async def test_reset_discards_one_time_password_and_returns_only_safe_fields(self):
+        calls = []
+        password = "never-return-this-one-time-password"
+
+        async def request(method, url, *, headers, params, payload):
+            calls.append((method, url, params, payload))
+            return 200, {
+                "role": {"name": "grox_runtime_701", "password": password},
+                "operations": [{"id": "12345678-1234-4234-8234-123456789abc"}],
+            }
+
+        adapter = NeonRuntimeRoleApiAdapter(api_key=API_KEY, request_json=request)
+        result = await adapter.reset_password(
+            project_id="project-701",
+            branch_id="br-main-701",
+            role_name="grox_runtime_701",
+        )
+        self.assertEqual(result, {
+            "role": {"name": "grox_runtime_701"},
+            "operations": [{"id": "12345678-1234-4234-8234-123456789abc"}],
+        })
+        self.assertNotIn(password, repr(result))
+        self.assertEqual(calls[0][0], "POST")
+        self.assertTrue(calls[0][1].endswith(
+            "/projects/project-701/branches/br-main-701/roles/grox_runtime_701/reset_password"
+        ))
+
+    async def test_connection_uri_lookup_uses_exact_branch_database_and_role(self):
+        calls = []
+
+        async def request(method, url, *, headers, params, payload):
+            calls.append((method, url, params, payload))
+            return 200, {"uri": "postgresql://grox_runtime_701:secret@ep-test.aws.neon.tech/neondb?sslmode=require"}
+
+        adapter = NeonRuntimeRoleApiAdapter(api_key=API_KEY, request_json=request)
+        uri = await adapter.get_connection_uri(
+            project_id="project-701",
+            branch_id="br-main-701",
+            database_name="neondb",
+            role_name="grox_runtime_701",
+        )
+        self.assertIn("ep-test.aws.neon.tech", uri)
+        self.assertEqual(calls[0][0], "GET")
+        self.assertEqual(calls[0][2], {
+            "branch_id": "br-main-701",
+            "database_name": "neondb",
+            "role_name": "grox_runtime_701",
+        })
+
+    async def test_reset_rejects_mismatched_role_and_uncertain_response(self):
+        async def wrong_role(method, url, *, headers, params, payload):
+            return 200, {"role": {"name": "neondb_owner", "password": "secret"}, "operations": []}
+
+        adapter = NeonRuntimeRoleApiAdapter(api_key=API_KEY, request_json=wrong_role)
+        with self.assertRaises(NeonProvisioningIdentityError):
+            await adapter.reset_password(
+                project_id="project-701", branch_id="br-main-701",
+                role_name="grox_runtime_701",
+            )
+
+        async def uncertain(method, url, *, headers, params, payload):
+            raise TimeoutError("do not expose")
+        adapter = NeonRuntimeRoleApiAdapter(api_key=API_KEY, request_json=uncertain)
+        with self.assertRaises(NeonProvisioningReconciliationRequired):
+            await adapter.reset_password(
+                project_id="project-701", branch_id="br-main-701",
+                role_name="grox_runtime_701",
+            )
 
 if __name__ == "__main__":
     unittest.main()
