@@ -73,8 +73,16 @@ async def _read_direct_database_url(
                 "Render environment response is malformed."
             )
         for item in body:
-            env_var = item.get("envVar") if isinstance(item, Mapping) else None
-            if isinstance(env_var, Mapping) and env_var.get("key") == "DATABASE_URL":
+            if not isinstance(item, Mapping) or not isinstance(item.get("envVar"), Mapping):
+                raise RenderTenantCredentialError(
+                    "Render environment page contains a malformed entry."
+                )
+            env_var = item["envVar"]
+            if not isinstance(env_var.get("key"), str):
+                raise RenderTenantCredentialError(
+                    "Render environment page contains an invalid key."
+                )
+            if env_var.get("key") == "DATABASE_URL":
                 value = env_var.get("value")
                 if not isinstance(value, str):
                     raise RenderTenantCredentialError(
