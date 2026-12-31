@@ -265,7 +265,7 @@ class TenantProvisioningServiceTests(unittest.IsolatedAsyncioTestCase):
             "create_attempted_at": None,
         }
         with (
-            patch("tenant_provisioning_service.ensure_tenant_record", new=AsyncMock()),
+            patch("tenant_provisioning_service.ensure_tenant_record", new=AsyncMock(return_value={"order_id": ORDER_ID, "tenant_key": TENANT_NAME, "neon_project_name": TENANT_NAME, "neon_org_id": ORG_ID, "neon_region_id": REGION_ID, "status": "project_created"})),
             patch("tenant_provisioning_service.claim_tenant_lease", new=AsyncMock(return_value=claim)),
             patch("tenant_provisioning_service.mark_tenant_create_intent", new=AsyncMock(return_value=True)) as intent,
             patch("tenant_provisioning_service.mark_tenant_project_created", new=AsyncMock(return_value=True)) as persist,
@@ -302,7 +302,7 @@ class TenantProvisioningServiceTests(unittest.IsolatedAsyncioTestCase):
             "create_attempted_at": object(),
         }
         with (
-            patch("tenant_provisioning_service.ensure_tenant_record", new=AsyncMock()),
+            patch("tenant_provisioning_service.ensure_tenant_record", new=AsyncMock(return_value={"order_id": ORDER_ID, "tenant_key": TENANT_NAME, "neon_project_name": TENANT_NAME, "neon_org_id": ORG_ID, "neon_region_id": REGION_ID, "status": "project_created"})),
             patch("tenant_provisioning_service.claim_tenant_lease", new=AsyncMock(return_value=claim)),
             patch("tenant_provisioning_service.mark_tenant_create_intent", new=AsyncMock()) as intent,
             patch("tenant_provisioning_service.mark_tenant_reconciliation_required", new=AsyncMock(return_value=True)) as reconcile,
@@ -359,7 +359,7 @@ class TenantProvisioningServiceTests(unittest.IsolatedAsyncioTestCase):
         provisioner = make_provisioner()
         provisioner.provision_project = AsyncMock()
         with (
-            patch("tenant_provisioning_service.ensure_tenant_record", new=AsyncMock()),
+            patch("tenant_provisioning_service.ensure_tenant_record", new=AsyncMock(return_value={"order_id": ORDER_ID, "tenant_key": TENANT_NAME, "neon_project_name": TENANT_NAME, "neon_org_id": ORG_ID, "neon_region_id": REGION_ID, "status": "project_created"})),
             patch("tenant_provisioning_service.claim_tenant_lease", new=AsyncMock(return_value=None)),
         ):
             outcome = await provision_tenant_neon_project(
@@ -393,7 +393,7 @@ class TenantProvisioningServiceTests(unittest.IsolatedAsyncioTestCase):
             "create_attempted_at": object(),
         }
         with (
-            patch("tenant_provisioning_service.ensure_tenant_record", new=AsyncMock()),
+            patch("tenant_provisioning_service.ensure_tenant_record", new=AsyncMock(return_value={"order_id": ORDER_ID, "tenant_key": TENANT_NAME, "neon_project_name": TENANT_NAME, "neon_org_id": ORG_ID, "neon_region_id": REGION_ID, "status": "project_created"})),
             patch("tenant_provisioning_service.claim_tenant_lease", new=AsyncMock(return_value=claim)),
             patch("tenant_provisioning_service.persist_tenant_operation_ids", new=AsyncMock(return_value=True)),
             patch.object(provisioner, "wait_for_operations", new=AsyncMock(return_value=("finished",))),
@@ -427,7 +427,7 @@ class TenantProvisioningServiceTests(unittest.IsolatedAsyncioTestCase):
             "neon_operation_ids": [],
         }
         with (
-            patch("tenant_provisioning_service.ensure_tenant_record", new=AsyncMock()),
+            patch("tenant_provisioning_service.ensure_tenant_record", new=AsyncMock(return_value={"order_id": ORDER_ID, "tenant_key": TENANT_NAME, "neon_project_name": TENANT_NAME, "neon_org_id": ORG_ID, "neon_region_id": REGION_ID, "status": "project_created"})),
             patch("tenant_provisioning_service.claim_tenant_lease", new=AsyncMock(return_value=claim)),
             patch("tenant_provisioning_service.mark_tenant_reconciliation_required", new=AsyncMock(return_value=True)) as reconcile,
             patch("tenant_provisioning_service.mark_tenant_project_created", new=AsyncMock()) as persist_project,
@@ -462,7 +462,7 @@ class TenantProvisioningServiceTests(unittest.IsolatedAsyncioTestCase):
             "neon_operation_ids": [],
         }
         with (
-            patch("tenant_provisioning_service.ensure_tenant_record", new=AsyncMock()),
+            patch("tenant_provisioning_service.ensure_tenant_record", new=AsyncMock(return_value={"order_id": ORDER_ID, "tenant_key": TENANT_NAME, "neon_project_name": TENANT_NAME, "neon_org_id": ORG_ID, "neon_region_id": REGION_ID, "status": "project_created"})),
             patch("tenant_provisioning_service.claim_tenant_lease", new=AsyncMock(return_value=claim)),
             patch("tenant_provisioning_service.mark_tenant_create_intent", new=AsyncMock(return_value=True)),
             patch("tenant_provisioning_service.mark_tenant_reconciliation_required", new=AsyncMock(return_value=True)) as reconcile,
@@ -497,7 +497,7 @@ class TenantProvisioningServiceTests(unittest.IsolatedAsyncioTestCase):
         claim = {"lease_token": uuid.uuid4(), "attempt_count": 1,
                  "create_attempted_at": None, "neon_operation_ids": []}
         with (
-            patch("tenant_provisioning_service.ensure_tenant_record", new=AsyncMock()),
+            patch("tenant_provisioning_service.ensure_tenant_record", new=AsyncMock(return_value={"order_id": ORDER_ID, "tenant_key": TENANT_NAME, "neon_project_name": TENANT_NAME, "neon_org_id": ORG_ID, "neon_region_id": REGION_ID, "status": "project_created"})),
             patch("tenant_provisioning_service.claim_tenant_lease", new=AsyncMock(return_value=claim)),
             patch("tenant_provisioning_service.mark_tenant_create_intent", new=AsyncMock(return_value=True)),
             patch("tenant_provisioning_service.persist_tenant_operation_ids", new=AsyncMock(return_value=True)) as persist_ops,
@@ -529,7 +529,7 @@ class TenantProvisioningServiceTests(unittest.IsolatedAsyncioTestCase):
         claim = {"lease_token": uuid.uuid4(), "attempt_count": 2,
                  "create_attempted_at": object(), "neon_operation_ids": [operation_id]}
         with (
-            patch("tenant_provisioning_service.ensure_tenant_record", new=AsyncMock()),
+            patch("tenant_provisioning_service.ensure_tenant_record", new=AsyncMock(return_value={"order_id": ORDER_ID, "tenant_key": TENANT_NAME, "neon_project_name": TENANT_NAME, "neon_org_id": ORG_ID, "neon_region_id": REGION_ID, "status": "project_created"})),
             patch("tenant_provisioning_service.claim_tenant_lease", new=AsyncMock(return_value=claim)),
             patch("tenant_provisioning_service.mark_tenant_project_created", new=AsyncMock(return_value=True)),
             patch("tenant_provisioning_service.persist_tenant_operation_ids", new=AsyncMock()) as persist_ops,
@@ -561,7 +561,7 @@ class TenantProvisioningServiceTests(unittest.IsolatedAsyncioTestCase):
                  "create_attempted_at": object(),
                  "neon_operation_ids": '["' + operation_id + '"]'}
         with (
-            patch("tenant_provisioning_service.ensure_tenant_record", new=AsyncMock()),
+            patch("tenant_provisioning_service.ensure_tenant_record", new=AsyncMock(return_value={"order_id": ORDER_ID, "tenant_key": TENANT_NAME, "neon_project_name": TENANT_NAME, "neon_org_id": ORG_ID, "neon_region_id": REGION_ID, "status": "project_created"})),
             patch("tenant_provisioning_service.claim_tenant_lease", new=AsyncMock(return_value=claim)),
             patch("tenant_provisioning_service.mark_tenant_project_created", new=AsyncMock(return_value=True)),
             patch("tenant_provisioning_service.release_tenant_lease", new=AsyncMock(return_value=True)),
