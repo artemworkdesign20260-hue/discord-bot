@@ -5557,11 +5557,27 @@ def validate_generated_project(
             )
 
     if main_tree_for_storage is not None:
+        # Only module-level functions count as Bot 2 implementation and
+        # self-test entry points. Nested helpers must not spoof missing functions.
         function_nodes = {
             node.name: node
-            for node in ast.walk(main_tree_for_storage)
+            for node in main_tree_for_storage.body
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
         }
+
+        def executable_function_nodes(function):
+            pending = list(reversed(function.body))
+            result = []
+            while pending:
+                node = pending.pop()
+                if isinstance(
+                    node,
+                    (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda),
+                ):
+                    continue
+                result.append(node)
+                pending.extend(reversed(list(ast.iter_child_nodes(node))))
+            return result
         self_test_helpers = {
             "test_lead_classification": "classify_lead",
             "test_deduplication": "is_duplicate_lead",
@@ -5585,7 +5601,8 @@ def validate_generated_project(
                     f"Bot 2 має містити self-test {test_name}()."
                 )
                 continue
-            if not any(isinstance(node, ast.Assert) for node in ast.walk(test_node)):
+            test_nodes = executable_function_nodes(test_node)
+            if not any(isinstance(node, ast.Assert) for node in test_nodes):
                 errors.append(
                     f"Self-test {test_name}() має містити assert-перевірки."
                 )
@@ -5593,7 +5610,7 @@ def validate_generated_project(
                 isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Name)
                 and node.func.id == helper_name
-                for node in ast.walk(test_node)
+                for root in test_nodes for node in ast.walk(root)
             ):
                 errors.append(
                     f"Self-test {test_name}() має перевіряти реальну функцію {helper_name}()."
@@ -5603,9 +5620,10 @@ def validate_generated_project(
         if runner_node is None:
             errors.append("Bot 2 має містити run_self_tests() для запуску всіх перевірок.")
         else:
+            runner_nodes = executable_function_nodes(runner_node)
             called_tests = {
                 node.func.id
-                for node in ast.walk(runner_node)
+                for root in runner_nodes for node in ast.walk(root)
                 if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
             }
             missing_tests = set(self_test_helpers) - called_tests
