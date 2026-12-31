@@ -122,6 +122,13 @@ CREATE TABLE IF NOT EXISTS public.sandbox_broker_jobs (
          AND lease_deadline_at >= lease_expires_at)
     ),
     CHECK (
+        state = 'RUNNING'
+        OR (
+            lease_owner IS NULL AND lease_token_hash IS NULL
+            AND lease_expires_at IS NULL AND lease_deadline_at IS NULL
+        )
+    ),
+    CHECK (
         state <> 'RUNNING'
         OR (lease_owner IS NOT NULL AND attempt_count > 0 AND started_at IS NOT NULL)
     ),
