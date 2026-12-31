@@ -7277,6 +7277,8 @@ async def process_order(
                 }
             ):
                 order.status = "INTERRUPTED"
+                order.error_type = order.error_type or "CancelledError"
+                order.error_stage = order.error_stage or current_stage
             try:
                 await save_order(order)
             except Exception as persist_error:
