@@ -645,6 +645,21 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         files["main.py"] = "def broken(:\n"
         self.assertTrue(any("Синтаксична помилка" in error for error in validate_generated_project(files, require_discord=True)))
 
+    def test_rejects_dynamic_sys_modules_access(self):
+        for source in (
+            "import sys\\ngetattr(sys, 'modules')['os'].system('echo unsafe')\\n",
+            "import sys\\nfrom operator import attrgetter\\nattrgetter('modules')(sys)['builtins'].exec('print(1)')\\n",
+            "import sys\\nread = getattr\\nmodules = read(sys, 'modules')\\n",
+            "import sys\\nmodules = sys.__dict__['modules']\\n",
+        ):
+            with self.subTest(source=source):
+                files = self.valid_files()
+                files["helpers.py"] = source
+                self.assertTrue(any(
+                    "sys.modules" in error or "sys.__dict__" in error
+                    for error in validate_generated_project(files, require_discord=True)
+                ))
+
     def test_rejects_sys_modules_access_that_can_bypass_import_guards(self):
         for source in (
             "import sys\nmodule = sys.modules['os']\nmodule.system('echo unsafe')\n",
