@@ -5,6 +5,7 @@ identifiers and lifecycle metadata, never API keys, passwords, or connection URI
 """
 from __future__ import annotations
 
+import json
 import re
 import uuid
 from typing import Any, Mapping
@@ -287,7 +288,7 @@ async def persist_tenant_operation_ids(
         """,
         order_id,
         token,
-        __import__("json").dumps(normalized),
+        json.dumps(normalized),
     )
     return row is not None
 
