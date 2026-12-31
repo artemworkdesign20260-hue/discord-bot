@@ -195,7 +195,7 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(result["approved"])
         self.assertIn("missing helper.run", result["issues"][0])
         self.assertEqual(len(prompts), 3)
-        self.assertIn("КАРТА СТРУКТУРИ ВСЬОГО ПРОЄКТУ", prompts[-1])
+        self.assertIn("КАРТА ВСЬОГО ПРОЄКТУ", prompts[-1])
         self.assertIn("усі схвалені", prompts[-1])
 
     async def test_integration_review_budget_is_reserved_before_any_groq_call(self):
