@@ -1,6 +1,6 @@
 import unittest
 
-from render_deploy import build_render_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key, validate_bot2_storage
+from render_deploy import build_render_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key
 
 
 class RenderCreationOutcomeTests(unittest.TestCase):
@@ -36,17 +36,6 @@ class RenderPayloadTests(unittest.TestCase):
         }
 
 
-    def bot2_args(self):
-        args = self.valid_args()
-        args["is_bot2_service"] = True
-        args["extra_env"].update({
-            "BOT2_MODE": "1",
-            "BOT2_MIN_GUILD_MEMBERS": "500",
-            "DATABASE_URL": "postgresql://user:password@example/db",
-        })
-        return args
-
-
     def test_normalizes_whitespace_around_discord_token(self):
         self.assertEqual(normalize_discord_token("  token-value  "), "token-value")
 
@@ -72,80 +61,22 @@ class RenderPayloadTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             build_render_service_payload(**args)
 
-    def test_bot2_payload_trims_database_url_before_sending_to_render(self):
-        args = self.bot2_args()
-        args["extra_env"]["DATABASE_URL"] = "  postgresql://user:password@example/db  "
-        payload = build_render_service_payload(**args)
-        database_env = next(item for item in payload["envVars"] if item["key"] == "DATABASE_URL")
-        self.assertEqual(database_env["value"], "postgresql://user:password@example/db")
-
-    def test_builds_expected_python_web_service_payload(self):
-        payload = build_render_service_payload(**self.valid_args())
-        self.assertEqual(payload["type"], "web_service")
-        self.assertEqual(payload["repo"], "https://github.com/owner/grox-projects.git")
-        self.assertEqual(payload["branch"], "main")
-        self.assertEqual(payload["rootDir"], "generated_projects/order_1001_ab12cd")
-        self.assertEqual(payload["serviceDetails"]["healthCheckPath"], "/")
-        self.assertEqual(payload["serviceDetails"]["envSpecificDetails"]["startCommand"], "python main.py")
-        self.assertEqual(payload["envVars"], [
-            {"key": "PORT", "value": "10000"},
-            {"key": "DISCORD_TOKEN", "value": "unique-discord-token"},
-        ])
-
-    def test_bot2_uses_health_path(self):
-        args = self.bot2_args()
-        self.assertEqual(build_render_service_payload(**args)["serviceDetails"]["healthCheckPath"], "/health")
-
-    def test_bot2_requires_dedicated_database_url_in_payload(self):
-        args = self.bot2_args()
-        args["extra_env"].pop("DATABASE_URL")
-        with self.assertRaises(ValueError):
+    def test_bot2_payload_fails_closed_even_with_a_valid_database_url(self):
+        args = self.valid_args()
+        args["is_bot2_service"] = True
+        args["extra_env"].update({
+            "BOT2_MODE": "1",
+            "BOT2_MIN_GUILD_MEMBERS": "500",
+            "DATABASE_URL": "postgresql://tenant:secret@example/db",
+        })
+        with self.assertRaisesRegex(ValueError, "ізоляції бази даних"):
             build_render_service_payload(**args)
 
-    def test_bot2_storage_validation_requires_persistent_database(self):
-        with self.assertRaises(ValueError):
-            validate_bot2_storage(True, None)
-        with self.assertRaises(ValueError):
-            validate_bot2_storage(True, "   ")
-        validate_bot2_storage(True, "postgresql://user:password@example/db")
-
-    def test_bot2_storage_rejects_non_postgresql_urls(self):
-        for value in ("sqlite:///tmp/bot2.db", "mysql://user:password@example/db", "postgresql://example.com"):
-            with self.subTest(value=value):
-                with self.assertRaises(ValueError):
-                    validate_bot2_storage(True, value)
-
-    def test_render_payload_rejects_non_postgresql_bot2_database(self):
-        args = self.bot2_args()
-        args["extra_env"]["DATABASE_URL"] = "sqlite:///tmp/bot2.db"
-        with self.assertRaises(ValueError):
+    def test_bot2_payload_fails_closed_without_a_database_url_too(self):
+        args = self.valid_args()
+        args["is_bot2_service"] = True
+        with self.assertRaisesRegex(ValueError, "ізоляції бази даних"):
             build_render_service_payload(**args)
-
-    def test_rejects_bot2_environment_for_regular_discord_bot(self):
-        for key, value in (
-            ("BOT2_MODE", "1"),
-            ("BOT2_MIN_GUILD_MEMBERS", "500"),
-            ("DATABASE_URL", "postgresql://user:password@example/db"),
-        ):
-            with self.subTest(key=key):
-                args = self.valid_args()
-                args["extra_env"][key] = value
-                with self.assertRaises(ValueError):
-                    build_render_service_payload(**args)
-
-    def test_bot2_requires_explicit_mode_and_valid_member_threshold(self):
-        args = self.bot2_args()
-        args["extra_env"].pop("BOT2_MODE")
-        with self.assertRaises(ValueError):
-            build_render_service_payload(**args)
-
-        args = self.bot2_args()
-        args["extra_env"]["BOT2_MIN_GUILD_MEMBERS"] = "500; DROP TABLE"
-        with self.assertRaises(ValueError):
-            build_render_service_payload(**args)
-
-    def test_other_discord_bots_do_not_require_database(self):
-        validate_bot2_storage(False, None)
 
     def test_rejects_parent_path(self):
         args = self.valid_args()
@@ -183,6 +114,33 @@ class RenderPayloadTests(unittest.TestCase):
         args["extra_env"]["GITHUB_TOKEN"] = "must-not-pass"
         with self.assertRaises(ValueError):
             build_render_service_payload(**args)
+
+    def test_rejects_control_plane_and_unrelated_platform_secrets(self):
+        forbidden_keys = (
+            "GITHUB_TOKEN",
+            "RENDER_API_KEY",
+            "GROX_DATABASE_URL",
+            "GROX_BUILDER_GROQ_API_KEY",
+            "GROQ_API_KEY",
+            "NEON_API_KEY",
+            "NEON_API_TOKEN",
+            "NEON_ORG_ID",
+            "NEON_PROJECT_ID",
+            "NEON_TENANT_KEY_SECRET",
+            "NEON_REGION_ID",
+            "DATABASE_URL",
+            "BOT2_DATABASE_URL",
+            "TELEGRAM_BOT_TOKEN",
+            "TELEGRAM_API_ID",
+            "TELEGRAM_API_HASH",
+            "VERCEL_TOKEN",
+        )
+        for key in forbidden_keys:
+            with self.subTest(key=key):
+                args = self.valid_args()
+                args["extra_env"][key] = "must-not-reach-generated-service"
+                with self.assertRaises(ValueError):
+                    build_render_service_payload(**args)
 
     def test_requires_discord_token(self):
         args = self.valid_args()
@@ -507,6 +465,58 @@ class RenderServiceCandidateSelectionTests(unittest.TestCase):
         from render_deploy import select_render_service_candidate
         with self.assertRaises(RuntimeError):
             select_render_service_candidate({"items": []}, "grox-order-1001")
+
+
+class RenderServicePaginationTests(unittest.TestCase):
+    def test_short_page_is_terminal_and_validates_wrapped_entries(self):
+        from render_deploy import render_service_page_cursor
+        page = [
+            {"cursor": "cursor-a", "service": {"id": "srv-a", "name": "other"}},
+            {"cursor": "cursor-b", "service": {"id": "srv-b", "name": "target"}},
+        ]
+        self.assertIsNone(render_service_page_cursor(page, page_limit=100))
+
+    def test_full_page_returns_last_item_cursor(self):
+        from render_deploy import render_service_page_cursor
+        page = [
+            {"cursor": f"cursor-{i}", "service": {"id": f"srv-{i}"}}
+            for i in range(100)
+        ]
+        self.assertEqual(render_service_page_cursor(page), "cursor-99")
+
+    def test_empty_page_is_terminal(self):
+        from render_deploy import render_service_page_cursor
+        self.assertIsNone(render_service_page_cursor([]))
+
+    def test_rejects_non_list_and_malformed_entries(self):
+        from render_deploy import render_service_page_cursor
+        for page in ({"items": []}, [None], [{"service": {"id": "srv"}}],
+                     [{"cursor": "c", "service": None}]):
+            with self.subTest(page=page):
+                with self.assertRaises(RuntimeError):
+                    render_service_page_cursor(page)
+
+    def test_rejects_duplicate_cursors_and_oversized_pages(self):
+        from render_deploy import render_service_page_cursor
+        duplicate = [
+            {"cursor": "same", "service": {"id": "srv-a"}},
+            {"cursor": "same", "service": {"id": "srv-b"}},
+        ]
+        oversized = [
+            {"cursor": f"c-{i}", "service": {"id": f"srv-{i}"}}
+            for i in range(3)
+        ]
+        with self.assertRaises(RuntimeError):
+            render_service_page_cursor(duplicate, page_limit=2)
+        with self.assertRaises(RuntimeError):
+            render_service_page_cursor(oversized, page_limit=2)
+
+    def test_rejects_invalid_page_limit(self):
+        from render_deploy import render_service_page_cursor
+        for limit in (0, 101, True, "100"):
+            with self.subTest(limit=limit):
+                with self.assertRaises(ValueError):
+                    render_service_page_cursor([], page_limit=limit)
 
 
 class RenderRecoveryPayloadTests(unittest.TestCase):

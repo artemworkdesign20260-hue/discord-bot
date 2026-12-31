@@ -132,8 +132,12 @@ async def publish_files_atomically(
     *,
     create_branch_if_missing: bool = False,
     base_branch: str | None = None,
+    orphan_new_branch: bool = False,
 ) -> dict:
-    """Create one tree and one commit, then atomically advance/create its branch ref."""
+    """Publish a complete project; optionally create a parentless, clean project branch."""
+    if orphan_new_branch and not create_branch_if_missing:
+        raise ValueError("Ізольована публікація потребує create_branch_if_missing=True.")
+
     entries = build_github_tree_entries(root_dir, files)
     branch = validate_git_branch_name(branch)
     branch_ref = quote(branch, safe="/")
@@ -171,43 +175,67 @@ async def publish_files_atomically(
     except RuntimeError as error:
         if not create_branch_if_missing or "(404)" not in str(error):
             raise
-        if not isinstance(base_branch, str) or not base_branch.strip():
-            raise ValueError("Для нової гілки GitHub потрібно вказати base_branch.") from error
-        base_branch = validate_git_branch_name(base_branch)
         branch_exists = False
+        ref_data = None
+
+    if branch_exists and orphan_new_branch:
+        raise RuntimeError(
+            "Ізольована гілка проєкту вже існує; повторну публікацію заблоковано "
+            "для захисту її дерева файлів."
+        )
+
+    base_sha = None
+    base_tree_sha = None
+    if branch_exists:
+        base_sha = (ref_data.get("object") or {}).get("sha")
+        if not isinstance(base_sha, str) or not base_sha:
+            raise RuntimeError("GitHub не повернув SHA поточного коміту гілки.")
+        commit_data = await request_json(
+            "GET", f"{base_url}/commits/{base_sha}"
+        )
+        base_tree_sha = (commit_data.get("tree") or {}).get("sha")
+        if not isinstance(base_tree_sha, str) or not base_tree_sha:
+            raise RuntimeError("GitHub не повернув базове дерево гілки.")
+    elif not orphan_new_branch:
+        if not isinstance(base_branch, str) or not base_branch.strip():
+            raise ValueError("Для нової гілки GitHub потрібно вказати base_branch.")
+        base_branch = validate_git_branch_name(base_branch)
         ref_data = await request_json(
             "GET",
             f"{base_url}/ref/heads/{quote(base_branch, safe='/')}",
         )
+        base_sha = (ref_data.get("object") or {}).get("sha")
+        if not isinstance(base_sha, str) or not base_sha:
+            raise RuntimeError("GitHub не повернув SHA базового коміту гілки.")
+        commit_data = await request_json(
+            "GET", f"{base_url}/commits/{base_sha}"
+        )
+        base_tree_sha = (commit_data.get("tree") or {}).get("sha")
+        if not isinstance(base_tree_sha, str) or not base_tree_sha:
+            raise RuntimeError("GitHub не повернув базове дерево гілки.")
 
-    base_sha = (ref_data.get("object") or {}).get("sha")
-    if not isinstance(base_sha, str) or not base_sha:
-        raise RuntimeError("GitHub не повернув SHA поточного коміту гілки.")
-
-    commit_data = await request_json(
-        "GET", f"{base_url}/commits/{base_sha}"
-    )
-    base_tree_sha = (commit_data.get("tree") or {}).get("sha")
-    if not isinstance(base_tree_sha, str) or not base_tree_sha:
-        raise RuntimeError("GitHub не повернув базове дерево гілки.")
-
+    tree_payload = {"tree": entries}
+    if base_tree_sha:
+        tree_payload["base_tree"] = base_tree_sha
     tree_data = await request_json(
         "POST",
         f"{base_url}/trees",
-        payload={"base_tree": base_tree_sha, "tree": entries},
+        payload=tree_payload,
     )
     tree_sha = tree_data.get("sha")
     if not isinstance(tree_sha, str) or not tree_sha:
         raise RuntimeError("GitHub не повернув SHA нового дерева файлів.")
 
+    commit_payload = {
+        "message": commit_message,
+        "tree": tree_sha,
+    }
+    if base_sha:
+        commit_payload["parents"] = [base_sha]
     new_commit = await request_json(
         "POST",
         f"{base_url}/commits",
-        payload={
-            "message": commit_message,
-            "tree": tree_sha,
-            "parents": [base_sha],
-        },
+        payload=commit_payload,
     )
     new_commit_sha = new_commit.get("sha")
     if not isinstance(new_commit_sha, str) or not new_commit_sha:

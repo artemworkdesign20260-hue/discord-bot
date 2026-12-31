@@ -37,6 +37,13 @@ def load_reconcile_function():
         if isinstance(node, ast.AsyncFunctionDef)
         and node.name == "reconcile_render_service"
     )
+    render_source_path = source_path.with_name("render_deploy.py")
+    render_tree = ast.parse(render_source_path.read_text(encoding="utf-8"))
+    page_cursor_helper = next(
+        node for node in render_tree.body
+        if isinstance(node, ast.FunctionDef)
+        and node.name == "render_service_page_cursor"
+    )
     module = ast.Module(
         body=[
             ast.ImportFrom(
@@ -44,6 +51,7 @@ def load_reconcile_function():
                 names=[ast.alias(name="annotations")],
                 level=0,
             ),
+            page_cursor_helper,
             function,
         ],
         type_ignores=[],
@@ -109,7 +117,7 @@ class RenderReconciliationFlowTests(unittest.TestCase):
 
     def test_returns_none_when_no_exact_name_is_listed(self):
         function = load_reconcile_function()
-        session = FakeSession([(200, [{"id": "srv_other", "name": "different"}])])
+        session = FakeSession([(200, [{"cursor": "cursor-other", "service": {"id": "srv_other", "name": "different"}}])])
 
         result = asyncio.run(function(
             session, "https://api.render.com/v1", {}, **self.expected()
@@ -123,7 +131,7 @@ class RenderReconciliationFlowTests(unittest.TestCase):
         function = load_reconcile_function()
         service = self.service()
         session = FakeSession([
-            (200, [{"id": "srv_exact", "name": service["name"]}]),
+            (200, [{"cursor": "cursor-exact", "service": {"id": "srv_exact", "name": service["name"]}}]),
             (200, service),
         ])
 
@@ -136,12 +144,39 @@ class RenderReconciliationFlowTests(unittest.TestCase):
         self.assertEqual(len(session.calls), 2)
         self.assertTrue(session.calls[1][0].endswith("/services/srv_exact"))
 
+    def test_finds_exact_service_on_second_cursor_page(self):
+        function = load_reconcile_function()
+        service = self.service()
+        first_page = [
+            {"cursor": f"cursor-{index}", "service": {
+                "id": f"srv-{index}", "name": f"other-service-{index}"
+            }}
+            for index in range(100)
+        ]
+        second_page = [{
+            "cursor": "cursor-target",
+            "service": {"id": "srv_exact", "name": service["name"]},
+        }]
+        session = FakeSession([
+            (200, first_page),
+            (200, second_page),
+            (200, service),
+        ])
+
+        result = asyncio.run(function(
+            session, "https://api.render.com/v1", {}, **self.expected()
+        ))
+
+        self.assertEqual(result["id"], "srv_exact")
+        self.assertEqual(len(session.calls), 3)
+        self.assertEqual(session.calls[1][1]["params"]["cursor"], "cursor-99")
+
     def test_rejects_candidate_whose_full_deployment_identity_differs(self):
         function = load_reconcile_function()
         service = self.service()
         service["rootDir"] = "generated_projects/someone_else"
         session = FakeSession([
-            (200, [{"id": "srv_exact", "name": service["name"]}]),
+            (200, [{"cursor": "cursor-exact", "service": {"id": "srv_exact", "name": service["name"]}}]),
             (200, service),
         ])
 
@@ -155,8 +190,8 @@ class RenderReconciliationFlowTests(unittest.TestCase):
         session = FakeSession([(
             200,
             [
-                {"id": "srv_one", "name": self.expected()["service_name"]},
-                {"id": "srv_two", "name": self.expected()["service_name"]},
+                {"cursor": "cursor-one", "service": {"id": "srv_one", "name": self.expected()["service_name"]}},
+                {"cursor": "cursor-two", "service": {"id": "srv_two", "name": self.expected()["service_name"]}},
             ],
         )])
 
