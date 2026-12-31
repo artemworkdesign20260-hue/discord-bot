@@ -174,6 +174,40 @@ def select_render_service_candidate(listed, service_name: str) -> dict | None:
     return matches[0]
 
 
+def render_service_page_cursor(listed, *, page_limit: int = 100) -> str | None:
+    """Validate a documented Render list-services page and return its next cursor.
+
+    Render wraps each resource as {"cursor": "...", "service": {...}}.
+    A short page is terminal; a full page must provide a usable cursor.
+    """
+    if isinstance(page_limit, bool) or not isinstance(page_limit, int) or not 1 <= page_limit <= 100:
+        raise ValueError("Render page limit must be between 1 and 100.")
+    if not isinstance(listed, list):
+        raise RuntimeError("Render reconciliation list returned an unexpected payload.")
+    if not listed:
+        return None
+    if len(listed) > page_limit:
+        raise RuntimeError("Render returned more services than the requested page limit.")
+
+    cursors = []
+    for item in listed:
+        if not isinstance(item, dict):
+            raise RuntimeError("Render returned a malformed paginated service entry.")
+        cursor = item.get("cursor")
+        service = item.get("service")
+        if not isinstance(cursor, str) or not cursor.strip():
+            raise RuntimeError("Render returned a paginated service without a cursor.")
+        if not isinstance(service, dict):
+            raise RuntimeError("Render returned a paginated service without a service object.")
+        cursors.append(cursor.strip())
+
+    if len(set(cursors)) != len(cursors):
+        raise RuntimeError("Render returned duplicate pagination cursors.")
+    if len(listed) < page_limit:
+        return None
+    return cursors[-1]
+
+
 def render_recovery_payload_updates(service_id: str, service_url: str | None) -> dict:
     """Build only valid recovery fields; never pass SQL NULL into jsonb_set."""
     if not isinstance(service_id, str) or not service_id.strip():
