@@ -651,6 +651,10 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "import sys\nfrom operator import attrgetter\nattrgetter('modules')(sys)['builtins'].exec('print(1)')\n",
             "import sys\nread = getattr\nmodules = read(sys, 'modules')\n",
             "import sys\nmodules = sys.__dict__['modules']\n",
+            "import sys\nmodules = vars(sys)['modules']\n",
+            "import sys as runtime\nread = vars\nmodules = read(runtime).get('modules')\n",
+            "import sys\nmodules = sys.__getattribute__('modules')\n",
+            "import sys\nmodules = object.__getattribute__(sys, 'modules')\n",
         ):
             with self.subTest(source=source):
                 files = self.valid_files()
