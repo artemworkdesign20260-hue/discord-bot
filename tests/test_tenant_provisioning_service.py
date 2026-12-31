@@ -83,6 +83,10 @@ class TenantProvisioningServiceTests(unittest.IsolatedAsyncioTestCase):
 
         async def fake_role_provisioner(**kwargs):
             observed.update(kwargs)
+            self.assertTrue(await kwargs["mark_reset_intent"](
+                project_id="project-921", branch_id="br-main",
+                role_name="grox_runtime_921",
+            ))
             self.assertTrue(await kwargs["persist_operation_ids"](
                 project_id="project-921", branch_id="br-main",
                 role_name="grox_runtime_921", operation_ids=(operation_id,),
@@ -97,6 +101,7 @@ class TenantProvisioningServiceTests(unittest.IsolatedAsyncioTestCase):
             patch("tenant_provisioning_service.ensure_tenant_record", new=AsyncMock(return_value={"status": "project_created"})),
             patch("tenant_provisioning_service.claim_tenant_lease", new=AsyncMock(return_value=claim)),
             patch("tenant_provisioning_service.persist_tenant_credential_operation_ids", new=AsyncMock(return_value=True)) as persist_ops,
+            patch("tenant_provisioning_service.mark_tenant_credential_reset_intent", new=AsyncMock(return_value=True)) as reset_intent,
             patch("tenant_provisioning_service.mark_tenant_credential_ready", new=AsyncMock(return_value=True)) as mark_ready,
             patch("tenant_provisioning_service.release_tenant_lease", new=AsyncMock(return_value=True)) as release,
             patch("tenant_provisioning_service.provision_neon_runtime_role", new=AsyncMock(side_effect=fake_role_provisioner)),
@@ -125,6 +130,7 @@ class TenantProvisioningServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(callable(observed["create_role"]))
         self.assertTrue(callable(observed["inspect_role"]))
         self.assertEqual(observed["delivered_service_id"], "srv-12345678")
+        reset_intent.assert_awaited_once()
         persist_ops.assert_awaited_once()
         mark_ready.assert_awaited_once()
         release.assert_not_awaited()
