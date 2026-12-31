@@ -336,6 +336,39 @@ async def persist_tenant_credential_operation_ids(
     return row is not None
 
 
+async def persist_tenant_render_service_id(
+    connection: Any,
+    *,
+    order_id: int,
+    lease_token: uuid.UUID | str,
+    service_id: str,
+) -> bool:
+    """Bind exactly one verified Render service ID to this tenant under the live lease."""
+    _positive_int(order_id, "order_id")
+    token = _lease_token(lease_token)
+    if not isinstance(service_id, str) or not re.fullmatch(
+        r"srv-[A-Za-z0-9-]{8,80}", service_id
+    ):
+        raise ValueError("render service ID is invalid.")
+    row = await connection.fetchrow(
+        f"""
+        UPDATE {TABLE}
+        SET render_service_id = $3,
+            updated_at = clock_timestamp()
+        WHERE order_id = $1
+          AND lease_token = $2
+          AND lease_expires_at > clock_timestamp()
+          AND status = 'project_created'
+          AND (render_service_id IS NULL OR render_service_id = $3)
+        RETURNING order_id
+        """,
+        order_id,
+        token,
+        service_id,
+    )
+    return row is not None
+
+
 async def mark_tenant_credential_ready(
     connection: Any,
     *,
@@ -361,6 +394,7 @@ async def mark_tenant_credential_ready(
           AND lease_token = $2
           AND lease_expires_at > clock_timestamp()
           AND status = 'project_created'
+          AND render_service_id IS NOT NULL
           AND credential_operation_ids <> '[]'::jsonb
           AND (runtime_role_name IS NULL OR runtime_role_name = $3)
           AND credential_ready_at IS NULL
