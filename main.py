@@ -1,5 +1,6 @@
 import asyncio
 import ast
+import copy
 import os
 import re
 import uuid
@@ -16,7 +17,7 @@ from urllib.parse import quote
 import aiohttp
 from google import genai
 from github_atomic_publish import publish_files_atomically, generated_project_branch
-from groq_retry import is_groq_tpm_limit_error, is_retryable_groq_error, parse_retry_delay_seconds
+from groq_retry import is_groq_tpm_limit_error, is_retryable_groq_error, parse_retry_delay_seconds, format_groq_response
 from project_generation import generate_discord_project
 from gemini_provider import generate_gemini_text
 from dual_brain import review_generated_project
@@ -1547,13 +1548,9 @@ async def _groq_request_unlocked(
                                 "неповний результат відхилено."
                             )
 
-                    if return_metadata:
-                        return {
-                            "content": content.strip(),
-                            "finish_reason": finish_reason,
-                            "usage": usage if isinstance(usage, dict) else {},
-                        }
-                    return content.strip()
+                    return format_groq_response(
+                        content, finish_reason, usage, return_metadata
+                    )
 
         except Exception as error:
             last_error = error
@@ -3354,6 +3351,7 @@ def validate_generated_project(
         python_trees[filename] = tree
 
         os_aliases = {"os"}
+        sys_aliases = {"sys"}
         getenv_aliases = set()
         environ_aliases = set()
         dangerous_os_functions = {
@@ -3383,6 +3381,8 @@ def validate_generated_project(
                 for alias in node.names:
                     if alias.name == "os":
                         os_aliases.add(alias.asname or "os")
+                    elif alias.name == "sys":
+                        sys_aliases.add(alias.asname or "sys")
                     elif alias.name == "builtins":
                         builtins_aliases.add(alias.asname or "builtins")
                     elif alias.name == "operator":
@@ -3824,6 +3824,113 @@ def validate_generated_project(
                     errors.append(
                         f"У {filename} заборонено отримувати __builtins__ непрямими викликами namespace."
                     )
+            # sys.modules exposes already-loaded modules without an import
+            # statement, bypassing the importlib/subprocess and dangerous
+            # os/builtins checks below. Generated bots do not need this API.
+            if (
+                isinstance(node, ast.Attribute)
+                and node.attr in {"modules", "__dict__"}
+                and isinstance(node.value, ast.Name)
+                and node.value.id in sys_aliases
+            ):
+                errors.append(
+                    f"У {filename} заборонено доступатися до sys.{node.attr}."
+                )
+            if (
+                isinstance(node, ast.Call)
+                and (
+                    (
+                        isinstance(node.func, ast.Name)
+                        and node.func.id in dynamic_getattr_aliases
+                    )
+                    or (
+                        isinstance(node.func, ast.Attribute)
+                        and node.func.attr == "getattr"
+                        and isinstance(node.func.value, ast.Name)
+                        and node.func.value.id in builtins_aliases
+                    )
+                )
+                and len(node.args) >= 2
+                and isinstance(node.args[0], ast.Name)
+                and node.args[0].id in sys_aliases
+                and static_string_value(node.args[1]) in {"modules", "__dict__"}
+            ):
+                errors.append(
+                    f"У {filename} заборонено динамічно отримувати sys.modules або sys.__dict__."
+                )
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id in vars_aliases
+                and node.args
+                and isinstance(node.args[0], ast.Name)
+                and node.args[0].id in sys_aliases
+            ):
+                errors.append(
+                    f"У {filename} заборонено отримувати namespace sys через vars()."
+                )
+            if (
+                isinstance(node, ast.Call)
+                and (
+                    (
+                        isinstance(node.func, ast.Attribute)
+                        and node.func.attr == "__getattribute__"
+                        and isinstance(node.func.value, ast.Name)
+                        and node.func.value.id in sys_aliases
+                    )
+                    or (
+                        isinstance(node.func, ast.Attribute)
+                        and node.func.attr == "__getattribute__"
+                        and isinstance(node.func.value, ast.Name)
+                        and node.func.value.id == "object"
+                        and len(node.args) >= 2
+                        and isinstance(node.args[0], ast.Name)
+                        and node.args[0].id in sys_aliases
+                    )
+                )
+                and (
+                    len(node.args) == 1
+                    or (
+                        len(node.args) >= 2
+                        and static_string_value(node.args[1]) in {"modules", "__dict__"}
+                    )
+                )
+            ):
+                errors.append(
+                    f"У {filename} заборонено обходити заборону sys.modules через __getattribute__()."
+                )
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Call)
+                and (
+                    (
+                        isinstance(node.func.func, ast.Attribute)
+                        and node.func.func.attr == "attrgetter"
+                        and isinstance(node.func.func.value, ast.Name)
+                        and node.func.func.value.id in operator_aliases
+                    )
+                    or (
+                        isinstance(node.func.func, ast.Name)
+                        and node.func.func.id in attrgetter_aliases
+                    )
+                )
+                and any(
+                    static_string_value(argument) in {"modules", "__dict__"}
+                    for argument in node.func.args
+                )
+                and node.args
+                and isinstance(node.args[0], ast.Name)
+                and node.args[0].id in sys_aliases
+            ):
+                errors.append(
+                    f"У {filename} заборонено отримувати sys.modules або sys.__dict__ через attrgetter()."
+                )
+            if isinstance(node, ast.ImportFrom) and node.module == "sys":
+                if any(alias.name == "modules" for alias in node.names):
+                    errors.append(
+                        f"У {filename} заборонено імпортувати sys.modules."
+                    )
+
             if isinstance(node, ast.Import):
                 modules = {alias.name.split(".", 1)[0] for alias in node.names}
                 if "subprocess" in modules:
@@ -4385,8 +4492,29 @@ def validate_generated_project(
                         for node in ast.walk(argument)
                     )
 
+                def executable_ast_nodes(root):
+                    # Walk executable statements but never descend into nested
+                    # function/class/lambda bodies.
+                    if isinstance(root, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        pending = list(reversed(root.body))
+                    else:
+                        pending = [root]
+                    while pending:
+                        node = pending.pop()
+                        if isinstance(
+                            node,
+                            (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda),
+                        ):
+                            continue
+                        yield node
+                        pending.extend(reversed(list(ast.iter_child_nodes(node))))
+
+                module_functions = [
+                    node for node in discord_tree.body
+                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                ]
                 async_main_functions = [
-                    node for node in ast.walk(discord_tree)
+                    node for node in module_functions
                     if isinstance(node, ast.AsyncFunctionDef) and node.name == "main"
                 ]
                 has_gateway_start = any(
@@ -4399,7 +4527,7 @@ def validate_generated_project(
                     and bool(node.value.args)
                     and passes_discord_token(node.value.args[0])
                     for handler in async_main_functions
-                    for node in ast.walk(handler)
+                    for node in executable_ast_nodes(handler)
                 )
                 if not has_gateway_start:
                     errors.append(
@@ -4411,7 +4539,7 @@ def validate_generated_project(
                 health_server_start_lines = [
                     node.lineno
                     for handler in async_main_functions
-                    for node in ast.walk(handler)
+                    for node in executable_ast_nodes(handler)
                     if isinstance(node, ast.Await)
                     and isinstance(node.value, ast.Call)
                     and isinstance(node.value.func, ast.Name)
@@ -4420,7 +4548,7 @@ def validate_generated_project(
                 gateway_start_lines_in_main = [
                     node.lineno
                     for handler in async_main_functions
-                    for node in ast.walk(handler)
+                    for node in executable_ast_nodes(handler)
                     if isinstance(node, ast.Await)
                     and isinstance(node.value, ast.Call)
                     and isinstance(node.value.func, ast.Attribute)
@@ -4473,9 +4601,9 @@ def validate_generated_project(
                         and isinstance(child.args[0].func, ast.Name)
                         and child.args[0].func.id == "main"
                         for statement in node.body
-                        for child in ast.walk(statement)
+                        for child in executable_ast_nodes(statement)
                     )
-                    for node in ast.walk(discord_tree)
+                    for node in discord_tree.body
                 )
                 if not has_asyncio_main_entrypoint:
                     errors.append(
@@ -4484,14 +4612,13 @@ def validate_generated_project(
                     )
 
                 has_ready_handler = any(
-                    isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-                    and node.name == "on_ready"
-                    for node in ast.walk(discord_tree)
+                    node.name == "on_ready" for node in module_functions
                 ) or any(
                     isinstance(node, ast.Call)
                     and isinstance(node.func, ast.Attribute)
                     and node.func.attr == "wait_until_ready"
-                    for node in ast.walk(discord_tree)
+                    for function in module_functions
+                    for node in executable_ast_nodes(function)
                 )
                 if not has_ready_handler:
                     errors.append("Discord-проєкт не має обробника готовності Discord.")
@@ -4509,7 +4636,7 @@ def validate_generated_project(
                     return False
 
                 ready_functions = [
-                    node for node in ast.walk(discord_tree)
+                    node for node in module_functions
                     if isinstance(node, ast.AsyncFunctionDef)
                     and node.name == "on_ready"
                     and is_registered_discord_event(node)
@@ -4517,7 +4644,7 @@ def validate_generated_project(
                 ready_declares_global = any(
                     isinstance(node, ast.Global) and "discord_ready" in node.names
                     for handler in ready_functions
-                    for node in ast.walk(handler)
+                    for node in executable_ast_nodes(handler)
                 )
                 ready_sets_flag = any(
                     isinstance(node, ast.Assign)
@@ -4525,7 +4652,7 @@ def validate_generated_project(
                     and isinstance(node.value, ast.Constant)
                     and node.value.value is True
                     for handler in ready_functions
-                    for node in ast.walk(handler)
+                    for node in executable_ast_nodes(handler)
                 )
                 if not ready_functions or not ready_sets_flag or not ready_declares_global:
                     errors.append(
@@ -4543,7 +4670,7 @@ def validate_generated_project(
                 ready_declares_sync_flag = any(
                     isinstance(node, ast.Global) and "commands_synced" in node.names
                     for handler in ready_functions
-                    for node in ast.walk(handler)
+                    for node in executable_ast_nodes(handler)
                 )
                 ready_sets_sync_flag = any(
                     isinstance(node, ast.Assign)
@@ -4551,7 +4678,7 @@ def validate_generated_project(
                     and isinstance(node.value, ast.Constant)
                     and node.value.value is True
                     for handler in ready_functions
-                    for node in ast.walk(handler)
+                    for node in executable_ast_nodes(handler)
                 )
                 if not commands_synced_initialized or not ready_declares_sync_flag or not ready_sets_sync_flag:
                     errors.append(
@@ -4561,13 +4688,13 @@ def validate_generated_project(
 
                 for handler in ready_functions:
                     sync_lines = [
-                        node.lineno for node in ast.walk(handler)
+                        node.lineno for node in executable_ast_nodes(handler)
                         if isinstance(node, ast.Call)
                         and isinstance(node.func, ast.Attribute)
                         and node.func.attr == "sync"
                     ]
                     ready_true_lines = [
-                        node.lineno for node in ast.walk(handler)
+                        node.lineno for node in executable_ast_nodes(handler)
                         if isinstance(node, ast.Assign)
                         and any(
                             isinstance(target, ast.Name) and target.id == "discord_ready"
@@ -4586,7 +4713,7 @@ def validate_generated_project(
                         break
 
                 disconnect_functions = [
-                    node for node in ast.walk(discord_tree)
+                    node for node in module_functions
                     if isinstance(node, ast.AsyncFunctionDef)
                     and node.name == "on_disconnect"
                     and is_registered_discord_event(node)
@@ -4594,7 +4721,7 @@ def validate_generated_project(
                 disconnect_declares_global = any(
                     isinstance(node, ast.Global) and "discord_ready" in node.names
                     for handler in disconnect_functions
-                    for node in ast.walk(handler)
+                    for node in executable_ast_nodes(handler)
                 )
                 disconnect_resets_flag = any(
                     isinstance(node, ast.Assign)
@@ -4602,7 +4729,7 @@ def validate_generated_project(
                     and isinstance(node.value, ast.Constant)
                     and node.value.value is False
                     for handler in disconnect_functions
-                    for node in ast.walk(handler)
+                    for node in executable_ast_nodes(handler)
                 )
                 if not disconnect_functions or not disconnect_resets_flag or not disconnect_declares_global:
                     errors.append(
@@ -4611,7 +4738,7 @@ def validate_generated_project(
                     )
 
                 resume_functions = [
-                    node for node in ast.walk(discord_tree)
+                    node for node in module_functions
                     if isinstance(node, ast.AsyncFunctionDef)
                     and node.name == "on_resumed"
                     and is_registered_discord_event(node)
@@ -4619,7 +4746,7 @@ def validate_generated_project(
                 resume_declares_global = any(
                     isinstance(node, ast.Global) and "discord_ready" in node.names
                     for handler in resume_functions
-                    for node in ast.walk(handler)
+                    for node in executable_ast_nodes(handler)
                 )
                 resume_restores_from_sync_flag = any(
                     isinstance(node, ast.Assign)
@@ -4627,7 +4754,7 @@ def validate_generated_project(
                     and isinstance(node.value, ast.Name)
                     and node.value.id == "commands_synced"
                     for handler in resume_functions
-                    for node in ast.walk(handler)
+                    for node in executable_ast_nodes(handler)
                 )
                 if not resume_functions or not resume_declares_global or not resume_restores_from_sync_flag:
                     errors.append(
@@ -4638,7 +4765,7 @@ def validate_generated_project(
                 # A global-only sync can leave commands unavailable immediately
                 # after installation, and on_ready alone misses later guild joins.
                 guild_sync_helpers = [
-                    node for node in ast.walk(discord_tree)
+                    node for node in module_functions
                     if isinstance(node, ast.AsyncFunctionDef)
                     and node.name == "sync_guild_commands"
                 ]
@@ -4648,7 +4775,7 @@ def validate_generated_project(
                     and node.func.attr == "copy_global_to"
                     and any(keyword.arg == "guild" for keyword in node.keywords)
                     for helper in guild_sync_helpers
-                    for node in ast.walk(helper)
+                    for node in executable_ast_nodes(helper)
                 )
                 helper_has_guild_sync = any(
                     isinstance(node, ast.Await)
@@ -4657,7 +4784,7 @@ def validate_generated_project(
                     and node.value.func.attr == "sync"
                     and any(keyword.arg == "guild" for keyword in node.value.keywords)
                     for helper in guild_sync_helpers
-                    for node in ast.walk(helper)
+                    for node in executable_ast_nodes(helper)
                 )
                 if not guild_sync_helpers or not helper_has_copy or not helper_has_guild_sync:
                     errors.append(
@@ -4669,7 +4796,8 @@ def validate_generated_project(
                 # Generated projects may share an Application ID accidentally,
                 # so require guild-scoped sync only.
                 global_sync_calls = [
-                    node for node in ast.walk(discord_tree)
+                    node for function in module_functions
+                    for node in executable_ast_nodes(function)
                     if isinstance(node, ast.Await)
                     and isinstance(node.value, ast.Call)
                     and isinstance(node.value.func, ast.Attribute)
@@ -4683,7 +4811,7 @@ def validate_generated_project(
                     )
 
                 ready_handlers_for_sync = [
-                    node for node in ast.walk(discord_tree)
+                    node for node in module_functions
                     if isinstance(node, ast.AsyncFunctionDef)
                     and node.name == "on_ready"
                 ]
@@ -4695,13 +4823,13 @@ def validate_generated_project(
                         isinstance(child, ast.Call)
                         and isinstance(child.func, ast.Name)
                         and child.func.id == "sync_guild_commands"
-                        for child in ast.walk(node)
+                        for child in executable_ast_nodes(node)
                     )
                     for handler in ready_handlers_for_sync
-                    for node in ast.walk(handler)
+                    for node in executable_ast_nodes(handler)
                 )
                 guild_join_handlers = [
-                    node for node in ast.walk(discord_tree)
+                    node for node in module_functions
                     if isinstance(node, ast.AsyncFunctionDef)
                     and node.name == "on_guild_join"
                 ]
@@ -4717,7 +4845,7 @@ def validate_generated_project(
                     and isinstance(node.value.func, ast.Name)
                     and node.value.func.id == "sync_guild_commands"
                     for handler in guild_join_handlers
-                    for node in ast.walk(handler)
+                    for node in executable_ast_nodes(handler)
                 )
                 if not ready_syncs_guilds:
                     errors.append(
@@ -4727,7 +4855,7 @@ def validate_generated_project(
                 else:
                     for handler in ready_handlers_for_sync:
                         sync_loop_lines = [
-                            node.lineno for node in ast.walk(handler)
+                            node.lineno for node in executable_ast_nodes(handler)
                             if isinstance(node, ast.For)
                             and isinstance(node.iter, ast.Attribute)
                             and node.iter.attr == "guilds"
@@ -4735,11 +4863,11 @@ def validate_generated_project(
                                 isinstance(child, ast.Call)
                                 and isinstance(child.func, ast.Name)
                                 and child.func.id == "sync_guild_commands"
-                                for child in ast.walk(node)
+                                for child in executable_ast_nodes(node)
                             )
                         ]
                         ready_true_lines = [
-                            node.lineno for node in ast.walk(handler)
+                            node.lineno for node in executable_ast_nodes(handler)
                             if isinstance(node, ast.Assign)
                             and any(
                                 isinstance(target, ast.Name)
@@ -4750,7 +4878,7 @@ def validate_generated_project(
                             and node.value.value is True
                         ]
                         commands_synced_true_lines = [
-                            node.lineno for node in ast.walk(handler)
+                            node.lineno for node in executable_ast_nodes(handler)
                             if isinstance(node, ast.Assign)
                             and any(
                                 isinstance(target, ast.Name)
@@ -4817,7 +4945,9 @@ def validate_generated_project(
                         initial_ready_assignments.append(node)
 
                 gateway_start_lines = [
-                    node.lineno for node in ast.walk(discord_tree)
+                    node.lineno
+                    for function in module_functions
+                    for node in executable_ast_nodes(function)
                     if isinstance(node, ast.Call) and (
                         (isinstance(node.func, ast.Attribute)
                          and node.func.attr in {"start", "run"}
@@ -4838,27 +4968,27 @@ def validate_generated_project(
                     )
 
                 root_health_handler_names = set()
-                for candidate in ast.walk(discord_tree):
-                    if not isinstance(candidate, ast.Call) or not isinstance(candidate.func, ast.Attribute):
-                        continue
-                    route_name = candidate.func.attr
-                    if route_name == "add_get" and len(candidate.args) >= 2:
-                        path_arg, handler_arg = candidate.args[0], candidate.args[1]
-                    elif route_name == "add_route" and len(candidate.args) >= 3:
-                        path_arg, handler_arg = candidate.args[1], candidate.args[2]
-                    else:
-                        continue
-                    if (
-                        isinstance(path_arg, ast.Constant)
-                        and path_arg.value == "/"
-                        and isinstance(handler_arg, ast.Name)
-                    ):
-                        root_health_handler_names.add(handler_arg.id)
+                for module_function in module_functions:
+                    for candidate in executable_ast_nodes(module_function):
+                        if not isinstance(candidate, ast.Call) or not isinstance(candidate.func, ast.Attribute):
+                            continue
+                        route_name = candidate.func.attr
+                        if route_name == "add_get" and len(candidate.args) >= 2:
+                            path_arg, handler_arg = candidate.args[0], candidate.args[1]
+                        elif route_name == "add_route" and len(candidate.args) >= 3:
+                            path_arg, handler_arg = candidate.args[1], candidate.args[2]
+                        else:
+                            continue
+                        if (
+                            isinstance(path_arg, ast.Constant)
+                            and path_arg.value == "/"
+                            and isinstance(handler_arg, ast.Name)
+                        ):
+                            root_health_handler_names.add(handler_arg.id)
 
                 root_health_handlers = [
-                    node for node in ast.walk(discord_tree)
-                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-                    and node.name in root_health_handler_names
+                    node for node in module_functions
+                    if node.name in root_health_handler_names
                 ]
                 if not root_health_handlers:
                     errors.append(
@@ -4882,7 +5012,7 @@ def validate_generated_project(
                         for key, value in zip(node.keys, node.values)
                     )
                     for handler in root_health_handlers
-                    for node in ast.walk(handler)
+                    for node in executable_ast_nodes(handler)
                 )
                 if not has_health_flag_payload:
                     errors.append(
@@ -4899,7 +5029,7 @@ def validate_generated_project(
                         and node.func.attr == "json_response"
                     )
                     for handler in root_health_handlers
-                    for node in ast.walk(handler)
+                    for node in executable_ast_nodes(handler)
                 )
                 if not has_json_response:
                     errors.append(
@@ -4908,7 +5038,8 @@ def validate_generated_project(
                     )
 
                 health_handler_nodes = [
-                    node for handler in root_health_handlers for node in ast.walk(handler)
+                    node for handler in root_health_handlers
+                    for node in executable_ast_nodes(handler)
                 ]
                 has_bot_identity = any(
                     isinstance(node, ast.Attribute)
@@ -4920,7 +5051,8 @@ def validate_generated_project(
                     for node in health_handler_nodes
                 ) and any(
                     isinstance(node, ast.Constant) and node.value == "bot_id"
-                    for handler in root_health_handlers for node in ast.walk(handler)
+                    for handler in root_health_handlers
+                    for node in executable_ast_nodes(handler)
                 )
                 has_guild_count = any(
                     isinstance(node, ast.Call)
@@ -4934,7 +5066,7 @@ def validate_generated_project(
                     for node in health_handler_nodes
                 ) and any(
                     isinstance(node, ast.Constant) and node.value == "guild_count"
-                    for handler in root_health_handlers for node in ast.walk(handler)
+                    for handler in root_health_handlers for node in executable_ast_nodes(handler)
                 )
                 if not has_bot_identity:
                     errors.append(
@@ -4952,7 +5084,7 @@ def validate_generated_project(
                         for child in ast.walk(node)
                     )
                     for handler in root_health_handlers
-                    for node in ast.walk(handler)
+                    for node in executable_ast_nodes(handler)
                 )
                 if stringified_bot_id:
                     errors.append(
@@ -4966,11 +5098,10 @@ def validate_generated_project(
                     )
 
                 health_server_functions = set()
-                for function in ast.walk(discord_tree):
-                    if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                        continue
+                for function in module_functions:
+                    function_nodes = list(executable_ast_nodes(function))
                     calls = [
-                        node for node in ast.walk(function)
+                        node for node in function_nodes
                         if isinstance(node, ast.Call)
                     ]
                     has_public_tcp_site = any(
@@ -4993,15 +5124,13 @@ def validate_generated_project(
                         and isinstance(node.value, ast.Call)
                         and isinstance(node.value.func, ast.Attribute)
                         and node.value.func.attr == "start"
-                        for node in ast.walk(function)
+                        for node in function_nodes
                     )
                     if has_public_tcp_site and starts_site:
                         health_server_functions.add(function.name)
 
                 main_functions = [
-                    node for node in ast.walk(discord_tree)
-                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-                    and node.name == "main"
+                    node for node in module_functions if node.name == "main"
                 ]
                 async_main_functions = [
                     function for function in main_functions
@@ -5013,7 +5142,7 @@ def validate_generated_project(
                         isinstance(child, ast.Call)
                         and isinstance(child.func, ast.Name)
                         and child.func.id in health_server_functions
-                        for child in ast.walk(node)
+                        for child in executable_ast_nodes(node)
                     )
 
                 starts_health_from_main = any(
@@ -5028,7 +5157,7 @@ def validate_generated_project(
                         and contains_health_server_start(node)
                     )
                     for function in async_main_functions
-                    for node in ast.walk(function)
+                    for node in executable_ast_nodes(function)
                 )
 
                 def is_gateway_start_call(node):
@@ -5045,7 +5174,7 @@ def validate_generated_project(
                 def contains_gateway_start(node):
                     return any(
                         is_gateway_start_call(child)
-                        for child in ast.walk(node)
+                        for child in executable_ast_nodes(node)
                     )
 
                 gateway_starts_from_main = any(
@@ -5060,7 +5189,7 @@ def validate_generated_project(
                         and contains_gateway_start(node)
                     )
                     for function in async_main_functions
-                    for node in ast.walk(function)
+                    for node in executable_ast_nodes(function)
                 )
                 def is_guarded_main_entrypoint(statement):
                     if not isinstance(statement, ast.If):
@@ -5158,62 +5287,115 @@ def validate_generated_project(
                 "через asyncio.Lock та async with навколо generate_chat_reply()."
             )
 
-    # Add semantic safety checks for generated moderation commands. These
-    # checks are intentionally conditional: bots without moderation features
-    # are not forced to implement unrelated commands.
+    # Inspect only real module-level handlers and direct class methods.
+    # ast.walk() also returns nested helpers; allowing those to overwrite a
+    # command handler by name could hide an unsafe /kick, /ban, /clear or /unban.
     main_tree = python_trees.get("main.py")
     if main_tree is not None:
-        function_map = {
-            node.name: node for node in ast.walk(main_tree)
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-        }
+        function_map = {}
+        for module_node in main_tree.body:
+            if isinstance(module_node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                function_map.setdefault(module_node.name, []).append(module_node)
+            elif isinstance(module_node, ast.ClassDef):
+                for class_node in module_node.body:
+                    if isinstance(class_node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        function_map.setdefault(class_node.name, []).append(class_node)
+
+        def executable_handler_nodes(handler):
+            # Ignore nested helpers: their dead code must not satisfy command guards.
+            nodes = []
+            pending = list(reversed(handler.body))
+            while pending:
+                node = pending.pop()
+                if isinstance(
+                    node,
+                    (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda),
+                ):
+                    continue
+                nodes.append(node)
+                pending.extend(reversed(list(ast.iter_child_nodes(node))))
+            return nodes
+
+        def executable_handler_source(handler):
+            # Rebuild only the handler's executable AST. Nested definitions are
+            # removed, and string constants are blanked so text cannot spoof guards.
+            class ExecutableSourceTransformer(ast.NodeTransformer):
+                def __init__(self, root):
+                    self.root = root
+
+                def visit_FunctionDef(self, node):
+                    if node is not self.root:
+                        return None
+                    return self.generic_visit(node)
+
+                def visit_AsyncFunctionDef(self, node):
+                    if node is not self.root:
+                        return None
+                    return self.generic_visit(node)
+
+                def visit_ClassDef(self, node):
+                    return None
+
+                def visit_Lambda(self, node):
+                    return None
+
+                def visit_Constant(self, node):
+                    if isinstance(node.value, str):
+                        return ast.copy_location(ast.Constant(value=""), node)
+                    return node
+
+            executable_tree = copy.deepcopy(handler)
+            executable_tree = ExecutableSourceTransformer(
+                executable_tree
+            ).visit(executable_tree)
+            return ast.unparse(ast.fix_missing_locations(executable_tree))
+
         for command_name, action_name, permission_name in (
             ("kick", "kick", "kick_members"),
             ("ban", "ban", "ban_members"),
         ):
-            handler = function_map.get(command_name)
-            if handler is None:
-                continue
-            handler_source = ast.get_source_segment(main_code, handler) or ""
-            performs_action = any(
-                isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Attribute)
-                and node.func.attr == action_name
-                for node in ast.walk(handler)
-            )
-            if not performs_action:
-                continue
-            required_guards = {
-                "actor permission": f"interaction.user.guild_permissions.{permission_name}",
-                "bot permission": f"bot_member.guild_permissions.{permission_name}",
-                "bot role hierarchy": "member.top_role >= bot_member.top_role",
-                "actor role hierarchy": "member.top_role >= interaction.user.top_role",
-                "self/owner/bot protection": "member.id in (",
-            }
-            missing = [
-                label for label, token in required_guards.items()
-                if token not in handler_source
-            ]
-            if (
-                "guild.owner_id" not in handler_source
-                or "bot.user.id" not in handler_source
-                or "interaction.user.id" not in handler_source
-            ):
-                missing.append("owner/bot protection")
-            if missing:
-                errors.append(
-                    f"Команда /{command_name} не має повного захисту: "
-                    + ", ".join(sorted(set(missing))) + "."
+            for handler in function_map.get(command_name, []):
+                executable_nodes = executable_handler_nodes(handler)
+                handler_source = executable_handler_source(handler)
+                performs_action = any(
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == action_name
+                    for root in executable_nodes for node in ast.walk(root)
                 )
+                if not performs_action:
+                    continue
+                required_guards = {
+                    "actor permission": f"interaction.user.guild_permissions.{permission_name}",
+                    "bot permission": f"bot_member.guild_permissions.{permission_name}",
+                    "bot role hierarchy": "member.top_role >= bot_member.top_role",
+                    "actor role hierarchy": "member.top_role >= interaction.user.top_role",
+                    "self/owner/bot protection": "member.id in (",
+                }
+                missing = [
+                    label for label, token in required_guards.items()
+                    if token not in handler_source
+                ]
+                if (
+                    "guild.owner_id" not in handler_source
+                    or "bot.user.id" not in handler_source
+                    or "interaction.user.id" not in handler_source
+                ):
+                    missing.append("owner/bot protection")
+                if missing:
+                    errors.append(
+                        f"Команда /{command_name} не має повного захисту: "
+                        + ", ".join(sorted(set(missing))) + "."
+                    )
 
-        clear_handler = function_map.get("clear")
-        if clear_handler is not None:
-            clear_source = ast.get_source_segment(main_code, clear_handler) or ""
+        for clear_handler in function_map.get("clear", []):
+            executable_nodes = executable_handler_nodes(clear_handler)
+            clear_source = executable_handler_source(clear_handler)
             performs_purge = any(
                 isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Attribute)
                 and node.func.attr == "purge"
-                for node in ast.walk(clear_handler)
+                for root in executable_nodes for node in ast.walk(root)
             )
             if performs_purge:
                 for guard in ("count < 1", "count > 100", "manage_messages"):
@@ -5223,20 +5405,33 @@ def validate_generated_project(
                             "та право Manage Messages."
                         )
                         break
-                if "bulk=True" in clear_source and "50034" not in clear_source:
+                has_old_message_error_fallback = any(
+                    isinstance(node, ast.ExceptHandler)
+                    and any(
+                        isinstance(child, ast.Constant)
+                        and str(child.value) == "50034"
+                        for child in ast.walk(node)
+                    )
+                    and any(
+                        isinstance(child, ast.Attribute) and child.attr == "code"
+                        for child in ast.walk(node)
+                    )
+                    for root in executable_nodes for node in ast.walk(root)
+                )
+                if "bulk=True" in clear_source and not has_old_message_error_fallback:
                     errors.append(
                         "Команда /clear має повторювати видалення по одному "
                         "лише для Discord error 50034 (повідомлення старші за 14 днів)."
                     )
 
-        unban_handler = function_map.get("unban")
-        if unban_handler is not None:
-            unban_source = ast.get_source_segment(main_code, unban_handler) or ""
+        for unban_handler in function_map.get("unban", []):
+            executable_nodes = executable_handler_nodes(unban_handler)
+            unban_source = executable_handler_source(unban_handler)
             performs_unban = any(
                 isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Attribute)
                 and node.func.attr == "unban"
-                for node in ast.walk(unban_handler)
+                for root in executable_nodes for node in ast.walk(root)
             )
             if performs_unban and not (
                 "fetch_ban" in unban_source or ".bans(" in unban_source
@@ -5416,11 +5611,27 @@ def validate_generated_project(
             )
 
     if main_tree_for_storage is not None:
+        # Only module-level functions count as Bot 2 implementation and
+        # self-test entry points. Nested helpers must not spoof missing functions.
         function_nodes = {
             node.name: node
-            for node in ast.walk(main_tree_for_storage)
+            for node in main_tree_for_storage.body
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
         }
+
+        def executable_function_nodes(function):
+            pending = list(reversed(function.body))
+            result = []
+            while pending:
+                node = pending.pop()
+                if isinstance(
+                    node,
+                    (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda),
+                ):
+                    continue
+                result.append(node)
+                pending.extend(reversed(list(ast.iter_child_nodes(node))))
+            return result
         self_test_helpers = {
             "test_lead_classification": "classify_lead",
             "test_deduplication": "is_duplicate_lead",
@@ -5444,7 +5655,8 @@ def validate_generated_project(
                     f"Bot 2 має містити self-test {test_name}()."
                 )
                 continue
-            if not any(isinstance(node, ast.Assert) for node in ast.walk(test_node)):
+            test_nodes = executable_function_nodes(test_node)
+            if not any(isinstance(node, ast.Assert) for node in test_nodes):
                 errors.append(
                     f"Self-test {test_name}() має містити assert-перевірки."
                 )
@@ -5452,7 +5664,7 @@ def validate_generated_project(
                 isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Name)
                 and node.func.id == helper_name
-                for node in ast.walk(test_node)
+                for root in test_nodes for node in ast.walk(root)
             ):
                 errors.append(
                     f"Self-test {test_name}() має перевіряти реальну функцію {helper_name}()."
@@ -5462,9 +5674,10 @@ def validate_generated_project(
         if runner_node is None:
             errors.append("Bot 2 має містити run_self_tests() для запуску всіх перевірок.")
         else:
+            runner_nodes = executable_function_nodes(runner_node)
             called_tests = {
                 node.func.id
-                for node in ast.walk(runner_node)
+                for root in runner_nodes for node in ast.walk(root)
                 if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
             }
             missing_tests = set(self_test_helpers) - called_tests

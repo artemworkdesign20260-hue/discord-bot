@@ -1,6 +1,6 @@
 import unittest
 
-from project_generation import generate_discord_project, _readme, _requirements
+from project_generation import generate_discord_project, _build_technical_plan, _extract_python, _readme, _requirements
 
 
 async def _fake_plan(*args, **kwargs):
@@ -12,6 +12,60 @@ async def _fake_plan(*args, **kwargs):
     )
 
 class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_groq_plan_continuation_preserves_spaces_inside_json_strings(self):
+        responses = [
+            {"content": '{"summary":"Plan with ', "finish_reason": "length"},
+            {
+                "content": (
+                    'spaces","features":[],"commands":[],"data_and_state":[],'
+                    '"integrations":[],"constraints":[],"implementation_steps":[],'
+                    '"acceptance_criteria":[]}'
+                ),
+                "finish_reason": "stop",
+            },
+        ]
+
+        async def fake_groq(prompt, max_output_tokens, return_metadata):
+            return responses.pop(0)
+
+        plan = await _build_technical_plan("task", "", False, fake_groq)
+        self.assertIn('"summary": "Plan with spaces"', plan)
+
+    def test_extract_python_preserves_trailing_whitespace_for_truncated_chunks(self):
+        truncated = "import discord\nasync def helper():\n    "
+        extracted = _extract_python(truncated, preserve_trailing=True)
+        self.assertEqual(extracted, truncated)
+        self.assertTrue(extracted.endswith("\n    "))
+
+    async def test_gemini_continuation_preserves_trailing_indentation(self):
+        responses = [
+            {
+                "content": "import discord\nasync def helper():\n    ",
+                "finish_reason": "length",
+            },
+            {"content": "return True\n", "finish_reason": "stop"},
+        ]
+
+        async def fake_gemini(prompt, max_output_tokens, return_metadata):
+            return responses.pop(0)
+
+        async def fake_review(**kwargs):
+            return {"approved": True, "issues": []}
+
+        files = await generate_discord_project(
+            client_task="Створи Discord-бота.",
+            groq_request=lambda *args, **kwargs: None,
+            planning_request=_fake_plan,
+            code_request=fake_gemini,
+            review_request=fake_review,
+            validate_project=lambda files, bot2, require_discord: [],
+            bot2=False,
+            special_requirements="",
+            max_task_length=12000,
+        )
+
+        self.assertIn("async def helper():\n    return True\n", files["main.py"])
+
     def test_readme_does_not_disclose_the_client_task(self):
         task = "ПРИВАТНЕ_ТЕХНІЧНЕ_ЗАВДАННЯ_" * 100
         readme = _readme("discord.py==2.7.1\\n")
@@ -159,7 +213,7 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
             },
             {
                 "content": (
-                    "@bot.event\n"
+                    "\n@bot.event\n"
                     "async def on_ready():\n"
                     "    print('ready')"
                 ),
@@ -283,10 +337,54 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(generation_prompts), 2)
         self.assertEqual(review_count, 2)
         self.assertIn("Додай перевірку наявності DISCORD_TOKEN.", generation_prompts[1])
+        self.assertIn(
+            "ПОПЕРЕДНЯ ВЕРСІЯ main.py — ЗБЕРЕЖИ ВСЮ НЕЗАТРОНУТУ ФУНКЦІОНАЛЬНІСТЬ:",
+            generation_prompts[1],
+        )
+        self.assertIn(
+            "import discord\nDISCORD_TOKEN = None",
+            generation_prompts[1],
+        )
+        self.assertIn(
+            "Не видаляй і не спрощуй функціональність",
+            generation_prompts[1],
+        )
+        self.assertIn("\nЦЕ СПРОБА ВИПРАВЛЕННЯ", generation_prompts[1])
+        self.assertIn("\nКОНКРЕТНІ ПОМИЛКИ, ЯКІ ПОТРІБНО ВИПРАВИТИ:", generation_prompts[1])
         self.assertIn("DISCORD_TOKEN = None", reviewed_sources[0])
         self.assertIn("os.getenv('DISCORD_TOKEN')", reviewed_sources[1])
         self.assertIn("os.getenv('DISCORD_TOKEN')", files["main.py"])
         self.assertNotIn("DISCORD_TOKEN = None", files["main.py"])
+
+
+    async def test_inconsistent_groq_review_metadata_fails_closed(self):
+        invalid_reviews = [
+            {"approved": True, "issues": ["unfixed issue"]},
+            {"approved": True, "issues": "not a list"},
+            {"approved": False, "issues": []},
+            {"approved": False, "issues": [None]},
+        ]
+
+        async def code_request(prompt, max_output_tokens, return_metadata):
+            return {"content": "import discord\n", "finish_reason": "stop"}
+
+        for review_result in invalid_reviews:
+            async def reviewer(**kwargs):
+                return review_result
+
+            with self.subTest(review=review_result):
+                with self.assertRaisesRegex(RuntimeError, "Groq reviewer"):
+                    await generate_discord_project(
+                        client_task="Створи Discord-бота.",
+                        groq_request=lambda *args, **kwargs: None,
+                        planning_request=_fake_plan,
+                        code_request=code_request,
+                        review_request=reviewer,
+                        validate_project=lambda files, **kwargs: [],
+                        bot2=False,
+                        special_requirements="",
+                        max_task_length=5000,
+                    )
 
 
     async def test_full_special_requirements_are_passed_to_gemini(self):
@@ -432,8 +530,8 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
     async def test_gemini_multiple_continuations_preserve_leading_indentation(self):
         responses = [
             {"content": "import asyncio\nasync def main():", "finish_reason": "length"},
-            {"content": "    print('middle')", "finish_reason": "length"},
-            {"content": "if __name__ == '__main__':\n    asyncio.run(main())", "finish_reason": "stop"},
+            {"content": "\n    print('middle')", "finish_reason": "length"},
+            {"content": "\nif __name__ == '__main__':\n    asyncio.run(main())", "finish_reason": "stop"},
         ]
         prompts = []
         reviewed = []
@@ -463,6 +561,46 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("\n    print('middle')", files["main.py"])
         self.assertIn("asyncio.run(main())", files["main.py"])
         self.assertEqual(len(reviewed), 1)
+
+
+    async def test_gemini_continuation_can_resume_mid_python_expression(self):
+        responses = [
+            {
+                "content": (
+                    "import discord\n"
+                    "from discord.ext import commands\n"
+                    "bot = commands.Bot(command_prefix="
+                ),
+                "finish_reason": "length",
+            },
+            {
+                "content": "'!', intents=discord.Intents.default())",
+                "finish_reason": "stop",
+            },
+        ]
+
+        async def fake_gemini(prompt, max_output_tokens, return_metadata):
+            return responses.pop(0)
+
+        async def reviewer(**kwargs):
+            return {"approved": True, "issues": []}
+
+        files = await generate_discord_project(
+            client_task="Створи Discord-бота з продовженням посеред рядка.",
+            groq_request=lambda *args, **kwargs: None,
+            planning_request=_fake_plan,
+            code_request=fake_gemini,
+            review_request=reviewer,
+            validate_project=lambda files, **kwargs: [],
+            bot2=False,
+            special_requirements="",
+            max_task_length=5000,
+        )
+
+        self.assertIn(
+            "bot = commands.Bot(command_prefix='!', intents=discord.Intents.default())",
+            files["main.py"],
+        )
 
 
     async def test_repeated_gemini_truncation_never_reaches_validation_or_review(self):
@@ -592,30 +730,65 @@ class RequirementsDetectionTests(unittest.TestCase):
 
 
 class TruncatedGroqPlanMetadataTests(unittest.IsolatedAsyncioTestCase):
-    async def test_truncated_but_valid_json_plan_is_rejected_before_gemini(self):
-        import json
+    async def test_truncated_groq_plan_is_continued_and_validated_before_gemini(self):
+        partial = (
+            '{"summary":"Discord bot","features":["basic bot"],'
+            '"commands":["/ping"],"data_and_state":[],"integrations":[],'
+            '"constraints":["Use DISCORD_TOKEN"],'
+            '"implementation_steps":["Build command handler"],'
+        )
+        suffix = '"acceptance_criteria":["/ping responds"]}'
+        planner_calls = []
 
-        plan = {
-            "summary": "A complete-looking plan",
-            "features": [],
-            "commands": [],
-            "data_and_state": [],
-            "integrations": [],
-            "constraints": [],
-            "implementation_steps": [],
-            "acceptance_criteria": [],
-        }
+        async def planner(prompt, max_output_tokens, return_metadata):
+            planner_calls.append((prompt, max_output_tokens))
+            if len(planner_calls) == 1:
+                return {"content": partial, "finish_reason": "length"}
+            return {"content": suffix, "finish_reason": "stop"}
+
+        gemini_calls = []
+
+        async def gemini(prompt, max_output_tokens, return_metadata):
+            gemini_calls.append(prompt)
+            return {"content": "import discord\n", "finish_reason": "stop"}
+
+        async def reviewer(**kwargs):
+            return {"approved": True, "issues": []}
+
+        await generate_discord_project(
+            client_task="Створи Discord-бота.",
+            groq_request=planner,
+            planning_request=planner,
+            code_request=gemini,
+            review_request=reviewer,
+            validate_project=lambda files, **kwargs: [],
+            bot2=False,
+            special_requirements="",
+            max_task_length=5000,
+        )
+
+        self.assertEqual(len(planner_calls), 2)
+        self.assertEqual(planner_calls[1][1], 900)
+        self.assertIn("Попередній кінець JSON", planner_calls[1][0])
+        self.assertEqual(len(gemini_calls), 1)
+        self.assertIn("Build command handler", gemini_calls[0])
+
+    async def test_repeated_groq_plan_truncation_fails_closed_before_gemini(self):
+        planner_calls = []
+        gemini_calls = []
 
         async def truncated_planner(prompt, max_output_tokens, return_metadata):
+            planner_calls.append(prompt)
             return {
-                "content": json.dumps(plan),
+                "content": '{"summary":"still incomplete","features":[',
                 "finish_reason": "length",
             }
 
         async def forbidden_gemini(*args, **kwargs):
-            raise AssertionError("Gemini must not run after a truncated Groq plan")
+            gemini_calls.append(args)
+            raise AssertionError("Gemini must not run after repeated Groq truncation")
 
-        with self.assertRaisesRegex(RuntimeError, "обрізав технічний план"):
+        with self.assertRaisesRegex(RuntimeError, "після 2 додаткових спроб"):
             await generate_discord_project(
                 client_task="Створи Discord-бота.",
                 groq_request=truncated_planner,
@@ -627,6 +800,9 @@ class TruncatedGroqPlanMetadataTests(unittest.IsolatedAsyncioTestCase):
                 special_requirements="",
                 max_task_length=5000,
             )
+
+        self.assertEqual(len(planner_calls), 3)
+        self.assertEqual(gemini_calls, [])
 
 
 if __name__ == "__main__":

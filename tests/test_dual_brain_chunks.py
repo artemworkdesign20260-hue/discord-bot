@@ -43,7 +43,7 @@ class DualBrainChunkReviewTests(unittest.IsolatedAsyncioTestCase):
         )
 
         self.assertTrue(result["approved"])
-        self.assertEqual(len(prompts), len(_text_chunks(source)) + 1)
+        self.assertEqual(len(prompts), len(_text_chunks(source)) + 2)
         combined = "\n".join(prompts)
         self.assertIn("START_MARKER", combined)
         self.assertIn("MIDDLE_MARKER", combined)
@@ -95,7 +95,7 @@ class DualBrainChunkReviewTests(unittest.IsolatedAsyncioTestCase):
         )
 
         self.assertTrue(result["approved"])
-        self.assertEqual(len(prompts), 1)
+        self.assertEqual(len(prompts), 2)
         self.assertIn(special, prompts[0])
 
 
@@ -116,7 +116,7 @@ class DualBrainChunkReviewTests(unittest.IsolatedAsyncioTestCase):
         )
 
         self.assertTrue(result["approved"])
-        self.assertEqual(len(prompts), 1)
+        self.assertEqual(len(prompts), 2)
         self.assertIn(task, prompts[0])
 
 

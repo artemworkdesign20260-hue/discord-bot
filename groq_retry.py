@@ -57,3 +57,25 @@ def is_retryable_groq_error(status: int, message: str) -> bool:
     if status == 413:
         return is_groq_tpm_limit_error(status, message)
     return is_retryable_groq_status(status)
+
+
+def format_groq_response(content, finish_reason, usage, return_metadata):
+    """Validate provider completion state and preserve exact continuation boundaries."""
+    if finish_reason not in ("stop", "length"):
+        raise RuntimeError(
+            "Groq завершив генерацію з неприйнятною або невідомою причиною "
+            f"({finish_reason!r}); відповідь відхилено."
+        )
+    if not isinstance(content, str) or not content.strip():
+        raise RuntimeError(
+            "Groq повернув порожній або некоректний вміст; відповідь відхилено."
+        )
+    if return_metadata:
+        return {
+            "content": content,
+            "finish_reason": finish_reason,
+            "usage": usage if isinstance(usage, dict) else {},
+        }
+    if finish_reason == "length":
+        raise RuntimeError("Groq обрізав відповідь за лімітом токенів; результат відхилено.")
+    return content.strip()

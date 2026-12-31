@@ -16,14 +16,18 @@ class _CodeRequestBudgetExceeded(RuntimeError):
 class _CodeGenerationDeadlineExceeded(RuntimeError):
     """Raised when the total Gemini code-generation time budget expires."""
 
-def _extract_python(raw):
-    """Extract Python without dropping valid module-level code before imports."""
-    value = (raw or "").strip()
+def _extract_python(raw, *, preserve_trailing=False):
+    """Extract Python while preserving a truncated chunk's exact suffix whitespace."""
+    value = raw or ""
+    value = value.lstrip() if preserve_trailing else value.strip()
     if value.startswith(chr(96) * 3):
-        lines = value.splitlines()[1:]
+        lines = value.splitlines(keepends=True)
+        if lines:
+            lines = lines[1:]
         if lines and lines[-1].strip() == chr(96) * 3:
             lines = lines[:-1]
-        value = "\n".join(lines).strip()
+        value = "".join(lines)
+        value = value.lstrip() if preserve_trailing else value.strip()
 
     # Generated modules may legitimately begin with constants, assignments,
     # docstrings, or comments before their imports. Preserve the whole source
@@ -36,10 +40,11 @@ def _extract_python(raw):
 
     # Recover from a short natural-language preamble only when the suffix
     # beginning at an import is itself a complete, parseable Python module.
-    lines = value.splitlines()
+    lines = value.splitlines(keepends=True)
     for index, line in enumerate(lines):
         if line.startswith(("import ", "from ")):
-            candidate = "\n".join(lines[index:]).strip()
+            candidate = "".join(lines[index:])
+            candidate = candidate.lstrip() if preserve_trailing else candidate.strip()
             try:
                 ast.parse(candidate, filename="main.py")
             except SyntaxError:
@@ -291,12 +296,52 @@ async def _build_technical_plan(client_task, special_requirements, bot2, groq_re
         response = await groq_request(prompt, max_output_tokens=1400, return_metadata=True)
     except Exception as error:
         raise RuntimeError("Groq не зміг скласти технічний план; Gemini не запускався, проєкт не створено.") from error
+
+    content = response.get("content") if isinstance(response, dict) else response
+    continuation_round = 0
+    max_continuations = 2
+    while (
+        isinstance(response, dict)
+        and response.get("finish_reason") == "length"
+        and continuation_round < max_continuations
+    ):
+        if not isinstance(content, str) or not content.strip():
+            raise RuntimeError(
+                "Groq повернув порожній обрізаний технічний план; Gemini не запускався."
+            )
+        continuation_round += 1
+        # The partial JSON itself is sufficient context for a suffix continuation.
+        # Avoid resending the full client task, which could exhaust the TPM budget.
+        previous_tail = content[-3000:]
+        continuation_prompt = (
+            "Продовж незавершений JSON технічного плану Grox точно з місця "
+            "обрізання. Поверни ЛИШЕ відсутній суфікс JSON: без повторення "
+            "попереднього тексту, без Markdown, пояснень або нового об'єкта. "
+            "Збережи початкову структуру та заверши всі обов'язкові поля. "
+            "Попередній кінець JSON:\n" + previous_tail
+        )
+        try:
+            response = await groq_request(
+                continuation_prompt,
+                max_output_tokens=900,
+                return_metadata=True,
+            )
+        except Exception as error:
+            raise RuntimeError(
+                "Groq не зміг продовжити технічний план; Gemini не запускався, проєкт не створено."
+            ) from error
+        continuation = response.get("content") if isinstance(response, dict) else None
+        if not isinstance(continuation, str) or not continuation.strip():
+            raise RuntimeError(
+                "Groq не повернув продовження технічного плану; Gemini не запускався."
+            )
+        content += continuation
+
     if isinstance(response, dict) and response.get("finish_reason") == "length":
         raise RuntimeError(
-            "Groq обрізав технічний план за лімітом токенів; "
-            "неповний план відхилено, Gemini не запускався."
+            "Groq продовжував обрізати технічний план після "
+            f"{max_continuations} додаткових спроб; неповний план відхилено, Gemini не запускався."
         )
-    content = response.get("content") if isinstance(response, dict) else response
     try:
         return _parse_technical_plan(content)
     except Exception as error:
@@ -471,13 +516,26 @@ os.getenv("DISCORD_TOKEN").
     for attempt in range(1, max_generation_attempts + 1):
         current_prompt = prompt
         if errors:
+            previous_source = source if isinstance(source, str) else ""
+            if not previous_source:
+                raise RuntimeError(
+                    "Немає попередньої версії main.py для безпечного виправлення; "
+                    "проєкт не опубліковано."
+                )
             current_prompt += (
                 f"\nЦЕ СПРОБА ВИПРАВЛЕННЯ {attempt}/{max_generation_attempts}. "
                 "Попередня версія не пройшла перевірку. "
-                "Усунь КОЖНУ наведену помилку, зберігаючи функціональність ТЗ. "
-                "Поверни повний main.py з нуля, не фрагмент. "
+                "Усунь КОЖНУ наведену помилку, зберігаючи всі вже реалізовані "
+                "команди, функції, дозволи, перевірки, обробники та робочі сценарії. "
+                "Не видаляй і не спрощуй функціональність, яка не стосується "
+                "перелічених помилок. Поверни повний виправлений main.py, "
+                "не фрагмент і не нову реалізацію з нуля. "
+                "Порівняй попередній код із вимогами та змінюй лише необхідне. "
                 "Перед відповіддю перевір синтаксис, порядок ініціалізації, "
-                "обробники подій, синхронізацію команд і запуск Gateway:\n- "
+                "обробники подій, синхронізацію команд і запуск Gateway.\n"
+                "ПОПЕРЕДНЯ ВЕРСІЯ main.py — ЗБЕРЕЖИ ВСЮ НЕЗАТРОНУТУ ФУНКЦІОНАЛЬНІСТЬ:\n"
+                + previous_source
+                + "\nКОНКРЕТНІ ПОМИЛКИ, ЯКІ ПОТРІБНО ВИПРАВИТИ:\n- "
                 + "\n- ".join(errors[:20])
             )
         try:
@@ -492,7 +550,10 @@ os.getenv("DISCORD_TOKEN").
                 f"{code_provider_name} не зміг згенерувати main.py після вбудованих повторних спроб. "
                 "Проєкт не опубліковано."
             ) from error
-        source = _extract_python(result.get("content", ""))
+        source = _extract_python(
+            result.get("content", ""),
+            preserve_trailing=result.get("finish_reason") == "length",
+        )
 
         # A length finish is recoverable: ask Gemini for the missing suffix in
         # bounded chunks instead of discarding the entire generated project.
@@ -534,14 +595,19 @@ os.getenv("DISCORD_TOKEN").
             if not isinstance(raw_continuation, str) or not raw_continuation.strip():
                 errors = [f"{code_provider_name} не повернув продовження обрізаного main.py."]
                 break
-            # Preserve leading spaces: a continuation can begin inside an
-            # indented Python block. Strip only optional Markdown fence lines.
-            continuation_lines = raw_continuation.splitlines()
+            # A continuation is an exact suffix: it may begin mid-line or
+            # with a newline/indentation. Preserve every character and strip
+            # only standalone Markdown fence lines if the model ignored the prompt.
+            continuation_lines = raw_continuation.splitlines(keepends=True)
             if continuation_lines and continuation_lines[0].strip().startswith(chr(96) * 3):
                 continuation_lines = continuation_lines[1:]
             if continuation_lines and continuation_lines[-1].strip() == chr(96) * 3:
                 continuation_lines = continuation_lines[:-1]
-            source += "\n" + "\n".join(continuation_lines)
+            continuation = "".join(continuation_lines)
+            if not continuation:
+                errors = [f"{code_provider_name} повернув порожній фрагмент продовження main.py."]
+                break
+            source += continuation
 
         if result.get("finish_reason") == "length":
             errors = [
@@ -574,6 +640,22 @@ os.getenv("DISCORD_TOKEN").
             "playwright/.cache/\ntest-results/\n"
         )
         errors = validate_project(files, bot2=bot2, require_discord=True)
+        if not isinstance(errors, list):
+            raise RuntimeError(
+                "Внутрішній валідатор повернув некоректний формат помилок; "
+                "проєкт не опубліковано."
+            )
+        if len(errors) > 20:
+            raise RuntimeError(
+                "Валідатор виявив понад 20 проблем. Щоб не приховувати "
+                "частину помилок під час виправлення, генерацію зупинено; "
+                "проєкт не опубліковано."
+            )
+        if any(not isinstance(item, str) or not item.strip() for item in errors):
+            raise RuntimeError(
+                "Валідатор повернув некоректний список помилок; "
+                "проєкт не опубліковано."
+            )
         if not errors and review_request is not None:
             try:
                 review = await review_request(
@@ -590,11 +672,28 @@ os.getenv("DISCORD_TOKEN").
                 ) from error
             if not isinstance(review, dict) or not isinstance(review.get("approved"), bool):
                 raise RuntimeError("Groq reviewer повернув некоректний результат; проєкт не опубліковано.")
+            review_issues = review.get("issues")
+            if (
+                not isinstance(review_issues, list)
+                or any(not isinstance(item, str) or not item.strip() for item in review_issues)
+                or len(review_issues) > 20
+            ):
+                raise RuntimeError(
+                    "Groq reviewer повернув некоректний список issues; проєкт не опубліковано."
+                )
+            if review["approved"] and review_issues:
+                raise RuntimeError(
+                    "Groq reviewer схвалив код із невиправленими issues; проєкт не опубліковано."
+                )
             if not review["approved"]:
-                review_issues = review.get("issues")
-                if not isinstance(review_issues, list) or not review_issues:
-                    review_issues = ["Groq reviewer відхилив код без конкретного опису; потрібна повторна перевірка."]
-                errors = [f"Перевірка Groq: {str(item)[:500]}" for item in review_issues[:20]]
+                if not review_issues:
+                    raise RuntimeError(
+                        "Groq reviewer відхилив код без конкретних причин; проєкт не опубліковано."
+                    )
+                errors = [
+                    f"Перевірка Groq: {item.strip()[:500]}"
+                    for item in review_issues
+                ]
         if not errors:
             return files
     raise RuntimeError(f"Проєкт не пройшов перевірку після {max_generation_attempts} спроб; файли НЕ опубліковано:\n- " + "\n- ".join(errors[:20]))

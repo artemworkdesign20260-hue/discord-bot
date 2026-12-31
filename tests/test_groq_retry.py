@@ -4,6 +4,46 @@ from groq_retry import is_groq_tpm_limit_error, is_retryable_groq_error, is_retr
 
 
 class GroqRetryHelpersTests(unittest.TestCase):
+    def test_metadata_response_preserves_exact_content_boundaries(self):
+        from groq_retry import format_groq_response
+
+        content = '{"summary":"Plan with '
+        result = format_groq_response(
+            content, "length", {"total_tokens": 10}, True
+        )
+        self.assertEqual(result["content"], content)
+        self.assertEqual(result["finish_reason"], "length")
+
+    def test_rejects_unknown_or_missing_finish_reason(self):
+        from groq_retry import format_groq_response
+
+        for reason in (None, "tool_calls", "content_filter", "function_call", "unknown"):
+            with self.subTest(reason=reason):
+                with self.assertRaisesRegex(RuntimeError, "неприйнятною або невідомою"):
+                    format_groq_response("partial", reason, {}, True)
+
+    def test_rejects_empty_or_non_string_content(self):
+        from groq_retry import format_groq_response
+
+        for content in ("", "   ", None, 123, {"text": "not a string"}):
+            with self.subTest(content=content):
+                with self.assertRaisesRegex(RuntimeError, "порожній або некоректний вміст"):
+                    format_groq_response(content, "stop", {}, True)
+
+    def test_rejects_truncated_response_without_metadata_opt_in(self):
+        from groq_retry import format_groq_response
+
+        with self.assertRaisesRegex(RuntimeError, "обрізав відповідь"):
+            format_groq_response("partial", "length", {}, False)
+
+    def test_non_metadata_response_remains_trimmed(self):
+        from groq_retry import format_groq_response
+
+        self.assertEqual(
+            format_groq_response("  ordinary response  ", "stop", {}, False),
+            "ordinary response",
+        )
+
     def test_parses_numeric_seconds(self):
         self.assertEqual(parse_retry_delay_seconds("12"), 12)
         self.assertEqual(parse_retry_delay_seconds("1.5"), 2)

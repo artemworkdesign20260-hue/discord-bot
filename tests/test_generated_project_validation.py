@@ -1,4 +1,5 @@
 import ast
+import copy
 import re
 import unittest
 from pathlib import Path
@@ -14,7 +15,7 @@ def load_validator():
     )
     isolated = ast.Module(body=[function], type_ignores=[])
     import sys
-    namespace = {"ast": ast, "re": re, "sys": sys}
+    namespace = {"ast": ast, "copy": copy, "re": re, "sys": sys}
     exec(compile(isolated, "main.py", "exec"), namespace)
     return namespace["validate_generated_project"]
 
@@ -196,6 +197,68 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any("await start_health_server()" in error for error in errors))
 
+    def test_nested_helper_inside_main_cannot_spoof_health_or_gateway_start(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            """async def main():
+    await start_health_server()
+    await bot.start(os.getenv("DISCORD_TOKEN"))""",
+            """async def main():
+    async def hidden_startup():
+        await start_health_server()
+        await bot.start(os.getenv("DISCORD_TOKEN"))
+    pass""",
+        )
+        self.assertIn("async def hidden_startup():", files["main.py"])
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("await bot.start(token)" in error for error in errors))
+        self.assertTrue(any("await start_health_server()" in error for error in errors))
+
+    def test_nested_helper_inside_health_handler_cannot_supply_response(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            """async def health_handler(request):
+    return web.json_response({
+        "status": "ok",
+        "discord_ready": discord_ready,
+        "bot_id": bot.user.id if bot.user else None,
+        "guild_count": len(bot.guilds),
+    })""",
+            """async def health_handler(request):
+    def hidden_response():
+        return web.json_response({
+            "status": "ok",
+            "discord_ready": discord_ready,
+            "bot_id": bot.user.id if bot.user else None,
+            "guild_count": len(bot.guilds),
+        })
+    return web.Response(text="not ready")""",
+        )
+        self.assertIn("def hidden_response():", files["main.py"])
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("Health endpoint не повертає" in error for error in errors))
+        self.assertTrue(any("Health handler має повертати" in error for error in errors))
+
+    def test_nested_helper_inside_health_server_cannot_spoof_tcp_site(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            """async def start_health_server():
+    app = web.Application()
+    app.router.add_get("/", health_handler)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "0.0.0.0", PORT)
+    await site.start()""",
+            """async def start_health_server():
+    async def hidden_start():
+        site = web.TCPSite(runner, "0.0.0.0", PORT)
+        await site.start()
+    pass""",
+        )
+        self.assertIn("async def hidden_start():", files["main.py"])
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("TCPSite" in error for error in errors))
+
     def test_rejects_health_server_start_after_gateway(self):
         files = self.valid_files()
         before = (
@@ -219,6 +282,84 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any("asyncio.run(main())" in error for error in errors))
 
+
+    def test_nested_helper_cannot_supply_on_ready_state_updates(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            """@bot.event
+async def on_ready():
+    global discord_ready, commands_synced
+    for guild in bot.guilds:
+        await sync_guild_commands(guild)
+    commands_synced = True
+    discord_ready = True""",
+            """@bot.event
+async def on_ready():
+    async def hidden_ready():
+        global discord_ready, commands_synced
+        for guild in bot.guilds:
+            await sync_guild_commands(guild)
+        commands_synced = True
+        discord_ready = True
+    pass""",
+        )
+        self.assertIn("async def hidden_ready():", files["main.py"])
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("on_ready() має бути async" in error for error in errors))
+        self.assertTrue(any("on_ready() має синхронізувати slash-команди" in error for error in errors))
+
+    def test_nested_helper_cannot_supply_disconnect_flag_reset(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            """@bot.event
+async def on_disconnect():
+    global discord_ready
+    discord_ready = False""",
+            """@bot.event
+async def on_disconnect():
+    def hidden_disconnect():
+        global discord_ready
+        discord_ready = False
+    pass""",
+        )
+        self.assertIn("def hidden_disconnect():", files["main.py"])
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("on_disconnect() має бути async" in error for error in errors))
+
+    def test_nested_helper_cannot_supply_resume_state_restore(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            """@bot.event
+async def on_resumed():
+    global discord_ready
+    discord_ready = commands_synced""",
+            """@bot.event
+async def on_resumed():
+    def hidden_resume():
+        global discord_ready
+        discord_ready = commands_synced
+    pass""",
+        )
+        self.assertIn("def hidden_resume():", files["main.py"])
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("on_resumed() має відновлювати" in error for error in errors))
+
+    def test_nested_helper_cannot_supply_guild_command_sync(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            """async def sync_guild_commands(guild):
+    bot.tree.copy_global_to(guild=guild)
+    synced = await bot.tree.sync(guild=guild)
+    return len(synced)""",
+            """async def sync_guild_commands(guild):
+    async def hidden_sync():
+        bot.tree.copy_global_to(guild=guild)
+        await bot.tree.sync(guild=guild)
+    pass""",
+        )
+        self.assertIn("async def hidden_sync():", files["main.py"])
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("копіювати глобальні slash-команди" in error for error in errors))
 
     def test_bot2_rejects_sqlite_as_the_only_production_storage(self):
         errors = validate_generated_project(
@@ -254,6 +395,41 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             require_discord=True,
         )
         self.assertTrue(any("self-test test_lead_classification" in error for error in errors))
+
+    def test_bot2_nested_helper_cannot_spoof_missing_required_function(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "def classify_lead(text):",
+            "def renamed_classification(text):",
+        )
+        files["main.py"] += (
+            "\ndef unrelated():\n"
+            "    def classify_lead(text):\n"
+            "        return True\n"
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("classify_lead()" in error for error in errors))
+
+    def test_bot2_nested_helper_cannot_supply_self_test_assertions(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "    assert classify_lead('discord bot request')",
+            "    def hidden_assertions():\n"
+            "        assert classify_lead('discord bot request')\n"
+            "    pass",
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("assert-перевірки" in error for error in errors))
+
+    def test_bot2_nested_helper_cannot_supply_runner_calls(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "    test_lead_classification()",
+            "    def hidden_calls():\n"
+            "        test_lead_classification()\n",
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("run_self_tests() має запускати всі перевірки" in error for error in errors))
 
     def test_bot2_rejects_self_test_without_cli_flag(self):
         files = self.bot2_files("asyncpg")
@@ -645,6 +821,42 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         files["main.py"] = "def broken(:\n"
         self.assertTrue(any("Синтаксична помилка" in error for error in validate_generated_project(files, require_discord=True)))
 
+    def test_rejects_dynamic_sys_modules_access(self):
+        for source in (
+            "import sys\ngetattr(sys, 'modules')['os'].system('echo unsafe')\n",
+            "import sys\nfrom operator import attrgetter\nattrgetter('modules')(sys)['builtins'].exec('print(1)')\n",
+            "import sys\nread = getattr\nmodules = read(sys, 'modules')\n",
+            "import sys\nmodules = sys.__dict__['modules']\n",
+            "import sys\nmodules = vars(sys)['modules']\n",
+            "import sys as runtime\nread = vars\nmodules = read(runtime).get('modules')\n",
+            "import sys\nmodules = sys.__getattribute__('modules')\n",
+            "import sys\nmodules = object.__getattribute__(sys, 'modules')\n",
+        ):
+            with self.subTest(source=source):
+                files = self.valid_files()
+                files["helpers.py"] = source
+                self.assertTrue(any(
+                    "sys.modules" in error
+                    or "sys.__dict__" in error
+                    or "namespace sys" in error
+                    or "__getattribute__" in error
+                    for error in validate_generated_project(files, require_discord=True)
+                ))
+
+    def test_rejects_sys_modules_access_that_can_bypass_import_guards(self):
+        for source in (
+            "import sys\nmodule = sys.modules['os']\nmodule.system('echo unsafe')\n",
+            "import sys as runtime\nmodules = runtime.modules\nmodule = modules['builtins']\nmodule.exec('print(1)')\n",
+            "from sys import modules as loaded\nmodule = loaded['os']\nmodule.popen('id')\n",
+        ):
+            with self.subTest(source=source):
+                files = self.valid_files()
+                files["helpers.py"] = source
+                self.assertTrue(any(
+                    "sys.modules" in error
+                    for error in validate_generated_project(files, require_discord=True)
+                ))
+
     def test_rejects_subprocess_import(self):
         files = self.valid_files()
         files["helpers.py"] = "import subprocess\n"
@@ -751,6 +963,8 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "custom.attrgetter('__dict__')\n",
             "attrgetter('__dict__')\n",
             "operator.attrgetter('__dict__')\n",
+            "operator.attrgetter('modules')\n",
+            "attrgetter('modules')\n",
         ):
             with self.subTest(source=source):
                 files = self.valid_files()
@@ -1020,6 +1234,51 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any("Команда /kick не має повного захисту" in error for error in errors))
 
+    def test_nested_helper_cannot_mask_unprotected_kick_handler(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nasync def kick(interaction, member, guild, bot_member):\n"
+            "    await member.kick()\n"
+            "\ndef unrelated_helper():\n"
+            "    def kick(interaction, member, guild, bot_member):\n"
+            "        if not interaction.user.guild_permissions.kick_members: return\n"
+            "        if not bot_member.guild_permissions.kick_members: return\n"
+            "        if member.top_role >= bot_member.top_role: return\n"
+            "        if member.top_role >= interaction.user.top_role: return\n"
+            "        if member.id in (interaction.user.id, bot.user.id, guild.owner_id): return\n"
+            "        if interaction.user.id != guild.owner_id: return\n"
+            "        await member.kick()\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("Команда /kick не має повного захисту" in error for error in errors))
+
+    def test_string_literals_cannot_spoof_kick_permission_guards(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nasync def kick(interaction, member, guild, bot_member):\n"
+            "    fake_checks = 'interaction.user.guild_permissions.kick_members bot_member.guild_permissions.kick_members member.top_role >= bot_member.top_role member.top_role >= interaction.user.top_role member.id in ( guild.owner_id bot.user.id interaction.user.id'\n"
+            "    await member.kick()\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("Команда /kick не має повного захисту" in error for error in errors))
+
+    def test_nested_helper_inside_kick_cannot_supply_missing_guards(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nasync def kick(interaction, member, guild, bot_member):\n"
+            "    if True:\n"
+            "        def hidden_checks():\n"
+            "            if not interaction.user.guild_permissions.kick_members: return\n"
+            "            if not bot_member.guild_permissions.kick_members: return\n"
+            "            if member.top_role >= bot_member.top_role: return\n"
+            "            if member.top_role >= interaction.user.top_role: return\n"
+            "            if member.id in (interaction.user.id, bot.user.id, guild.owner_id): return\n"
+            "            if interaction.user.id != guild.owner_id: return\n"
+            "    await member.kick()\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("Команда /kick не має повного захисту" in error for error in errors))
+
     def test_rejects_clear_without_old_message_specific_fallback(self):
         files = self.valid_files()
         files["main.py"] += (
@@ -1030,6 +1289,27 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         )
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any("50034" in error for error in errors))
+
+    def test_string_literals_cannot_spoof_clear_guards_or_old_message_fallback(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nasync def clear(interaction, count):\n"
+            "    fake_checks = 'count < 1 count > 100 manage_messages 50034'\n"
+            "    await interaction.channel.purge(limit=count, bulk=True)\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("Команда /clear має перевіряти межі" in error for error in errors))
+        self.assertTrue(any("Discord error 50034" in error for error in errors))
+
+    def test_string_literals_cannot_spoof_unban_existence_check(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nasync def unban(interaction, user):\n"
+            "    fake_check = 'fetch_ban'\n"
+            "    await interaction.guild.unban(user)\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("/unban" in error and "fetch_ban" in error for error in errors))
 
     def test_rejects_unban_without_checking_existing_ban(self):
         files = self.valid_files()

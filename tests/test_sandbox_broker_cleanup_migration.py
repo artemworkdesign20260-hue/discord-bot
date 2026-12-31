@@ -1,0 +1,163 @@
+import re
+import unittest
+from pathlib import Path
+
+
+MIGRATION = (
+    Path(__file__).resolve().parents[1]
+    / "migrations"
+    / "20261220f_sandbox_broker_supervisor_cleanup_claim.sql"
+)
+
+
+class SandboxBrokerCleanupMigrationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.sql = MIGRATION.read_text(encoding="utf-8")
+
+    def test_cleanup_functions_are_defined_once(self):
+        expected = {
+            "sandbox_broker_claim_cleanup": 1,
+            "sandbox_broker_heartbeat_cleanup": 1,
+            "sandbox_broker_schedule_cleanup_retry": 1,
+        }
+        for function_name, count in expected.items():
+            with self.subTest(function=function_name):
+                self.assertEqual(
+                    len(re.findall(
+                        rf"CREATE OR REPLACE FUNCTION public\.{function_name}\s*\(",
+                        self.sql,
+                    )),
+                    count,
+                )
+
+    def test_all_dollar_quoted_blocks_are_balanced(self):
+        tags = re.findall(r"\$[A-Za-z_][A-Za-z0-9_]*\$", self.sql)
+        counts = {tag: tags.count(tag) for tag in set(tags)}
+        self.assertTrue(counts)
+        self.assertTrue(all(count == 2 for count in counts.values()), counts)
+
+    def test_migration_fails_before_mutation_without_broker_prerequisites(self):
+        preflight = self.sql.split("$preflight$", 2)
+        self.assertEqual(len(preflight), 3)
+        self.assertLess(
+            self.sql.index("DO $preflight$"),
+            self.sql.index("ALTER TABLE public.sandbox_broker_jobs"),
+        )
+        self.assertIn("sandbox_broker_api", preflight[1])
+        self.assertIn("sandbox_broker_worker", preflight[1])
+        self.assertIn("sandbox_broker_supervisor", preflight[1])
+        self.assertIn("to_regclass('public.sandbox_broker_jobs')", preflight[1])
+
+    def test_cleanup_functions_use_hardened_definer_context(self):
+        for function_name in (
+            "sandbox_broker_claim_cleanup",
+            "sandbox_broker_heartbeat_cleanup",
+            "sandbox_broker_schedule_cleanup_retry",
+        ):
+            with self.subTest(function=function_name):
+                match = re.search(
+                    rf"CREATE OR REPLACE FUNCTION public\.{function_name}\s*\(.*?\nAS \$[A-Za-z_][A-Za-z0-9_]*\$(.*?)\n\$[A-Za-z_][A-Za-z0-9_]*\$;",
+                    self.sql,
+                    re.DOTALL,
+                )
+                self.assertIsNotNone(match)
+                header = self.sql[match.start():match.start(1)]
+                self.assertIn("SECURITY DEFINER", header)
+                self.assertIn("SET search_path = pg_catalog", header)
+
+    def test_claim_skips_locked_jobs_and_excludes_live_leases(self):
+        claim = self.sql.split("$claim_cleanup$", 2)[1]
+        self.assertIn("FOR UPDATE SKIP LOCKED", claim)
+        self.assertIn("cleanup_attempt_count < cleanup_attempt_limit", claim)
+        self.assertIn("cleanup_lease_expires_at <= clock_timestamp()", claim)
+        self.assertIn("cleanup_manual_review_required = FALSE", claim)
+
+    def test_heartbeat_is_fenced_and_cannot_extend_past_deadline(self):
+        heartbeat = self.sql.split("$heartbeat_cleanup$", 2)[1]
+        self.assertIn("LEAST(", heartbeat)
+        self.assertIn("cleanup_lease_deadline_at", heartbeat)
+        self.assertIn("cleanup_lease_owner = p_supervisor_id", heartbeat)
+        self.assertIn("cleanup_lease_token_hash = p_lease_token_hash", heartbeat)
+        self.assertIn("cleanup_revision = p_expected_cleanup_revision", heartbeat)
+        self.assertIn("cleanup_lease_deadline_at > clock_timestamp()", heartbeat)
+
+    def test_retry_release_requires_current_lease_and_fences_old_workers(self):
+        retry = self.sql.split("$schedule_cleanup_retry$", 2)[1]
+        self.assertIn("cleanup_lease_owner = p_supervisor_id", retry)
+        self.assertIn("cleanup_lease_token_hash = p_lease_token_hash", retry)
+        self.assertIn("cleanup_revision = p_expected_cleanup_revision", retry)
+        self.assertIn("cleanup_revision = cleanup_revision + 1", retry)
+        self.assertIn("cleanup_lease_owner = NULL", retry)
+        self.assertIn("cleanup_lease_expires_at > clock_timestamp()", retry)
+        self.assertIn("cleanup_lease_deadline_at > clock_timestamp()", retry)
+
+    def test_only_supervisor_can_execute_cleanup_functions(self):
+        self.assertIn("TO sandbox_broker_supervisor", self.sql)
+        self.assertIn("FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker", self.sql)
+
+    def test_migration_is_atomic(self):
+        statements = self.sql.strip().splitlines()
+        self.assertEqual(statements[0], "BEGIN;")
+        self.assertEqual(statements[-1], "COMMIT;")
+
+
+    def test_supervisor_role_rejects_members_and_old_function_acl_is_cleared(self):
+        preflight = self.sql.split("$preflight$", 2)[1]
+        self.assertIn("sandbox_broker_supervisor must not participate in role memberships", preflight)
+        self.assertIn("membership.roleid", preflight)
+        self.assertIn("$acl_hardening$", self.sql)
+        self.assertIn("pg_catalog.aclexplode", self.sql)
+        self.assertIn("REVOKE ALL ON FUNCTION public.%I(%s) FROM PUBLIC", self.sql)
+        self.assertIn("GRANT EXECUTE ON FUNCTION public.%I(%s) TO sandbox_broker_supervisor", self.sql)
+        self.assertIn("'text, text, integer'", self.sql)
+        self.assertIn("'text, text, text, bigint, integer'", self.sql)
+        self.assertIn("'text, text, text, bigint, timestamp with time zone, text'", self.sql)
+        self.assertIn("expected exactly three dedicated broker cleanup functions", self.sql)
+        self.assertIn("pg_catalog.oidvectortypes(procedure.proargtypes)", self.sql)
+        self.assertNotIn("pg_get_function_identity_arguments", self.sql)
+
+    def test_supervisor_and_cleanup_owner_are_membership_isolated(self):
+        preflight = self.sql.split("$preflight$", 2)[1]
+        self.assertIn("sandbox_broker_supervisor must not have elevated role attributes", preflight)
+        self.assertIn("role.rolreplication", preflight)
+        self.assertIn("sandbox_broker_supervisor must not participate in role memberships", preflight)
+        owner_check = self.sql.split("$owner_membership$", 2)[1]
+        self.assertIn("membership.roleid", owner_check)
+        self.assertIn("membership.member", owner_check)
+        self.assertIn("sandbox_broker_cleanup_owner must not participate in role memberships", owner_check)
+
+    def test_lease_deadlines_use_wall_clock_not_transaction_start_time(self):
+        for tag in ("claim_cleanup", "heartbeat_cleanup", "schedule_cleanup_retry"):
+            with self.subTest(function=tag):
+                body = self.sql.split(f"AS ${tag}$", 2)[1].split(f"${tag}$;", 2)[0]
+                self.assertIn("clock_timestamp()", body)
+                self.assertNotRegex(body, r"\bnow\s*\(")
+
+    def test_preflight_rejects_rls_until_cleanup_policy_is_reviewed(self):
+        preflight = self.sql.split("$preflight$", 2)[1]
+        self.assertIn("pg_catalog.pg_class", preflight)
+        self.assertIn("relation.relrowsecurity", preflight)
+        self.assertIn("sandbox_broker_jobs has row-level security enabled", preflight)
+        self.assertLess(
+            self.sql.index("DO $preflight$"),
+            self.sql.index("ALTER TABLE public.sandbox_broker_jobs"),
+        )
+
+    def test_cleanup_owner_membership_is_temporary_for_function_ownership(self):
+        grant = self.sql.index("GRANT sandbox_broker_cleanup_owner TO CURRENT_USER")
+        first_owner_change = self.sql.index("OWNER TO sandbox_broker_cleanup_owner")
+        last_owner_change = self.sql.rindex("OWNER TO sandbox_broker_cleanup_owner")
+        revoke = self.sql.index("REVOKE sandbox_broker_cleanup_owner FROM CURRENT_USER")
+        self.assertLess(grant, first_owner_change)
+        self.assertLess(last_owner_change, revoke)
+        self.assertLess(revoke, self.sql.index("COMMIT;"))
+
+    def test_cleanup_function_owner_rejects_role_members(self):
+        self.assertIn("pg_catalog.pg_auth_members", self.sql)
+        self.assertIn("membership.roleid", self.sql)
+        self.assertIn("sandbox_broker_cleanup_owner must not participate in role memberships", self.sql)
+
+
+if __name__ == "__main__":
+    unittest.main()
