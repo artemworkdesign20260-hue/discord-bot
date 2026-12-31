@@ -81,6 +81,8 @@ CREATE TABLE IF NOT EXISTS public.sandbox_broker_jobs (
     attempt_limit INTEGER NOT NULL DEFAULT 2
         CHECK (attempt_limit BETWEEN 1 AND 3),
     CHECK (attempt_count <= attempt_limit),
+    deadline_seconds INTEGER NOT NULL DEFAULT 300
+        CHECK (deadline_seconds BETWEEN 30 AND 900),
     deadline_at TIMESTAMPTZ NOT NULL,
     next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
     lease_owner TEXT,
