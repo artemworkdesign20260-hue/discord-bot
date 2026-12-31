@@ -45,6 +45,24 @@ BEGIN
 END;
 $preflight$;
 
+-- Upgrade a previously-created empty base table safely. Existing jobs without
+-- their original duration cannot be backfilled truthfully, so fail closed.
+DO $deadline_column$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_catalog.pg_attribute
+        WHERE attrelid = 'public.sandbox_broker_jobs'::regclass
+          AND attname = 'deadline_seconds' AND NOT attisdropped
+    ) AND EXISTS (SELECT 1 FROM public.sandbox_broker_jobs) THEN
+        RAISE EXCEPTION 'cannot add deadline_seconds while broker jobs already exist; reconcile them first';
+    END IF;
+END;
+$deadline_column$;
+
+ALTER TABLE public.sandbox_broker_jobs
+    ADD COLUMN IF NOT EXISTS deadline_seconds INTEGER NOT NULL DEFAULT 300
+    CHECK (deadline_seconds BETWEEN 30 AND 900);
+
 DO $owner_role$
 BEGIN
     IF NOT EXISTS (
@@ -104,7 +122,7 @@ BEGIN
     END IF;
 
     SELECT job_id, tenant_id, artifact_sha256, platform, qa_profile,
-           deadline_at, attempt_limit
+           deadline_seconds, attempt_limit
     INTO existing_job
     FROM public.sandbox_broker_jobs
     WHERE idempotency_key = p_idempotency_key;
@@ -114,6 +132,7 @@ BEGIN
            OR existing_job.artifact_sha256 <> p_artifact_sha256
            OR existing_job.platform <> 'Discord'
            OR existing_job.qa_profile <> 'discord-offline-v1'
+           OR existing_job.deadline_seconds <> p_deadline_seconds
            OR existing_job.attempt_limit <> p_attempt_limit THEN
             RAISE EXCEPTION 'idempotency key conflicts with a different QA submission'
                 USING ERRCODE = '23505';
@@ -127,11 +146,11 @@ BEGIN
 
     INSERT INTO public.sandbox_broker_jobs (
         idempotency_key, tenant_id, artifact_ref, artifact_sha256,
-        platform, qa_profile, deadline_at, attempt_limit
+        platform, qa_profile, deadline_seconds, deadline_at, attempt_limit
     )
     VALUES (
         p_idempotency_key, p_tenant_id, 'sha256:' || p_artifact_sha256,
-        p_artifact_sha256, 'Discord', 'discord-offline-v1',
+        p_artifact_sha256, 'Discord', 'discord-offline-v1', p_deadline_seconds,
         clock_timestamp() + pg_catalog.make_interval(secs => p_deadline_seconds),
         p_attempt_limit
     )
@@ -144,13 +163,14 @@ BEGIN
         RETURN created_job;
     END IF;
 
-    SELECT job_id, tenant_id, artifact_sha256, attempt_limit
+    SELECT job_id, tenant_id, artifact_sha256, deadline_seconds, attempt_limit
     INTO existing_job
     FROM public.sandbox_broker_jobs
     WHERE idempotency_key = p_idempotency_key;
 
     IF NOT FOUND OR existing_job.tenant_id <> p_tenant_id
        OR existing_job.artifact_sha256 <> p_artifact_sha256
+       OR existing_job.deadline_seconds <> p_deadline_seconds
        OR existing_job.attempt_limit <> p_attempt_limit THEN
         RAISE EXCEPTION 'idempotency key raced with a conflicting QA submission'
             USING ERRCODE = '23505';
