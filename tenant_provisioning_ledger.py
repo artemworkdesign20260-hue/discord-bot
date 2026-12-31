@@ -336,6 +336,43 @@ async def persist_tenant_credential_operation_ids(
     return row is not None
 
 
+async def mark_tenant_credential_ready(
+    connection: Any,
+    *,
+    order_id: int,
+    lease_token: uuid.UUID | str,
+    runtime_role_name: str,
+) -> bool:
+    """Mark the role credential stored only after operation IDs were durably recorded."""
+    _positive_int(order_id, "order_id")
+    token = _lease_token(lease_token)
+    if not isinstance(runtime_role_name, str) or not re.fullmatch(
+        r"[a-z][a-z0-9_]{0,62}", runtime_role_name
+    ):
+        raise ValueError("runtime_role_name is invalid.")
+    row = await connection.fetchrow(
+        f"""
+        UPDATE {TABLE}
+        SET status = 'credential_ready',
+            runtime_role_name = $3,
+            credential_ready_at = clock_timestamp(),
+            updated_at = clock_timestamp()
+        WHERE order_id = $1
+          AND lease_token = $2
+          AND lease_expires_at > clock_timestamp()
+          AND status = 'project_created'
+          AND credential_operation_ids <> '[]'::jsonb
+          AND (runtime_role_name IS NULL OR runtime_role_name = $3)
+          AND credential_ready_at IS NULL
+        RETURNING order_id
+        """,
+        order_id,
+        token,
+        runtime_role_name,
+    )
+    return row is not None
+
+
 async def mark_tenant_reconciliation_required(
     connection: Any,
     *,
