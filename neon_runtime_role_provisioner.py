@@ -85,6 +85,7 @@ async def provision_neon_runtime_role(
     verify_connection: VerifyConnection,
     deliver_connection_uri: DeliverConnectionUri,
     resume_operation_ids: tuple[str, ...] | list[str] = (),
+    ensure_live_lease: Callable[[], Awaitable[bool]],
 ) -> NeonRuntimeRole:
     """Create a NOLOGIN role, scope grants, rotate its password, verify, then deliver.
 
@@ -101,7 +102,7 @@ async def provision_neon_runtime_role(
     role = _identifier(role_name, "role_name")
     callbacks = (
         execute_sql, create_role, inspect_role, reset_password, persist_operation_ids,
-        wait_for_operations, mark_reset_intent, get_connection_uri, verify_connection, deliver_connection_uri,
+        wait_for_operations, mark_reset_intent, get_connection_uri, verify_connection, deliver_connection_uri, ensure_live_lease,
     )
     if any(not callable(callback) for callback in callbacks):
         raise TypeError("All runtime role provisioning callbacks must be callable.")
@@ -210,6 +211,9 @@ async def provision_neon_runtime_role(
         ):
             raise NeonRuntimeRoleError("Neon password reset did not reach a successful terminal state.")
 
+        if await ensure_live_lease() is not True:
+            raise NeonRuntimeRoleError("Tenant credential lease was lost before enabling login.")
+
         login_may_be_enabled = True
         await execute_sql(f"ALTER ROLE {role} LOGIN")
 
@@ -224,6 +228,8 @@ async def provision_neon_runtime_role(
 
         if await verify_connection(uri) is not True:
             raise NeonRuntimeRoleError("Runtime database read/write self-test failed.")
+        if await ensure_live_lease() is not True:
+            raise NeonRuntimeRoleError("Tenant credential lease was lost before secret delivery.")
         if await deliver_connection_uri(uri) is not True:
             raise NeonRuntimeRoleError("Secure Render credential delivery was not confirmed.")
 
