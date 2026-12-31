@@ -174,6 +174,33 @@ class NeonRuntimeRoleProvisionerTests(IsolatedAsyncioTestCase):
         callbacks["reset_password"].assert_not_awaited()
         callbacks["persist_operation_ids"].assert_not_awaited()
 
+    async def test_persisted_reset_operations_resume_without_second_reset_post(self):
+        callbacks = self.make_callbacks()
+        callbacks["inspect_role"].return_value = {
+            "exists": True, "can_login": True, "superuser": False,
+            "create_db": False, "create_role": False, "bypass_rls": False,
+            "memberships": [],
+        }
+        result = await self.provision(callbacks, resume_operation_ids=(OPERATION_ID,))
+        self.assertEqual(result.role_name, ROLE_NAME)
+        callbacks["reset_password"].assert_not_awaited()
+        callbacks["mark_reset_intent"].assert_not_awaited()
+        callbacks["persist_operation_ids"].assert_not_awaited()
+        callbacks["wait_for_operations"].assert_awaited_once_with(
+            project_id=PROJECT_ID, operation_ids=(OPERATION_ID,)
+        )
+        sql = [call.args[0] for call in callbacks["execute_sql"].await_args_list]
+        self.assertEqual(sql[0], 'ALTER ROLE "grox_runtime_921" NOLOGIN')
+        self.assertEqual(sql[-1], 'ALTER ROLE "grox_runtime_921" LOGIN')
+
+    async def test_resume_rejects_malformed_or_duplicate_operation_ids(self):
+        for ids in (("bad",), (OPERATION_ID, OPERATION_ID)):
+            callbacks = self.make_callbacks()
+            with self.subTest(ids=ids), self.assertRaises(ValueError):
+                await self.provision(callbacks, resume_operation_ids=ids)
+            callbacks["inspect_role"].assert_not_awaited()
+            callbacks["reset_password"].assert_not_awaited()
+
     async def test_reset_post_is_blocked_when_durable_intent_cannot_be_recorded(self):
         callbacks = self.make_callbacks()
         callbacks["mark_reset_intent"].return_value = False
