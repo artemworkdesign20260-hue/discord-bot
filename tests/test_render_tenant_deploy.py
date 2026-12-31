@@ -156,13 +156,24 @@ class RenderTenantDeployTests(IsolatedAsyncioTestCase):
         result = await wait_for_tenant_deploy(
             api_key="render-secret", service_id=SERVICE_ID, deploy_id=DEPLOY_ID,
             request_json=request, health_check=health,
+            expected_bot_id="12345678901234567",
         )
         self.assertEqual(result, "live")
         self.assertEqual(calls, [
             ("GET", f"https://api.render.com/v1/services/{SERVICE_ID}"),
             ("GET", DETAIL_URL),
         ])
-        health.assert_awaited_once_with(SERVICE_URL_PUBLIC + "/health")
+        health.assert_awaited_once_with(SERVICE_URL_PUBLIC + "/health", expected_bot_id="12345678901234567")
+
+    async def test_invalid_expected_bot_id_is_rejected_before_provider_call(self):
+        request = AsyncMock()
+        with self.assertRaises(ValueError):
+            await wait_for_tenant_deploy(
+                api_key="render-secret", service_id=SERVICE_ID, deploy_id=DEPLOY_ID,
+                request_json=request, health_check=AsyncMock(return_value=True),
+                expected_bot_id="not-a-discord-id",
+            )
+        request.assert_not_awaited()
 
     async def test_failed_deploy_never_calls_health_check(self):
         async def request(method, url, *, headers, params, payload):
