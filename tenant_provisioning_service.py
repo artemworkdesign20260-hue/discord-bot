@@ -306,6 +306,15 @@ async def provision_tenant_neon_project(
                 neon_region_id=neon_region_id,
             )
             terminal_status = ledger_row.get("status")
+            if (
+                terminal_status == "needs_reconciliation"
+                and ledger_row.get("last_error_code") == "CREDENTIAL_RESET_OUTCOME_UNKNOWN"
+            ):
+                return TenantProjectProvisioningOutcome(
+                    status="needs_reconciliation",
+                    project_id=ledger_row.get("neon_project_id"),
+                    branch_id=ledger_row.get("neon_branch_id"),
+                )
             if terminal_status in {"ready", "credential_ready", "deleted", "cleanup_pending"}:
                 return TenantProjectProvisioningOutcome(
                     status=terminal_status,
