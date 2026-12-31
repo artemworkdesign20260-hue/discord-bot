@@ -11,7 +11,10 @@ import re
 from typing import Any, Mapping
 from urllib.parse import urlsplit
 
-import aiohttp
+try:
+    import aiohttp
+except ImportError:  # Tests and tooling may load this module without runtime extras.
+    aiohttp = None
 
 
 RENDER_API_HOST = "api.render.com"
@@ -92,6 +95,8 @@ async def aiohttp_render_request_json(
     if not isinstance(authorization, str) or not authorization.startswith("Bearer ") or len(authorization) <= 7:
         raise ValueError("Render API bearer authorization is required.")
 
+    if aiohttp is None:
+        raise RuntimeError("aiohttp is required for Render HTTP requests.")
     timeout = aiohttp.ClientTimeout(total=REQUEST_TIMEOUT_SECONDS)
     async with aiohttp.ClientSession(timeout=timeout) as session:
         async with session.request(
@@ -124,6 +129,8 @@ async def aiohttp_tenant_health_check(
         or not 17 <= len(str(expected_bot_id)) <= 20
         or not _allowed_tenant_health_url(url)
     ):
+        return False
+    if aiohttp is None:
         return False
     timeout = aiohttp.ClientTimeout(total=10)
     try:
