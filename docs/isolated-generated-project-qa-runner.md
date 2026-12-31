@@ -8,6 +8,10 @@ Generated project files are untrusted input. The Grox Discord process must never
 
 The QA worker must run on a separate disposable execution host or managed container service. It must not share the Grox process, filesystem, network namespace, service account, environment, or production database credentials.
 
+## Broker API authentication boundary
+
+The SQL enqueue function accepts a tenant identifier as an argument; PostgreSQL cannot infer that identifier from an untrusted caller. Therefore the sandbox_broker_api database role is a private service credential, not an end-user credential: it must never be exposed to clients, generated projects, or the worker. A future broker HTTP API must authenticate the caller first (for example, verify a signed identity token), derive the tenant identifier exclusively from the verified identity, and ignore/reject any tenant identifier supplied in the request body. Only that trusted API process may hold the database credential and invoke the enqueue function. Until that authenticated adapter and its cross-tenant negative tests exist, the enqueue SQL is groundwork only and must not be exposed or deployed. A caller-supplied tenant ID is not authentication.
+
 ## Components
 
 1. **Grox orchestrator** — generates files, runs static validation and independent review, computes a SHA-256 manifest, then submits only the immutable artifact reference, digest, platform, and bounded QA profile to the broker. It never submits Discord tokens, GitHub credentials, Render credentials, Groq/Gemini keys, or production database URLs.
