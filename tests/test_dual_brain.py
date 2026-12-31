@@ -125,7 +125,7 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
         )
 
         self.assertTrue(result["approved"])
-        self.assertEqual(len(prompts), 4)
+        self.assertEqual(len(prompts), 5)
         self.assertIn("ВМІСТ ФАЙЛУ main.py", prompts[0])
         self.assertIn("ВМІСТ ФАЙЛУ helper.py", prompts[1])
         self.assertIn("ВМІСТ ФАЙЛУ nested/worker.py", prompts[2])
@@ -161,11 +161,63 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
             special_requirements="",
             groq_request=fake_groq,
         )
-        self.assertEqual(len(prompts), 2)
+        self.assertEqual(len(prompts), 3)
         for prompt in prompts:
             self.assertIn("КАРТА ВСЬОГО ПРОЄКТУ", prompt)
             self.assertIn("from helper import run", prompt)
             self.assertIn("definitions=[run]", prompt)
+
+    async def test_project_wide_integration_review_can_reject_cross_file_issue(self):
+        prompts = []
+
+        async def fake_groq(prompt, max_output_tokens, return_metadata):
+            prompts.append(prompt)
+            if "Підсумкова перевірка" in prompt or "reviewer інтеграції" in prompt:
+                return {
+                    "content": (
+                        '{"approved": false, '
+                        '"issues": ["main.py imports missing helper.run"]}'
+                    )
+                }
+            return {"content": '{"approved": true, "issues": []}'}
+
+        result = await review_generated_project(
+            client_task="Create a Discord bot.",
+            files={
+                "main.py": "from helper import run\n",
+                "worker.py": "def start():\n    return True\n",
+            },
+            bot2=False,
+            special_requirements="",
+            groq_request=fake_groq,
+        )
+
+        self.assertFalse(result["approved"])
+        self.assertIn("missing helper.run", result["issues"][0])
+        self.assertEqual(len(prompts), 3)
+        self.assertIn("КАРТА СТРУКТУРИ ВСЬОГО ПРОЄКТУ", prompts[-1])
+        self.assertIn("усі схвалені", prompts[-1])
+
+    async def test_integration_review_budget_is_reserved_before_any_groq_call(self):
+        from unittest.mock import patch
+
+        calls = 0
+
+        async def fake_groq(prompt, max_output_tokens, return_metadata):
+            nonlocal calls
+            calls += 1
+            return {"content": '{"approved": true, "issues": []}'}
+
+        with patch("dual_brain.MAX_REVIEW_REQUESTS_PER_PROJECT", 2):
+            with self.assertRaisesRegex(ValueError, "ліміт запитів"):
+                await review_generated_project(
+                    client_task="Create a Discord bot.",
+                    files={"main.py": "import discord\n", "helper.py": "def run():\n    pass\n"},
+                    bot2=False,
+                    special_requirements="",
+                    groq_request=fake_groq,
+                )
+        self.assertEqual(calls, 0)
 
     async def test_structure_map_includes_calls_between_class_methods(self):
         from dual_brain import _python_structure_context
@@ -194,7 +246,7 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
             return {"content": '{"approved": true, "issues": []}'}
 
         with patch("dual_brain.MAX_REVIEW_REQUESTS_PER_PROJECT", 1):
-            with self.assertRaisesRegex(ValueError, "ліміт фрагментів"):
+            with self.assertRaisesRegex(ValueError, "ліміт запитів"):
                 await review_generated_project(
                     client_task="Create a Discord bot.",
                     files={"main.py": "x" * 6000},
