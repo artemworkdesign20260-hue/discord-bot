@@ -1,3 +1,5 @@
+BEGIN;
+
 -- Durable supervisor cleanup claims. Apply only to the dedicated broker DB.
 -- Requires the broker base schema and service roles to have been provisioned first.
 -- This migration does not call providers, finalize jobs, or release quota.
@@ -233,7 +235,6 @@ GRANT EXECUTE ON FUNCTION public.sandbox_broker_claim_cleanup(TEXT, TEXT, INTEGE
 
 
 -- Extend only the caller's live cleanup lease, never beyond its fixed
--- Extend only the caller's live cleanup lease, never beyond its fixed
 -- per-attempt deadline. Heartbeats do not change the fencing revision.
 CREATE OR REPLACE FUNCTION public.sandbox_broker_heartbeat_cleanup(
     p_job_id TEXT,
@@ -355,3 +356,5 @@ REVOKE ALL ON FUNCTION public.sandbox_broker_schedule_cleanup_retry(
 GRANT EXECUTE ON FUNCTION public.sandbox_broker_schedule_cleanup_retry(
     TEXT, TEXT, TEXT, BIGINT, TIMESTAMPTZ, TEXT
 ) TO sandbox_broker_supervisor;
+
+COMMIT;
