@@ -247,6 +247,7 @@ class TenantProvisioningServiceTests(unittest.IsolatedAsyncioTestCase):
     async def test_project_stage_preserves_credential_reconciliation_block(self):
         pool = FakePool()
         provisioner = make_provisioner()
+        provisioner.provision_project = AsyncMock()
         with (
             patch("tenant_provisioning_service.ensure_tenant_record", new=AsyncMock(return_value={
                 "status": "needs_reconciliation",
