@@ -38,6 +38,10 @@ CREATE TABLE IF NOT EXISTS public.grox_tenant_database_provisioning (
     database_name TEXT NOT NULL DEFAULT 'neondb',
     runtime_role_name TEXT,
     render_service_id TEXT,
+    render_deploy_attempted_at TIMESTAMPTZ,
+    render_deploy_id TEXT,
+    render_deploy_commit_sha TEXT,
+    render_deployed_at TIMESTAMPTZ,
     attempt_count INTEGER NOT NULL DEFAULT 0
         CHECK (attempt_count >= 0),
     lease_token UUID,
@@ -82,8 +86,40 @@ CREATE TABLE IF NOT EXISTS public.grox_tenant_database_provisioning (
         OR (credential_ready_at IS NOT NULL AND credential_operation_ids <> '[]'::jsonb)
     ),
     CHECK (
+        render_deploy_id IS NULL OR (length(render_deploy_id) BETWEEN 12 AND 104 AND left(render_deploy_id, 4) = 'dep-' AND substring(render_deploy_id, 5) !~ '[^A-Za-z0-9-]')
+    ),
+    CHECK (
+        render_deploy_commit_sha IS NULL OR render_deploy_commit_sha ~ '^[0-9a-fA-F]{40}
+    CHECK (
+        status <> 'deleted'
+        OR (deleted_at IS NOT NULL AND lease_token IS NULL)
+    )
+);
+
+CREATE INDEX IF NOT EXISTS grox_tenant_database_provisioning_reconcile_idx
+    ON public.grox_tenant_database_provisioning (updated_at)
+    WHERE status IN (
+        'creating',
+        'project_created',
+        'credential_ready',
+        'retryable_error',
+        'needs_reconciliation',
+        'cleanup_pending'
+    );
+
+CREATE INDEX IF NOT EXISTS grox_tenant_database_provisioning_lease_idx
+    ON public.grox_tenant_database_provisioning (lease_expires_at)
+    WHERE lease_token IS NOT NULL;
+
+GRANT SELECT, INSERT, UPDATE
+    ON TABLE public.grox_tenant_database_provisioning TO grox_runtime;
+
+COMMIT;
+
+    ),
+    CHECK (
         status <> 'ready'
-        OR (render_service_id IS NOT NULL AND ready_at IS NOT NULL)
+        OR (render_service_id IS NOT NULL AND render_deploy_attempted_at IS NOT NULL AND render_deploy_id IS NOT NULL AND render_deploy_commit_sha IS NOT NULL AND render_deployed_at IS NOT NULL AND ready_at IS NOT NULL)
     ),
     CHECK (
         status <> 'deleted'
