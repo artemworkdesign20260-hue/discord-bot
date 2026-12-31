@@ -220,9 +220,15 @@ class NeonTenantProjectProvisioner:
         *,
         order_id: int,
         tenant_project_name: str,
+        allow_create: bool = False,
+        before_create: Callable[[], Awaitable[bool]] | None = None,
     ) -> NeonTenantProject:
-        """Create once, then reconcile by the immutable name stored in the order ledger."""
+        """Create only after a durable ledger intent; otherwise reconcile read-only."""
         project_name = validate_tenant_project_name(order_id, tenant_project_name)
+        if not isinstance(allow_create, bool):
+            raise ValueError("allow_create must be a boolean.")
+        if allow_create and not callable(before_create):
+            raise ValueError("A durable before_create callback is required for project creation.")
         matches = await self._list_matching_projects(project_name)
         if len(matches) > 1:
             raise NeonProvisioningIdentityError(
@@ -231,6 +237,22 @@ class NeonTenantProjectProvisioner:
         if matches:
             return self._normalize_project(
                 matches[0], expected_name=project_name, created=False
+            )
+        if not allow_create:
+            raise NeonProvisioningReconciliationRequired(
+                "No matching Neon project is visible, but the ledger does not authorize a first create request."
+            )
+        try:
+            intent_recorded = await before_create()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            raise NeonProvisioningReconciliationRequired(
+                "The durable Neon create intent could not be recorded; no create request was sent."
+            ) from None
+        if intent_recorded is not True:
+            raise NeonProvisioningReconciliationRequired(
+                "The durable Neon create intent was not acquired; no create request was sent."
             )
 
         project_payload = {
