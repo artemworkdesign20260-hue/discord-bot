@@ -70,7 +70,7 @@ class SandboxBrokerCleanupMigrationTests(unittest.TestCase):
         claim = self.sql.split("$claim_cleanup$", 2)[1]
         self.assertIn("FOR UPDATE SKIP LOCKED", claim)
         self.assertIn("cleanup_attempt_count < cleanup_attempt_limit", claim)
-        self.assertIn("cleanup_lease_expires_at <= now()", claim)
+        self.assertIn("cleanup_lease_expires_at <= clock_timestamp()", claim)
         self.assertIn("cleanup_manual_review_required = FALSE", claim)
 
     def test_heartbeat_is_fenced_and_cannot_extend_past_deadline(self):
@@ -80,7 +80,7 @@ class SandboxBrokerCleanupMigrationTests(unittest.TestCase):
         self.assertIn("cleanup_lease_owner = p_supervisor_id", heartbeat)
         self.assertIn("cleanup_lease_token_hash = p_lease_token_hash", heartbeat)
         self.assertIn("cleanup_revision = p_expected_cleanup_revision", heartbeat)
-        self.assertIn("cleanup_lease_deadline_at > now()", heartbeat)
+        self.assertIn("cleanup_lease_deadline_at > clock_timestamp()", heartbeat)
 
     def test_retry_release_requires_current_lease_and_fences_old_workers(self):
         retry = self.sql.split("$schedule_cleanup_retry$", 2)[1]
@@ -89,7 +89,7 @@ class SandboxBrokerCleanupMigrationTests(unittest.TestCase):
         self.assertIn("cleanup_revision = p_expected_cleanup_revision", retry)
         self.assertIn("cleanup_revision = cleanup_revision + 1", retry)
         self.assertIn("cleanup_lease_owner = NULL", retry)
-        self.assertIn("cleanup_lease_expires_at > now()", retry)
+        self.assertIn("cleanup_lease_expires_at > clock_timestamp()", retry)
 
     def test_only_supervisor_can_execute_cleanup_functions(self):
         self.assertIn("TO sandbox_broker_supervisor", self.sql)
@@ -143,7 +143,7 @@ class SandboxBrokerCleanupMigrationTests(unittest.TestCase):
     def test_cleanup_function_owner_rejects_role_members(self):
         self.assertIn("pg_catalog.pg_auth_members", self.sql)
         self.assertIn("membership.roleid", self.sql)
-        self.assertIn("sandbox_broker_cleanup_owner must have no role members", self.sql)
+        self.assertIn("sandbox_broker_cleanup_owner must not participate in role memberships", self.sql)
 
 
 if __name__ == "__main__":
