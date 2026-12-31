@@ -4547,7 +4547,7 @@ def validate_generated_project(
                 gateway_start_lines_in_main = [
                     node.lineno
                     for handler in async_main_functions
-                    for node in ast.walk(handler)
+                    for node in executable_ast_nodes(handler)
                     if isinstance(node, ast.Await)
                     and isinstance(node.value, ast.Call)
                     and isinstance(node.value.func, ast.Attribute)
@@ -4944,7 +4944,9 @@ def validate_generated_project(
                         initial_ready_assignments.append(node)
 
                 gateway_start_lines = [
-                    node.lineno for node in ast.walk(discord_tree)
+                    node.lineno
+                    for function in module_functions
+                    for node in executable_ast_nodes(function)
                     if isinstance(node, ast.Call) and (
                         (isinstance(node.func, ast.Attribute)
                          and node.func.attr in {"start", "run"}
@@ -5009,8 +5011,7 @@ def validate_generated_project(
                         for key, value in zip(node.keys, node.values)
                     )
                     for handler in root_health_handlers
-                    for root in executable_function_nodes(handler)
-                    for node in ast.walk(root)
+                    for node in executable_ast_nodes(handler)
                 )
                 if not has_health_flag_payload:
                     errors.append(
@@ -5037,8 +5038,7 @@ def validate_generated_project(
 
                 health_handler_nodes = [
                     node for handler in root_health_handlers
-                    for root in executable_function_nodes(handler)
-                    for node in ast.walk(root)
+                    for node in executable_ast_nodes(handler)
                 ]
                 has_bot_identity = any(
                     isinstance(node, ast.Attribute)
@@ -5051,8 +5051,7 @@ def validate_generated_project(
                 ) and any(
                     isinstance(node, ast.Constant) and node.value == "bot_id"
                     for handler in root_health_handlers
-                    for root in executable_function_nodes(handler)
-                    for node in ast.walk(root)
+                    for node in executable_ast_nodes(handler)
                 )
                 has_guild_count = any(
                     isinstance(node, ast.Call)
@@ -5066,7 +5065,7 @@ def validate_generated_project(
                     for node in health_handler_nodes
                 ) and any(
                     isinstance(node, ast.Constant) and node.value == "guild_count"
-                    for handler in root_health_handlers for node in ast.walk(handler)
+                    for handler in root_health_handlers for node in executable_ast_nodes(handler)
                 )
                 if not has_bot_identity:
                     errors.append(
@@ -5174,7 +5173,7 @@ def validate_generated_project(
                 def contains_gateway_start(node):
                     return any(
                         is_gateway_start_call(child)
-                        for child in ast.walk(node)
+                        for child in executable_ast_nodes(node)
                     )
 
                 gateway_starts_from_main = any(
