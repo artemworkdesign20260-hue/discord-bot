@@ -198,6 +198,23 @@ class NeonTenantProjectProvisionerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sum(call["method"] == "POST" for call in fake.calls), 1)
         self.assertEqual(sum(call["method"] == "GET" for call in fake.calls), 1)
 
+    async def test_repeated_full_page_cursor_fails_closed_before_create(self):
+        full_page = [
+            {"id": f"other-{index}", "name": f"other-{index}"}
+            for index in range(100)
+        ]
+        fake = FakeNeonAPI(
+            get_pages=[
+                (200, {"projects": full_page, "pagination": {"cursor": "same"}}),
+                (200, {"projects": full_page, "pagination": {"cursor": "same"}}),
+            ]
+        )
+        with self.assertRaisesRegex(NeonProvisioningError, "pagination repeated"):
+            await provisioner(fake).provision_project(
+                order_id=701, tenant_key_secret=TENANT_SECRET
+            )
+        self.assertFalse(any(call["method"] == "POST" for call in fake.calls))
+
     async def test_final_repeated_cursor_terminates_on_empty_page(self):
         full_page = [
             {"id": f"other-{index}", "name": f"other-{index}"}
