@@ -25,7 +25,7 @@ class NeonRuntimeRole:
 
 
 ExecuteSql = Callable[[str], Awaitable[Any]]
-CreateRole = Callable[[str, str], Awaitable[Any]]
+CreateRuntimeRole = Callable[[str, str], Awaitable[Any]]
 ResetPassword = Callable[..., Awaitable[Mapping[str, Any]]]
 WaitOperations = Callable[..., Awaitable[tuple[str, ...] | list[str]]]
 PersistOperations = Callable[..., Awaitable[bool]]
@@ -75,7 +75,7 @@ async def provision_neon_runtime_role(
     database_owner_role: str,
     role_name: str,
     execute_sql: ExecuteSql,
-    create_role: CreateRole,
+    create_role: CreateRuntimeRole,
     inspect_role: InspectRole,
     reset_password: ResetPassword,
     wait_for_operations: WaitOperations,
