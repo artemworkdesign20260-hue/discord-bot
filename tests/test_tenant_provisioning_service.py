@@ -129,6 +129,7 @@ class TenantProvisioningServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(callable(observed["reset_password"]))
         self.assertTrue(callable(observed["get_connection_uri"]))
         self.assertTrue(callable(observed["wait_for_operations"]))
+        self.assertTrue(callable(observed["verify_connection"]))
         self.assertNotIn("neon_api_key", observed)
         self.assertNotIn("neon_request_json", observed)
         self.assertEqual(observed["delivered_service_id"], "srv-12345678")
