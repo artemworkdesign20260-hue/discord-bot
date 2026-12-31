@@ -1,0 +1,91 @@
+# Isolated generated-project QA runner — design contract
+
+Status: design only. This document does not claim that a runner exists or that generated code is currently executed in isolation.
+
+## Security boundary
+
+Generated project files are untrusted input. The Grox Discord process must never import, execute, or launch generated Python files. Static AST validation and AI review are preflight checks, not a sandbox.
+
+The QA worker must run on a separate disposable execution host or managed container service. It must not share the Grox process, filesystem, network namespace, service account, environment, or production database credentials.
+
+## Components
+
+1. **Grox orchestrator** — generates files, runs static validation and independent review, computes a SHA-256 manifest, then submits only the immutable artifact reference, digest, platform, and bounded QA profile to the broker. It never submits Discord tokens, GitHub credentials, Render credentials, Groq/Gemini keys, or production database URLs.
+2. **Dedicated QA broker** — separate database and credentials from production Neon. Stores job state, artifact digest, lease owner/expiry, attempt count, deadline, and bounded result metadata. It does not execute project code.
+3. **Supervisor** — claims one job atomically, downloads and verifies the artifact digest, creates a disposable worker, monitors its deadline, captures bounded logs, destroys the worker, and records the result. Broker credentials exist only in the supervisor, never in the worker.
+4. **Disposable worker** — receives a read-only source tree and a minimal synthetic QA environment. It has no production secrets, no Docker socket, no host mounts, no privileged mode, and no persistent writable storage.
+
+## Worker isolation requirements
+
+- Run as a non-root UID/GID; root filesystem read-only.
+- Drop all Linux capabilities; no privileged mode, host PID/network/IPC namespaces, host devices, or host filesystem mounts.
+- Apply a restrictive seccomp profile and AppArmor/SELinux policy where supported.
+- Set hard CPU, memory, process-count, file-size, disk, and wall-clock limits.
+- Use a fresh temporary workspace and destroy it after every attempt.
+- Deny outbound network access during execution, including cloud metadata and private/link-local ranges. Do not rely only on DNS filtering.
+- No environment inheritance from Grox or supervisor. Pass only an explicit allowlist of non-secret QA variables.
+- Never mount the Docker/container runtime socket or broker credentials into the worker.
+- Bound stdout/stderr and redact known synthetic markers before storing logs.
+
+If the execution platform cannot enforce these controls, QA must fail closed and publication must not proceed.
+
+## Dependency policy
+
+Do not run arbitrary `pip install -r requirements.txt` from untrusted generated projects on a privileged or network-connected host.
+
+The first release should use a curated wheel cache and a locked, hash-verified dependency set. Dependency resolution/building must happen in a separate disposable build stage with no credentials and tightly restricted egress. If a requested package/version is not in the approved cache, return `UNSUPPORTED_DEPENDENCY`; do not silently weaken isolation or fetch arbitrary packages from the worker.
+
+## QA contract for generated Discord projects
+
+A generated Discord project must expose a deterministic offline QA entry point (for example, `python -m grox_qa`) that:
+- imports the project modules;
+- runs project-authored tests and Grox-provided contract tests;
+- starts the health endpoint in QA mode without logging into Discord or contacting Discord APIs;
+- verifies the expected health response;
+- shuts down cleanly and exits non-zero on any failure.
+
+The QA mode must use synthetic credentials only and must not make a live Discord login attempt. Passing this check does not prove that the real Discord token is valid or that live gateway connectivity works; those are separate post-deployment checks.
+
+## Job protocol
+
+Allowed terminal states: `PASSED`, `FAILED`, `TIMED_OUT`, `UNSUPPORTED_DEPENDENCY`, `INFRA_ERROR`.
+
+Every job must have:
+- immutable artifact SHA-256;
+- unique job ID and idempotency key;
+- bounded attempts and absolute deadline;
+- lease owner and lease expiry;
+- bounded structured result and bounded logs;
+- cleanup result recorded independently from QA result.
+
+A job may be marked `PASSED` only if the digest matches, worker isolation is confirmed, all required checks exit zero, health check passes, and cleanup succeeds. Missing/ambiguous results, lease loss, digest mismatch, or cleanup failure must never be treated as success.
+
+## Publication gate
+
+Required order:
+
+1. Generate files.
+2. Static validation and independent code review.
+3. Create immutable artifact and digest.
+4. Submit and await isolated QA.
+5. Re-verify the artifact digest.
+6. Only for `PASSED`, request the separate bot token and reserve it.
+7. Publish the exact verified artifact to GitHub.
+8. Deploy to Render and perform a separate live health check.
+
+Any failure before step 7 must stop publication and deployment. The exact artifact that passed QA must be the artifact published; do not regenerate or mutate files between QA and publication.
+
+## Required tests before implementation is accepted
+
+- Worker receives no Grox/Render/GitHub/LLM/Discord secrets or production DB URLs.
+- Network is denied from inside the worker, including metadata/private address ranges.
+- CPU, memory, PID, disk, log, and wall-clock limits are enforced.
+- Digest mismatch, expired lease, duplicate claim, supervisor crash, and ambiguous result all fail closed.
+- Worker is destroyed after pass, failure, timeout, and supervisor cancellation.
+- A malicious fixture cannot access host files, runtime socket, broker DB, or other jobs.
+- A failed or unavailable QA service never calls token reservation, GitHub publication, or Render deployment.
+- A successful QA job publishes byte-for-byte the artifact whose digest was tested.
+
+## Current implementation boundary
+
+The current Grox flow has static validation/review before GitHub publication, but this design is not implemented. Existing sandbox-broker SQL migration files alone do not prove that an isolated execution service, worker image, runtime policy, or publication integration exists. Do not enable a production publication gate until the worker and its controls have been independently tested.
