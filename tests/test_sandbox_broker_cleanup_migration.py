@@ -95,6 +95,11 @@ class SandboxBrokerCleanupMigrationTests(unittest.TestCase):
         self.assertIn("TO sandbox_broker_supervisor", self.sql)
         self.assertIn("FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker", self.sql)
 
+    def test_migration_is_atomic(self):
+        statements = self.sql.strip().splitlines()
+        self.assertEqual(statements[0], "BEGIN;")
+        self.assertEqual(statements[-1], "COMMIT;")
+
 
 if __name__ == "__main__":
     unittest.main()
