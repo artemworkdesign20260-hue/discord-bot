@@ -80,15 +80,26 @@ class RenderTenantHttpTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(url=url):
                 self.assertFalse(http._allowed_tenant_health_url(url))
 
-    def test_health_payload_requires_bot_ready(self):
+    def test_health_payload_requires_exact_bot_and_joined_guild(self):
         self.assertTrue(http._ready_health_payload({
             "status": "ok", "discord_ready": True,
-        }))
-        self.assertFalse(http._ready_health_payload({"status": "ok"}))
+            "bot_id": 12345678901234567, "guild_count": 1,
+        }, "12345678901234567"))
+        self.assertFalse(http._ready_health_payload({
+            "status": "ok", "discord_ready": True,
+            "bot_id": 12345678901234568, "guild_count": 1,
+        }, "12345678901234567"))
+        self.assertFalse(http._ready_health_payload({
+            "status": "ok", "discord_ready": True,
+            "bot_id": 12345678901234567, "guild_count": 0,
+        }, "12345678901234567"))
         self.assertFalse(http._ready_health_payload({
             "status": "ok", "discord_ready": False,
-        }))
-        self.assertFalse(http._ready_health_payload(["ok", True]))
+            "bot_id": 12345678901234567, "guild_count": 1,
+        }, "12345678901234567"))
+        self.assertFalse(http._ready_health_payload(
+            ["ok", True], "12345678901234567"
+        ))
 
     async def test_api_adapter_disables_redirects_and_parses_json(self):
         response = FakeResponse(202, {"deploy": {"id": "dep-12345678"}})
@@ -123,11 +134,12 @@ class RenderTenantHttpTests(unittest.IsolatedAsyncioTestCase):
         session.assert_not_called()
 
     async def test_health_adapter_requires_valid_ready_payload(self):
-        response = FakeResponse(200, {"status": "ok", "discord_ready": True})
+        response = FakeResponse(200, {"status": "ok", "discord_ready": True, "bot_id": 12345678901234567, "guild_count": 1})
         session = FakeSession(response)
         with patch.object(http.aiohttp, "ClientSession", return_value=session):
             result = await http.aiohttp_tenant_health_check(
-                "https://grox-tenant.onrender.com/health"
+                "https://grox-tenant.onrender.com/health",
+                expected_bot_id="12345678901234567",
             )
         self.assertTrue(result)
         self.assertFalse(session.kwargs[1]["allow_redirects"])
@@ -135,7 +147,8 @@ class RenderTenantHttpTests(unittest.IsolatedAsyncioTestCase):
     async def test_health_adapter_rejects_invalid_target_without_network(self):
         with patch.object(http.aiohttp, "ClientSession") as session:
             result = await http.aiohttp_tenant_health_check(
-                "https://attacker.example/health"
+                "https://attacker.example/health",
+                expected_bot_id="12345678901234567",
             )
         self.assertFalse(result)
         session.assert_not_called()
