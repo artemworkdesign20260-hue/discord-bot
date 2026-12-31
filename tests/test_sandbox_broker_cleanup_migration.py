@@ -101,6 +101,15 @@ class SandboxBrokerCleanupMigrationTests(unittest.TestCase):
         self.assertEqual(statements[-1], "COMMIT;")
 
 
+    def test_supervisor_role_rejects_members_and_old_function_acl_is_cleared(self):
+        preflight = self.sql.split("$preflight$", 2)[1]
+        self.assertIn("sandbox_broker_supervisor must have no role members", preflight)
+        self.assertIn("membership.roleid", preflight)
+        self.assertIn("$acl_hardening$", self.sql)
+        self.assertIn("pg_catalog.aclexplode", self.sql)
+        self.assertIn("REVOKE ALL ON FUNCTION public.%I(%s) FROM PUBLIC", self.sql)
+        self.assertIn("GRANT EXECUTE ON FUNCTION public.%I(%s) TO sandbox_broker_supervisor", self.sql)
+
     def test_preflight_rejects_rls_until_cleanup_policy_is_reviewed(self):
         preflight = self.sql.split("$preflight$", 2)[1]
         self.assertIn("pg_catalog.pg_class", preflight)
