@@ -79,7 +79,7 @@ CREATE TABLE IF NOT EXISTS public.grox_tenant_database_provisioning (
     ),
     CHECK (
         status NOT IN ('credential_ready', 'ready')
-        OR (credential_ready_at IS NOT NULL AND credential_operation_ids <> '[]'::jsonb)
+        OR (credential_ready_at IS NOT NULL AND credential_operation_ids <> '[]'::jsonb AND credential_reset_attempted_at IS NOT NULL)
     ),
     CHECK (
         status <> 'ready'
