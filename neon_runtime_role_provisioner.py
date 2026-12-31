@@ -12,6 +12,8 @@ from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Mapping
 from urllib.parse import parse_qs, unquote, urlsplit
 
+from neon_tenant_provisioner import NeonProvisioningReconciliationRequired
+
 
 class NeonRuntimeRoleError(RuntimeError):
     """Safe-to-display error without SQL, credentials, or provider response data."""
@@ -203,6 +205,9 @@ async def provision_neon_runtime_role(
         completed = True
         return NeonRuntimeRole(role_name=role_name, branch_id=branch_id, database_name=database_name)
     except asyncio.CancelledError:
+        raise
+    except NeonProvisioningReconciliationRequired:
+        # Preserve the explicit "do not retry blindly" signal for the ledger.
         raise
     except NeonRuntimeRoleError:
         raise
