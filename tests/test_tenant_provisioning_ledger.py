@@ -410,10 +410,6 @@ class TenantProvisioningLedgerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(args[2], "CREDENTIAL_RESET_OUTCOME_UNKNOWN")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
     async def test_render_deploy_intent_is_single_use_and_lease_fenced(self):
         token = uuid.uuid4()
         connection = FakeConnection([{"order_id": ORDER_ID}])
@@ -495,3 +491,6 @@ if __name__ == "__main__":
                 commit_sha="not-a-full-sha",
             )
         self.assertEqual(connection.calls, [])
+
+if __name__ == "__main__":
+    unittest.main()
