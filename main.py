@@ -3354,6 +3354,7 @@ def validate_generated_project(
         python_trees[filename] = tree
 
         os_aliases = {"os"}
+        sys_aliases = {"sys"}
         getenv_aliases = set()
         environ_aliases = set()
         dangerous_os_functions = {
@@ -3383,6 +3384,8 @@ def validate_generated_project(
                 for alias in node.names:
                     if alias.name == "os":
                         os_aliases.add(alias.asname or "os")
+                    elif alias.name == "sys":
+                        sys_aliases.add(alias.asname or "sys")
                     elif alias.name == "builtins":
                         builtins_aliases.add(alias.asname or "builtins")
                     elif alias.name == "operator":
@@ -3824,6 +3827,20 @@ def validate_generated_project(
                     errors.append(
                         f"У {filename} заборонено отримувати __builtins__ непрямими викликами namespace."
                     )
+            # sys.modules exposes already-loaded modules without an import
+            # statement, bypassing the importlib/subprocess and dangerous
+            # os/builtins checks below. Generated bots do not need this API.
+            if isinstance(node, ast.Attribute) and node.attr == "modules":
+                if isinstance(node.value, ast.Name) and node.value.id in sys_aliases:
+                    errors.append(
+                        f"У {filename} заборонено доступатися до sys.modules."
+                    )
+            if isinstance(node, ast.ImportFrom) and node.module == "sys":
+                if any(alias.name == "modules" for alias in node.names):
+                    errors.append(
+                        f"У {filename} заборонено імпортувати sys.modules."
+                    )
+
             if isinstance(node, ast.Import):
                 modules = {alias.name.split(".", 1)[0] for alias in node.names}
                 if "subprocess" in modules:
