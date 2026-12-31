@@ -354,6 +354,10 @@ async def request_generated_discord_token(order, thread) -> tuple[str, str] | No
 # ORDER DATA
 # ============================================================
 
+class ThreadCreationUncertainError(RuntimeError):
+    """Discord may have created the order thread, but the response was lost."""
+
+
 @dataclass
 class Order:
     order_id: int
@@ -6767,8 +6771,26 @@ async def build_and_deploy_software_bot(
     return True
 
 
+async def reconcile_created_order_thread(message: discord.Message) -> discord.Thread | None:
+    """Check the starter message for a thread after an ambiguous create response."""
+    try:
+        refreshed = await message.channel.fetch_message(message.id)
+    except (discord.NotFound, discord.Forbidden):
+        raise
+    thread = getattr(refreshed, "thread", None)
+    if thread is None:
+        return None
+    if not isinstance(thread, discord.Thread):
+        raise RuntimeError("Discord message thread reference has an unexpected type.")
+    if thread.parent_id != message.channel.id:
+        raise RuntimeError("Discord message thread belongs to a different parent channel.")
+    if thread.id != message.id:
+        raise RuntimeError("Discord message thread ID does not match its starter message.")
+    return thread
+
+
 async def create_order_thread_with_retry(message: discord.Message, order: Order):
-    """Create the order thread, patiently retrying Discord 429s without losing the order."""
+    """Create a thread; reconcile ambiguous outcomes instead of issuing a duplicate POST."""
     attempt = 0
     while True:
         try:
@@ -6777,17 +6799,48 @@ async def create_order_thread_with_retry(message: discord.Message, order: Order)
                 auto_archive_duration=1440,
             )
         except discord.HTTPException as error:
-            if error.status != 429:
+            if error.status == 429:
+                attempt += 1
+                delay, reason = discord_retry_delay(error, attempt)
+                print(
+                    f"[THREAD RATE LIMIT] order=#{order.order_id}; {reason}; "
+                    f"retrying in {delay}s (attempt {attempt})."
+                )
+                await asyncio.sleep(delay)
+                continue
+            if 400 <= error.status < 500 and error.status != 408:
                 raise
-            attempt += 1
-            delay, reason = discord_retry_delay(error, attempt)
-            print(
-                f"[THREAD RATE LIMIT] order=#{order.order_id}; {reason}; "
-                f"retrying in {delay}s (attempt {attempt})."
-            )
-            # Keep the saved order and active slot. Do not mark it ERROR or
-            # create another order just because Discord temporarily blocks API calls.
-            await asyncio.sleep(delay)
+            try:
+                recovered = await reconcile_created_order_thread(message)
+            except Exception as reconcile_error:
+                raise ThreadCreationUncertainError(
+                    "Discord thread creation outcome could not be reconciled."
+                ) from reconcile_error
+            if recovered is not None:
+                print(
+                    f"[THREAD RECOVERED] order=#{order.order_id} "
+                    f"thread={recovered.id} after ambiguous Discord response."
+                )
+                return recovered
+            raise ThreadCreationUncertainError(
+                "Discord may have created the thread; no safe retry was attempted."
+            ) from error
+        except (asyncio.TimeoutError, aiohttp.ClientError, OSError) as error:
+            try:
+                recovered = await reconcile_created_order_thread(message)
+            except Exception as reconcile_error:
+                raise ThreadCreationUncertainError(
+                    "Discord thread creation outcome could not be reconciled."
+                ) from reconcile_error
+            if recovered is not None:
+                print(
+                    f"[THREAD RECOVERED] order=#{order.order_id} "
+                    f"thread={recovered.id} after network interruption."
+                )
+                return recovered
+            raise ThreadCreationUncertainError(
+                "Discord may have created the thread; no safe retry was attempted."
+            ) from error
 
 
 # ============================================================
@@ -6841,6 +6894,17 @@ async def process_order(
         current_stage = "create_thread"
         try:
             thread = await create_order_thread_with_retry(message, order)
+
+        except ThreadCreationUncertainError as error:
+            order.status = "INTERRUPTED"
+            order.error_type = type(error).__name__
+            order.error_stage = current_stage
+            await save_order(order)
+            print(
+                f"[THREAD OUTCOME UNCERTAIN] order=#{order.order_id}; "
+                "no duplicate thread creation attempted."
+            )
+            return
 
         except discord.Forbidden as error:
             await retry_discord_request(message.channel.send,
