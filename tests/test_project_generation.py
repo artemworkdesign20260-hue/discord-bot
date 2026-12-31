@@ -298,7 +298,7 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
         ]
 
         async def code_request(prompt, max_output_tokens, return_metadata):
-            return {"content": "import discord\\n", "finish_reason": "stop"}
+            return {"content": "import discord\n", "finish_reason": "stop"}
 
         for review_result in invalid_reviews:
             async def reviewer(**kwargs):
