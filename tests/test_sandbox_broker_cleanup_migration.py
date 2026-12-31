@@ -177,6 +177,10 @@ class SandboxBrokerCleanupMigrationTests(unittest.TestCase):
         self.assertLess(last_owner_change, revoke)
         self.assertLess(revoke, self.sql.index("COMMIT;"))
 
+    def test_cleanup_attempt_count_cannot_exceed_its_limit(self):
+        self.assertIn("cleanup_attempt_count <= cleanup_attempt_limit", self.sql)
+        self.assertIn("sandbox_broker_jobs_cleanup_attempts_bounded_check", self.sql)
+
     def test_cleanup_function_owner_rejects_role_members(self):
         self.assertIn("pg_catalog.pg_auth_members", self.sql)
         self.assertIn("membership.roleid", self.sql)
