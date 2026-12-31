@@ -129,6 +129,31 @@ class TenantProvisioningServiceTests(unittest.IsolatedAsyncioTestCase):
         mark_ready.assert_awaited_once()
         release.assert_not_awaited()
 
+    async def test_runtime_credential_stage_reconciles_existing_reset_intent_without_provider_call(self):
+        pool = FakePool()
+        claim = {
+            "lease_token": uuid.uuid4(), "attempt_count": 5,
+            "neon_project_id": "project-921", "neon_branch_id": "br-main",
+            "render_service_id": "srv-12345678",
+            "credential_reset_attempted_at": object(),
+        }
+        with (
+            patch("tenant_provisioning_service.ensure_tenant_record", new=AsyncMock(return_value={"status": "project_created"})),
+            patch("tenant_provisioning_service.claim_tenant_lease", new=AsyncMock(return_value=claim)),
+            patch("tenant_provisioning_service.mark_tenant_reconciliation_required", new=AsyncMock(return_value=True)) as reconcile,
+            patch("tenant_provisioning_service.release_tenant_lease", new=AsyncMock(return_value=True)) as release,
+            patch("tenant_provisioning_service.provision_neon_runtime_role", new=AsyncMock()) as provision,
+        ):
+            outcome = await provision_tenant_runtime_credentials(
+                pool, order_id=ORDER_ID, tenant_project_name=TENANT_NAME,
+                neon_org_id=ORG_ID, neon_region_id=REGION_ID,
+                runtime_role_name="grox_runtime_921", runtime_role_kwargs={},
+            )
+        self.assertEqual(outcome.status, "needs_reconciliation")
+        reconcile.assert_awaited_once()
+        release.assert_awaited_once()
+        provision.assert_not_awaited()
+
     async def test_runtime_credential_stage_refuses_missing_project_or_render_identity(self):
         pool = FakePool()
         claim = {"lease_token": uuid.uuid4(), "attempt_count": 2,
