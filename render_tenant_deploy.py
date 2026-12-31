@@ -16,7 +16,7 @@ from urllib.parse import quote
 API_BASE_URL = "https://api.render.com/v1"
 RequestJson = Callable[..., Awaitable[tuple[int, Any]]]
 PersistDeployId = Callable[..., Awaitable[bool]]
-HealthCheck = Callable[[str], Awaitable[bool]]
+HealthCheck = Callable[..., Awaitable[bool]]
 
 
 class RenderTenantDeployError(RuntimeError):
@@ -158,6 +158,7 @@ async def wait_for_tenant_deploy(
     request_json: RequestJson,
     health_check: HealthCheck,
     health_path: str = "/health",
+    expected_bot_id: str | int | None = None,
     timeout_seconds: float = 900,
     poll_interval_seconds: float = 5,
     sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
@@ -174,6 +175,12 @@ async def wait_for_tenant_deploy(
         raise ValueError("Render deploy ID is invalid.")
     if health_path != "/health":
         raise ValueError("Tenant health path must be /health.")
+    if expected_bot_id is not None and (
+        isinstance(expected_bot_id, bool)
+        or not str(expected_bot_id).isdigit()
+        or not 17 <= len(str(expected_bot_id)) <= 20
+    ):
+        raise ValueError("Expected Discord bot ID is invalid.")
     if not callable(request_json) or not callable(health_check) or not callable(sleep):
         raise TypeError("Deploy polling callbacks must be callable.")
     if not isinstance(timeout_seconds, (int, float)) or not 1 <= timeout_seconds <= 1800:
@@ -221,7 +228,12 @@ async def wait_for_tenant_deploy(
             raise RenderTenantDeployError(f"Render deploy finished unsuccessfully ({state}).")
         if state == "live":
             try:
-                healthy = await health_check(health_url)
+                if expected_bot_id is None:
+                    healthy = await health_check(health_url)
+                else:
+                    healthy = await health_check(
+                        health_url, expected_bot_id=expected_bot_id
+                    )
             except Exception:
                 healthy = False
             if healthy is True:
