@@ -288,7 +288,7 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
             generation_prompts[1],
         )
         self.assertIn(
-            "import discord\\nDISCORD_TOKEN = None",
+            "import discord\nDISCORD_TOKEN = None",
             generation_prompts[1],
         )
         self.assertIn(
