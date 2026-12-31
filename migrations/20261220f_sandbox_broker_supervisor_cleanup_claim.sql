@@ -48,6 +48,21 @@ BEGIN
             'sandbox broker API, worker, and supervisor roles must exist before this migration';
     END IF;
 
+    -- A role that is a member of the supervisor role could inherit its
+    -- EXECUTE grants. Keep the privileged execution role membership-free.
+    IF EXISTS (
+        SELECT 1
+        FROM pg_catalog.pg_auth_members membership
+        WHERE membership.roleid = (
+            SELECT role.oid
+            FROM pg_catalog.pg_roles role
+            WHERE role.rolname = 'sandbox_broker_supervisor'
+        )
+    ) THEN
+        RAISE EXCEPTION
+            'sandbox_broker_supervisor must have no role members';
+    END IF;
+
     -- The SECURITY DEFINER owner is deliberately NOBYPASSRLS and is not
     -- the table owner. Reject RLS-enabled base tables until an explicit,
     -- reviewed policy design exists; otherwise cleanup calls may silently
@@ -389,5 +404,71 @@ REVOKE ALL ON FUNCTION public.sandbox_broker_schedule_cleanup_retry(
 GRANT EXECUTE ON FUNCTION public.sandbox_broker_schedule_cleanup_retry(
     TEXT, TEXT, TEXT, BIGINT, TIMESTAMPTZ, TEXT
 ) TO sandbox_broker_supervisor;
+
+-- CREATE OR REPLACE preserves an existing function ACL. Remove every old
+-- grantee except the function owner and the dedicated supervisor role, then
+-- re-grant the intended single execution role. This makes reruns fail closed.
+DO $acl_hardening$
+DECLARE
+    function_record RECORD;
+    grantee_record RECORD;
+BEGIN
+    FOR function_record IN
+        SELECT
+            procedure.oid,
+            procedure.proname,
+            pg_catalog.pg_get_function_identity_arguments(procedure.oid) AS identity_arguments,
+            procedure.proowner,
+            supervisor.oid AS supervisor_oid
+        FROM pg_catalog.pg_proc procedure
+        JOIN pg_catalog.pg_namespace namespace
+          ON namespace.oid = procedure.pronamespace
+        JOIN pg_catalog.pg_roles supervisor
+          ON supervisor.rolname = 'sandbox_broker_supervisor'
+        WHERE namespace.nspname = 'public'
+          AND procedure.proname IN (
+              'sandbox_broker_claim_cleanup',
+              'sandbox_broker_heartbeat_cleanup',
+              'sandbox_broker_schedule_cleanup_retry'
+          )
+    LOOP
+        EXECUTE pg_catalog.format(
+            'REVOKE ALL ON FUNCTION public.%I(%s) FROM PUBLIC',
+            function_record.proname,
+            function_record.identity_arguments
+        );
+
+        FOR grantee_record IN
+            SELECT DISTINCT role.rolname
+            FROM pg_catalog.pg_proc procedure
+            CROSS JOIN LATERAL pg_catalog.aclexplode(
+                COALESCE(
+                    procedure.proacl,
+                    pg_catalog.acldefault('f', procedure.proowner)
+                )
+            ) privilege
+            JOIN pg_catalog.pg_roles role ON role.oid = privilege.grantee
+            WHERE procedure.oid = function_record.oid
+              AND privilege.grantee NOT IN (
+                  function_record.proowner,
+                  function_record.supervisor_oid
+              )
+        LOOP
+            EXECUTE pg_catalog.format(
+                'REVOKE ALL ON FUNCTION public.%I(%s) FROM %I',
+                function_record.proname,
+                function_record.identity_arguments,
+                grantee_record.rolname
+            );
+        END LOOP;
+
+        EXECUTE pg_catalog.format(
+            'GRANT EXECUTE ON FUNCTION public.%I(%s) TO sandbox_broker_supervisor',
+            function_record.proname,
+            function_record.identity_arguments
+        );
+    END LOOP;
+END;
+$acl_hardening$;
 
 COMMIT;
