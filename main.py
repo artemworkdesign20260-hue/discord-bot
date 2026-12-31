@@ -9801,6 +9801,7 @@ def validate_generated_project(
             and processor_starts_heartbeat
             and processor_stops_heartbeat
             and processor_awaits_heartbeat_cleanup
+            and processor_aborts_after_lease_loss
         ):
             errors.append(
                 "Bot 2 має запускати періодичне поновлення lease через renew_checkpoint_lease(): heartbeat повинен циклічно поновлювати lease, перевіряти RETURNING і сигналізувати про втрату lease також при помилках БД, запускатися після захоплення та скасовуватися та очікувати завершення у finally."
