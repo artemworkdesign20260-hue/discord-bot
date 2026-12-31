@@ -21,6 +21,11 @@ URI = (
 class NeonRuntimeRoleProvisionerTests(IsolatedAsyncioTestCase):
     def make_callbacks(self):
         execute_sql = AsyncMock()
+        inspect_role = AsyncMock(return_value={
+            "exists": False, "can_login": False, "superuser": False,
+            "create_db": False, "create_role": False, "bypass_rls": False,
+            "memberships": [],
+        })
         reset_password = AsyncMock(return_value={
             "role": {"name": ROLE_NAME},
             "operations": [{"id": OPERATION_ID}],
@@ -32,6 +37,7 @@ class NeonRuntimeRoleProvisionerTests(IsolatedAsyncioTestCase):
         deliver_connection_uri = AsyncMock(return_value=True)
         callbacks = {
             "execute_sql": execute_sql,
+            "inspect_role": inspect_role,
             "reset_password": reset_password,
             "persist_operation_ids": persist_operation_ids,
             "wait_for_operations": wait_for_operations,
@@ -86,6 +92,65 @@ class NeonRuntimeRoleProvisionerTests(IsolatedAsyncioTestCase):
         )
         callbacks["verify_connection"].assert_awaited_once_with(URI)
         callbacks["deliver_connection_uri"].assert_awaited_once_with(URI)
+
+    async def test_existing_safe_no_login_role_is_reconciled_without_create(self):
+        callbacks = self.make_callbacks()
+        callbacks["inspect_role"].return_value = {
+            "exists": True, "can_login": False, "superuser": False,
+            "create_db": False, "create_role": False, "bypass_rls": False,
+            "memberships": [],
+        }
+        await self.provision(callbacks)
+        sql = [call.args[0] for call in callbacks["execute_sql"].await_args_list]
+        self.assertFalse(any(statement.startswith('CREATE ROLE') for statement in sql))
+        self.assertIn('GRANT CONNECT ON DATABASE "neondb"', sql[0])
+        callbacks["reset_password"].assert_awaited_once()
+
+    async def test_existing_login_role_is_disabled_before_password_rotation(self):
+        callbacks = self.make_callbacks()
+        callbacks["inspect_role"].return_value = {
+            "exists": True, "can_login": True, "superuser": False,
+            "create_db": False, "create_role": False, "bypass_rls": False,
+            "memberships": [],
+        }
+        await self.provision(callbacks)
+        sql = [call.args[0] for call in callbacks["execute_sql"].await_args_list]
+        self.assertEqual(sql[0], 'ALTER ROLE "grox_runtime_921" NOLOGIN')
+        self.assertLess(
+            callbacks["execute_sql"].await_args_list.index(
+                next(call for call in callbacks["execute_sql"].await_args_list
+                     if call.args[0] == 'ALTER ROLE "grox_runtime_921" NOLOGIN')
+            ),
+            1,
+        )
+        callbacks["reset_password"].assert_awaited_once()
+
+    async def test_existing_elevated_or_member_role_is_rejected(self):
+        unsafe_states = (
+            {"exists": True, "can_login": False, "superuser": True,
+             "create_db": False, "create_role": False, "bypass_rls": False, "memberships": []},
+            {"exists": True, "can_login": False, "superuser": False,
+             "create_db": False, "create_role": False, "bypass_rls": False, "memberships": ["neon_superuser"]},
+        )
+        for state in unsafe_states:
+            callbacks = self.make_callbacks()
+            callbacks["inspect_role"].return_value = state
+            with self.subTest(state=state), self.assertRaises(NeonRuntimeRoleError):
+                await self.provision(callbacks)
+            callbacks["execute_sql"].assert_not_awaited()
+            callbacks["reset_password"].assert_not_awaited()
+
+    async def test_unexpected_neon_reset_role_identity_fails_before_login(self):
+        callbacks = self.make_callbacks()
+        callbacks["reset_password"].return_value = {
+            "role": {"name": "another_tenant_role"},
+            "operations": [{"id": OPERATION_ID}],
+        }
+        with self.assertRaises(NeonRuntimeRoleError):
+            await self.provision(callbacks)
+        sql = [call.args[0] for call in callbacks["execute_sql"].await_args_list]
+        self.assertFalse(any(statement.endswith(" LOGIN") for statement in sql))
+        callbacks["get_connection_uri"].assert_not_awaited()
 
     async def test_rejects_role_identifier_injection_before_any_callback(self):
         callbacks = self.make_callbacks()
