@@ -118,6 +118,8 @@ class NeonOwnerSqlAdapterTests(IsolatedAsyncioTestCase):
         self.assertTrue(state["can_login"])
         query, args = connection.fetches[1]
         self.assertIn("pg_auth_members", query)
+        self.assertIn("WHERE membership.member = role.oid", query)
+        self.assertIn("WHERE membership.roleid = role.oid", query)
         self.assertEqual(args, ("grox_runtime_921",))
 
     async def test_absent_role_returns_explicit_safe_state(self):
