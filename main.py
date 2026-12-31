@@ -5344,9 +5344,10 @@ def validate_generated_project(
                         return ast.copy_location(ast.Constant(value=""), node)
                     return node
 
+            executable_tree = copy.deepcopy(handler)
             executable_tree = ExecutableSourceTransformer(
-                copy.deepcopy(handler)
-            ).visit(copy.deepcopy(handler))
+                executable_tree
+            ).visit(executable_tree)
             return ast.unparse(ast.fix_missing_locations(executable_tree))
 
         for command_name, action_name, permission_name in (
