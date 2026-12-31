@@ -78,6 +78,23 @@ class SandboxBrokerProtocolTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "terminal state"):
             QATerminalResult.from_mapping(value)
 
+    def test_failure_result_can_report_cleanup_failure(self):
+        value = dict(
+            self.valid_result(),
+            status="INFRA_ERROR",
+            worker_isolation_confirmed=False,
+            checks_passed=False,
+            health_check_passed=False,
+            cleanup_succeeded=False,
+        )
+        parsed = QATerminalResult.from_mapping(value)
+        self.assertEqual(parsed.to_mapping(), value)
+
+    def test_passed_result_rejects_missing_cleanup_proof(self):
+        value = dict(self.valid_result(), cleanup_succeeded=False)
+        with self.assertRaisesRegex(ValueError, "PASSED requires cleanup_succeeded"):
+            QATerminalResult.from_mapping(value)
+
 
 if __name__ == "__main__":
     unittest.main()
