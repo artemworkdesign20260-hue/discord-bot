@@ -1,0 +1,197 @@
+"""Least-privilege Neon runtime role provisioning.
+
+The owner connection and generated application URI are passed only through
+in-memory callbacks. Neither URI nor either password is returned or persisted.
+"""
+from __future__ import annotations
+
+import asyncio
+import re
+import secrets
+import uuid
+from dataclasses import dataclass
+from typing import Any, Awaitable, Callable, Mapping
+from urllib.parse import unquote, urlsplit
+
+
+class NeonRuntimeRoleError(RuntimeError):
+    """Safe-to-display error without SQL, credentials, or provider response data."""
+
+
+@dataclass(frozen=True)
+class NeonRuntimeRole:
+    role_name: str
+    branch_id: str
+    database_name: str
+
+
+ExecuteSql = Callable[[str], Awaitable[Any]]
+ResetPassword = Callable[..., Awaitable[Mapping[str, Any]]]
+WaitOperations = Callable[..., Awaitable[tuple[str, ...] | list[str]]]
+GetConnectionUri = Callable[..., Awaitable[str]]
+VerifyConnection = Callable[[str], Awaitable[bool]]
+DeliverConnectionUri = Callable[[str], Awaitable[bool]]
+
+
+_IDENTIFIER = re.compile(r"[a-z][a-z0-9_]{0,62}\\Z")
+_OPERATION_ID = re.compile(
+    r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
+    r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\\Z"
+)
+
+
+def _identifier(value: str, field: str) -> str:
+    if not isinstance(value, str) or not _IDENTIFIER.fullmatch(value):
+        raise ValueError(f"{field} must be a lowercase PostgreSQL identifier.")
+    return '"' + value + '"'
+
+
+def _literal(value: str) -> str:
+    return "'" + value.replace("'", "''") + "'"
+
+
+def _connection_uri_matches(uri: str, role_name: str, database_name: str) -> bool:
+    if not isinstance(uri, str) or len(uri) > 8192:
+        return False
+    try:
+        parsed = urlsplit(uri)
+        return (
+            parsed.scheme in {"postgres", "postgresql"}
+            and bool(parsed.hostname)
+            and unquote(parsed.username or "") == role_name
+            and bool(parsed.password)
+            and parsed.path.lstrip("/") == database_name
+        )
+    except (ValueError, UnicodeError):
+        return False
+
+
+async def provision_neon_runtime_role(
+    *,
+    project_id: str,
+    branch_id: str,
+    database_name: str,
+    schema_name: str,
+    database_owner_role: str,
+    role_name: str,
+    execute_sql: ExecuteSql,
+    reset_password: ResetPassword,
+    wait_for_operations: WaitOperations,
+    get_connection_uri: GetConnectionUri,
+    verify_connection: VerifyConnection,
+    deliver_connection_uri: DeliverConnectionUri,
+) -> NeonRuntimeRole:
+    """Create a NOLOGIN role, scope grants, rotate its password, verify, then deliver.
+
+    The caller's execute_sql callback must use the tenant project's owner
+    connection. verify_connection must perform a read/write smoke test that
+    rolls back its changes. deliver_connection_uri must use a secret-only
+    Render environment update and must never log or persist the URI elsewhere.
+    """
+    if not isinstance(project_id, str) or not re.fullmatch(r"[a-z0-9-]{1,60}", project_id):
+        raise ValueError("project_id is invalid.")
+    if not isinstance(branch_id, str) or not re.fullmatch(r"br-[a-z0-9-]{1,60}", branch_id):
+        raise ValueError("branch_id is invalid.")
+    db = _identifier(database_name, "database_name")
+    schema = _identifier(schema_name, "schema_name")
+    owner = _identifier(database_owner_role, "database_owner_role")
+    role = _identifier(role_name, "role_name")
+    callbacks = (
+        execute_sql, reset_password, wait_for_operations,
+        get_connection_uri, verify_connection, deliver_connection_uri,
+    )
+    if any(not callable(callback) for callback in callbacks):
+        raise TypeError("All runtime role provisioning callbacks must be callable.")
+
+    temporary_password = secrets.token_urlsafe(36)
+    login_enabled = False
+    completed = False
+
+    try:
+        # A temporary password is used only because Neon password reset requires
+        # an existing password. The role remains NOLOGIN until reset has applied.
+        await execute_sql(
+            f"CREATE ROLE {role} NOLOGIN PASSWORD {_literal(temporary_password)}"
+        )
+        await execute_sql(f"GRANT CONNECT ON DATABASE {db} TO {role}")
+        await execute_sql(f"GRANT USAGE ON SCHEMA {schema} TO {role}")
+        await execute_sql(
+            f"GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA {schema} TO {role}"
+        )
+        await execute_sql(
+            f"GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA {schema} TO {role}"
+        )
+        await execute_sql(
+            f"ALTER DEFAULT PRIVILEGES FOR ROLE {owner} IN SCHEMA {schema} "
+            f"GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO {role}"
+        )
+        await execute_sql(
+            f"ALTER DEFAULT PRIVILEGES FOR ROLE {owner} IN SCHEMA {schema} "
+            f"GRANT USAGE, SELECT, UPDATE ON SEQUENCES TO {role}"
+        )
+
+        reset_result = await reset_password(
+            project_id=project_id, branch_id=branch_id, role_name=role_name
+        )
+        operations = reset_result.get("operations") if isinstance(reset_result, Mapping) else None
+        operation_ids: list[str] = []
+        if not isinstance(operations, list):
+            raise NeonRuntimeRoleError("Neon password reset returned no operation list.")
+        for operation in operations:
+            operation_id = operation.get("id") if isinstance(operation, Mapping) else None
+            if not isinstance(operation_id, str) or not _OPERATION_ID.fullmatch(operation_id):
+                raise NeonRuntimeRoleError("Neon password reset returned an invalid operation ID.")
+            if operation_id not in operation_ids:
+                operation_ids.append(operation_id)
+        if not operation_ids or len(operation_ids) > 20:
+            raise NeonRuntimeRoleError("Neon password reset operations are incomplete.")
+
+        statuses = await wait_for_operations(
+            project_id=project_id, operation_ids=tuple(operation_ids)
+        )
+        if (
+            not isinstance(statuses, (tuple, list))
+            or len(statuses) != len(operation_ids)
+            or any(status not in {"finished", "skipped"} for status in statuses)
+        ):
+            raise NeonRuntimeRoleError("Neon password reset did not reach a successful terminal state.")
+
+        await execute_sql(f"ALTER ROLE {role} LOGIN")
+        login_enabled = True
+
+        uri = await get_connection_uri(
+            project_id=project_id,
+            branch_id=branch_id,
+            database_name=database_name,
+            role_name=role_name,
+        )
+        if not _connection_uri_matches(uri, role_name, database_name):
+            raise NeonRuntimeRoleError("Neon returned a connection URI with an unexpected identity.")
+
+        if await verify_connection(uri) is not True:
+            raise NeonRuntimeRoleError("Runtime database read/write self-test failed.")
+
+        if await deliver_connection_uri(uri) is not True:
+            raise NeonRuntimeRoleError("Secure Render credential delivery was not confirmed.")
+
+        completed = True
+        return NeonRuntimeRole(
+            role_name=role_name,
+            branch_id=branch_id,
+            database_name=database_name,
+        )
+    except asyncio.CancelledError:
+        raise
+    except NeonRuntimeRoleError:
+        raise
+    except Exception:
+        raise NeonRuntimeRoleError(
+            "Runtime role provisioning failed; credentials were not returned."
+        ) from None
+    finally:
+        if login_enabled and not completed:
+            try:
+                await asyncio.shield(execute_sql(f"ALTER ROLE {role} NOLOGIN"))
+            except BaseException:
+                # The caller must reconcile this state before any retry.
+                pass
