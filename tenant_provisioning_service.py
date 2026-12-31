@@ -68,10 +68,11 @@ async def provision_tenant_runtime_credentials(
     runtime_role_name: str,
     runtime_role_kwargs: Mapping[str, Any],
 ) -> TenantCredentialProvisioningOutcome:
-    """Lease-fence the runtime-role stage and persist reset operation IDs before polling.
+    """Lease-fence runtime credentials and durably mark the reset before its POST.
 
-    Provider/owner-SQL/Render callbacks are supplied by the caller. Project and
-    branch identity always come from the ledger, never from caller overrides.
+    Operation IDs are persisted before polling. An interrupted or uncertain
+    reset is fenced for manual reconciliation rather than blindly repeated.
+    Project and branch identity always come from the ledger, never caller overrides.
     """
     if pool is None:
         raise TenantLedgerError("Grox control-plane database is unavailable.")
