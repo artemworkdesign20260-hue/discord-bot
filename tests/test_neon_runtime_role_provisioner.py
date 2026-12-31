@@ -25,6 +25,7 @@ class NeonRuntimeRoleProvisionerTests(IsolatedAsyncioTestCase):
             "role": {"name": ROLE_NAME},
             "operations": [{"id": OPERATION_ID}],
         })
+        persist_operation_ids = AsyncMock(return_value=True)
         wait_for_operations = AsyncMock(return_value=("finished",))
         get_connection_uri = AsyncMock(return_value=URI)
         verify_connection = AsyncMock(return_value=True)
@@ -32,6 +33,7 @@ class NeonRuntimeRoleProvisionerTests(IsolatedAsyncioTestCase):
         callbacks = {
             "execute_sql": execute_sql,
             "reset_password": reset_password,
+            "persist_operation_ids": persist_operation_ids,
             "wait_for_operations": wait_for_operations,
             "get_connection_uri": get_connection_uri,
             "verify_connection": verify_connection,
@@ -72,6 +74,10 @@ class NeonRuntimeRoleProvisionerTests(IsolatedAsyncioTestCase):
         self.assertIn("ALTER DEFAULT PRIVILEGES FOR ROLE", sql[6])
         self.assertEqual(sql[7], 'ALTER ROLE "grox_runtime_921" LOGIN')
 
+        callbacks["persist_operation_ids"].assert_awaited_once_with(
+            project_id=PROJECT_ID, branch_id=BRANCH_ID, role_name=ROLE_NAME,
+            operation_ids=(OPERATION_ID,),
+        )
         callbacks["wait_for_operations"].assert_awaited_once_with(
             project_id=PROJECT_ID, operation_ids=(OPERATION_ID,)
         )
@@ -84,6 +90,7 @@ class NeonRuntimeRoleProvisionerTests(IsolatedAsyncioTestCase):
             await self.provision(callbacks, role_name='app"; DROP ROLE neondb_owner;--')
         callbacks["execute_sql"].assert_not_awaited()
         callbacks["reset_password"].assert_not_awaited()
+        callbacks["persist_operation_ids"].assert_not_awaited()
 
     async def test_invalid_operation_id_fails_closed_before_login(self):
         callbacks = self.make_callbacks()
@@ -94,6 +101,15 @@ class NeonRuntimeRoleProvisionerTests(IsolatedAsyncioTestCase):
             await self.provision(callbacks)
         sql = [call.args[0] for call in callbacks["execute_sql"].await_args_list]
         self.assertFalse(any(statement.endswith(" LOGIN") for statement in sql))
+        callbacks["get_connection_uri"].assert_not_awaited()
+        callbacks["deliver_connection_uri"].assert_not_awaited()
+
+    async def test_unpersisted_operation_ids_fail_before_waiting(self):
+        callbacks = self.make_callbacks()
+        callbacks["persist_operation_ids"].return_value = False
+        with self.assertRaises(NeonRuntimeRoleError):
+            await self.provision(callbacks)
+        callbacks["wait_for_operations"].assert_not_awaited()
         callbacks["get_connection_uri"].assert_not_awaited()
         callbacks["deliver_connection_uri"].assert_not_awaited()
 
