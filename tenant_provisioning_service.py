@@ -21,6 +21,7 @@ from tenant_provisioning_ledger import (
     ensure_tenant_record,
     mark_tenant_create_intent,
     mark_tenant_project_created,
+    persist_tenant_operation_ids,
     mark_tenant_reconciliation_required,
     release_tenant_lease,
 )
@@ -77,6 +78,9 @@ async def provision_tenant_neon_project(
         raise TenantLedgerError("Tenant lease claim did not return a fencing token.")
     attempt_count = claim.get("attempt_count")
     allow_create = claim.get("create_attempted_at") is None
+    persisted_operation_ids = claim.get("neon_operation_ids") or []
+    if not isinstance(persisted_operation_ids, (list, tuple)):
+        raise TenantLedgerError("Stored Neon operation IDs are malformed.")
 
     async def record_create_intent() -> bool:
         async with pool.acquire() as connection:
@@ -95,6 +99,25 @@ async def provision_tenant_neon_project(
                 allow_create=allow_create,
                 before_create=record_create_intent if allow_create else None,
             )
+            operation_ids = tuple(project.operation_ids) or tuple(persisted_operation_ids)
+            if project.operation_ids:
+                async with pool.acquire() as connection:
+                    stored = await persist_tenant_operation_ids(
+                        connection,
+                        order_id=order_id,
+                        lease_token=lease_token,
+                        operation_ids=list(project.operation_ids),
+                    )
+                if not stored:
+                    return TenantProjectProvisioningOutcome(
+                        status="lease_lost",
+                        attempt_count=attempt_count,
+                    )
+            if operation_ids:
+                await provisioner.wait_for_operations(
+                    project_id=project.project_id,
+                    operation_ids=operation_ids,
+                )
         except NeonProvisioningError:
             async with pool.acquire() as connection:
                 async with connection.transaction():
