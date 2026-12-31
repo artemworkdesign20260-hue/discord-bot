@@ -120,7 +120,7 @@ class RenderTenantDeployTests(IsolatedAsyncioTestCase):
     async def test_crash_recovery_repeated_cursor_fails_closed(self):
         page = [
             {"deploy": deploy(deploy_id=f"dep-{index:08d}", commit_id="b" * 40),
-             "cursor": "same-cursor"}
+             "cursor": f"cursor-{index}"}
             for index in range(100)
         ]
         request = AsyncMock(return_value=(200, page))
