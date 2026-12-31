@@ -39,6 +39,7 @@ CREATE TABLE IF NOT EXISTS public.grox_tenant_database_provisioning (
     runtime_role_name TEXT,
     render_service_id TEXT,
     render_deploy_attempted_at TIMESTAMPTZ,
+    render_deploy_intended_commit_sha TEXT,
     render_deploy_id TEXT,
     render_deploy_commit_sha TEXT,
     render_deployed_at TIMESTAMPTZ,
@@ -68,7 +69,168 @@ CREATE TABLE IF NOT EXISTS public.grox_tenant_database_provisioning (
     ),
     CHECK (
         render_deploy_commit_sha IS NULL
-        OR render_deploy_commit_sha ~ '^[0-9a-fA-F]{40}$'
+        OR render_deploy_commit_sha ~ '^[0-9a-fA-F]{40}    CHECK (
+        (render_deploy_id IS NULL) = (render_deploy_commit_sha IS NULL)
+    ),
+    CHECK (
+        render_deployed_at IS NULL
+        OR (
+            render_deploy_attempted_at IS NOT NULL
+            AND render_deploy_id IS NOT NULL
+            AND render_deploy_commit_sha IS NOT NULL
+        )
+    ),
+    CHECK (
+        status <> 'creating' OR create_attempted_at IS NOT NULL
+    ),
+    CHECK (
+        status <> 'requested' OR create_attempted_at IS NULL
+    ),
+    CHECK (
+        (lease_token IS NULL AND lease_expires_at IS NULL)
+        OR
+        (lease_token IS NOT NULL AND lease_expires_at IS NOT NULL)
+    ),
+    CHECK (
+        status NOT IN ('project_created', 'credential_ready', 'ready')
+        OR neon_project_id IS NOT NULL
+    ),
+    CHECK (
+        status NOT IN ('credential_ready', 'ready')
+        OR (neon_branch_id IS NOT NULL AND runtime_role_name IS NOT NULL)
+    ),
+    CHECK (
+        status <> 'credential_ready'
+        OR (render_service_id IS NOT NULL AND credential_ready_at IS NOT NULL)
+    ),
+    CHECK (
+        status NOT IN ('credential_ready', 'ready')
+        OR (credential_ready_at IS NOT NULL AND credential_operation_ids <> '[]'::jsonb)
+    ),
+    CHECK (
+        status <> 'ready'
+        OR (
+            render_service_id IS NOT NULL
+            AND render_deploy_attempted_at IS NOT NULL
+            AND render_deploy_intended_commit_sha IS NOT NULL
+            AND render_deploy_id IS NOT NULL
+            AND render_deploy_commit_sha IS NOT NULL
+            AND render_deployed_at IS NOT NULL
+            AND ready_at IS NOT NULL
+        )
+    ),
+    CHECK (
+        status <> 'deleted'
+        OR (deleted_at IS NOT NULL AND lease_token IS NULL)
+    )
+);
+
+CREATE INDEX IF NOT EXISTS grox_tenant_database_provisioning_reconcile_idx
+    ON public.grox_tenant_database_provisioning (updated_at)
+    WHERE status IN (
+        'creating',
+        'project_created',
+        'credential_ready',
+        'retryable_error',
+        'needs_reconciliation',
+        'cleanup_pending'
+    );
+
+CREATE INDEX IF NOT EXISTS grox_tenant_database_provisioning_lease_idx
+    ON public.grox_tenant_database_provisioning (lease_expires_at)
+    WHERE lease_token IS NOT NULL;
+
+GRANT SELECT, INSERT, UPDATE
+    ON TABLE public.grox_tenant_database_provisioning TO grox_runtime;
+
+COMMIT;
+
+    ),
+    CHECK (
+        render_deploy_intended_commit_sha IS NULL
+        OR render_deploy_intended_commit_sha ~ '^[0-9a-fA-F]{40}    CHECK (
+        (render_deploy_id IS NULL) = (render_deploy_commit_sha IS NULL)
+    ),
+    CHECK (
+        render_deployed_at IS NULL
+        OR (
+            render_deploy_attempted_at IS NOT NULL
+            AND render_deploy_id IS NOT NULL
+            AND render_deploy_commit_sha IS NOT NULL
+        )
+    ),
+    CHECK (
+        status <> 'creating' OR create_attempted_at IS NOT NULL
+    ),
+    CHECK (
+        status <> 'requested' OR create_attempted_at IS NULL
+    ),
+    CHECK (
+        (lease_token IS NULL AND lease_expires_at IS NULL)
+        OR
+        (lease_token IS NOT NULL AND lease_expires_at IS NOT NULL)
+    ),
+    CHECK (
+        status NOT IN ('project_created', 'credential_ready', 'ready')
+        OR neon_project_id IS NOT NULL
+    ),
+    CHECK (
+        status NOT IN ('credential_ready', 'ready')
+        OR (neon_branch_id IS NOT NULL AND runtime_role_name IS NOT NULL)
+    ),
+    CHECK (
+        status <> 'credential_ready'
+        OR (render_service_id IS NOT NULL AND credential_ready_at IS NOT NULL)
+    ),
+    CHECK (
+        status NOT IN ('credential_ready', 'ready')
+        OR (credential_ready_at IS NOT NULL AND credential_operation_ids <> '[]'::jsonb)
+    ),
+    CHECK (
+        status <> 'ready'
+        OR (
+            render_service_id IS NOT NULL
+            AND render_deploy_attempted_at IS NOT NULL
+            AND render_deploy_id IS NOT NULL
+            AND render_deploy_commit_sha IS NOT NULL
+            AND render_deployed_at IS NOT NULL
+            AND ready_at IS NOT NULL
+        )
+    ),
+    CHECK (
+        status <> 'deleted'
+        OR (deleted_at IS NOT NULL AND lease_token IS NULL)
+    )
+);
+
+CREATE INDEX IF NOT EXISTS grox_tenant_database_provisioning_reconcile_idx
+    ON public.grox_tenant_database_provisioning (updated_at)
+    WHERE status IN (
+        'creating',
+        'project_created',
+        'credential_ready',
+        'retryable_error',
+        'needs_reconciliation',
+        'cleanup_pending'
+    );
+
+CREATE INDEX IF NOT EXISTS grox_tenant_database_provisioning_lease_idx
+    ON public.grox_tenant_database_provisioning (lease_expires_at)
+    WHERE lease_token IS NOT NULL;
+
+GRANT SELECT, INSERT, UPDATE
+    ON TABLE public.grox_tenant_database_provisioning TO grox_runtime;
+
+COMMIT;
+
+    ),
+    CHECK (
+        (render_deploy_attempted_at IS NULL)
+        = (render_deploy_intended_commit_sha IS NULL)
+    ),
+    CHECK (
+        render_deploy_commit_sha IS NULL
+        OR render_deploy_commit_sha = render_deploy_intended_commit_sha
     ),
     CHECK (
         (render_deploy_id IS NULL) = (render_deploy_commit_sha IS NULL)
