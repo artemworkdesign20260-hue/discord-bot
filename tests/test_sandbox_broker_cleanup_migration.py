@@ -109,6 +109,10 @@ class SandboxBrokerCleanupMigrationTests(unittest.TestCase):
         self.assertIn("pg_catalog.aclexplode", self.sql)
         self.assertIn("REVOKE ALL ON FUNCTION public.%I(%s) FROM PUBLIC", self.sql)
         self.assertIn("GRANT EXECUTE ON FUNCTION public.%I(%s) TO sandbox_broker_supervisor", self.sql)
+        self.assertIn("'text, text, integer'", self.sql)
+        self.assertIn("'text, text, text, bigint, integer'", self.sql)
+        self.assertIn("'text, text, text, bigint, timestamp with time zone, text'", self.sql)
+        self.assertIn("expected exactly three dedicated broker cleanup functions", self.sql)
 
     def test_preflight_rejects_rls_until_cleanup_policy_is_reviewed(self):
         preflight = self.sql.split("$preflight$", 2)[1]
