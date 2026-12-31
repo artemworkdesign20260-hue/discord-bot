@@ -2,6 +2,10 @@
 
 The orchestration process deliberately has no in-process fallback. A dedicated
 remote runner adapter must be supplied before generated code can be published.
+The result validator below checks structure and artifact binding only; it does
+not authenticate a broker, worker, supervisor, or provider-side cleanup receipt.
+A future adapter must verify authenticated provenance and bind the receipt to
+the exact job, tenant, attempt, worker identity, and artifact before returning it.
 """
 from __future__ import annotations
 
@@ -67,7 +71,11 @@ async def run_isolated_generated_project_qa(
 
 
 def verify_isolated_qa_result(files: dict[str, str], result: Mapping) -> None:
-    """Accept only a strict, secret-free proof for the exact artifact and clean worker."""
+    """Validate result shape and artifact digest; this does not authenticate provenance.
+
+    Callers must authenticate the broker receipt and bind its job, tenant, attempt,
+    worker identity, and cleanup evidence before treating these fields as proof.
+    """
     try:
         proof = QATerminalResult.from_mapping(result)
     except (TypeError, ValueError) as error:
