@@ -8,7 +8,12 @@ from __future__ import annotations
 from typing import Any, Mapping
 from urllib.parse import unquote, urlsplit
 
-import asyncpg
+async def _create_pool(**kwargs: Any) -> Any:
+    # Keep module import usable in the lightweight unit-test environment; the
+    # production requirements install asyncpg before this adapter is opened.
+    import asyncpg
+
+    return await asyncpg.create_pool(**kwargs)
 
 
 class NeonOwnerSqlError(RuntimeError):
@@ -61,7 +66,7 @@ class NeonOwnerSqlSession:
 
     async def __aenter__(self) -> "NeonOwnerSqlSession":
         try:
-            self._pool = await asyncpg.create_pool(
+            self._pool = await _create_pool(
                 dsn=self._uri,
                 min_size=1,
                 max_size=1,
