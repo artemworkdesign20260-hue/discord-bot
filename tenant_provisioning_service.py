@@ -22,6 +22,7 @@ from neon_tenant_provisioner import (
     NeonProvisioningError,
     NeonTenantProject,
     NeonTenantProjectProvisioner,
+    NeonRuntimeRoleApiAdapter,
 )
 from tenant_provisioning_ledger import (
     TenantLedgerError,
@@ -114,8 +115,12 @@ async def provision_tenant_runtime_credentials(
     database_name = runtime_role_kwargs.get("database_name")
     owner_role = runtime_role_kwargs.get("database_owner_role")
     schema_name = runtime_role_kwargs.get("schema_name")
+    neon_api_key = runtime_role_kwargs.get("neon_api_key")
+    neon_request_json = runtime_role_kwargs.get("neon_request_json")
     if (
         not callable(delivery_callback)
+        or not callable(neon_request_json)
+        or not isinstance(neon_api_key, str) or not neon_api_key.strip()
         or not all(isinstance(value, str) and value for value in (
             owner_uri, owner_hostname, database_name, owner_role, schema_name
         ))
@@ -125,7 +130,7 @@ async def provision_tenant_runtime_credentials(
                 connection, order_id=order_id, lease_token=lease_token
             )
         raise TypeError(
-            "Tenant credential stage requires a verified owner URI, database identity, schema, and Render delivery callback."
+            "Tenant credential stage requires Neon API access, a verified owner URI, database identity, schema, and Render delivery callback."
         )
     async def persist_operation_ids(*, operation_ids: tuple[str, ...], **identity: Any) -> bool:
         # The runtime-role helper may report identity values, but the ledger
@@ -151,8 +156,22 @@ async def provision_tenant_runtime_credentials(
             )
 
     kwargs = dict(runtime_role_kwargs)
-    for private_key in ("owner_connection_uri", "owner_expected_hostname"):
+    for private_key in (
+        "owner_connection_uri", "owner_expected_hostname",
+        "neon_api_key", "neon_request_json",
+    ):
         kwargs.pop(private_key, None)
+
+    neon_api = NeonRuntimeRoleApiAdapter(
+        api_key=neon_api_key,
+        request_json=neon_request_json,
+    )
+    operation_waiter = NeonTenantProjectProvisioner(
+        api_key=neon_api_key,
+        org_id=neon_org_id,
+        region_id=neon_region_id,
+        request_json=neon_request_json,
+    )
 
     async def deliver_to_ledger_service(uri: str) -> bool:
         # Bind the secret handoff to the Render service ID recorded in the
@@ -167,6 +186,9 @@ async def provision_tenant_runtime_credentials(
         role_name=runtime_role_name,
         persist_operation_ids=persist_operation_ids,
         deliver_connection_uri=deliver_to_ledger_service,
+        reset_password=neon_api.reset_password,
+        get_connection_uri=neon_api.get_connection_uri,
+        wait_for_operations=operation_waiter.wait_for_operations,
     )
     lease_released = False
     try:
