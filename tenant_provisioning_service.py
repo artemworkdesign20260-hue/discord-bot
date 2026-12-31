@@ -1,0 +1,158 @@
+"""Orchestrate one Neon project against the durable Grox tenant ledger.
+
+This service is intentionally not called by main.py while Bot 2 provisioning is
+still blocked. It uses short-lived control-plane DB connections and never holds
+a database transaction open across a Neon HTTP request.
+"""
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass
+from typing import Any
+
+from neon_tenant_provisioner import (
+    NeonProvisioningError,
+    NeonTenantProject,
+    NeonTenantProjectProvisioner,
+)
+from tenant_provisioning_ledger import (
+    TenantLedgerError,
+    claim_tenant_lease,
+    ensure_tenant_record,
+    mark_tenant_create_intent,
+    mark_tenant_project_created,
+    mark_tenant_reconciliation_required,
+    release_tenant_lease,
+)
+
+
+@dataclass(frozen=True)
+class TenantProjectProvisioningOutcome:
+    status: str
+    project_id: str | None = None
+    branch_id: str | None = None
+    created: bool = False
+    attempt_count: int | None = None
+
+
+async def provision_tenant_neon_project(
+    pool: Any,
+    provisioner: NeonTenantProjectProvisioner,
+    *,
+    order_id: int,
+    tenant_project_name: str,
+    neon_org_id: str,
+    neon_region_id: str,
+) -> TenantProjectProvisioningOutcome:
+    """Claim, reconcile/create once, persist verified IDs, and release the lease."""
+    if pool is None:
+        raise TenantLedgerError("Grox control-plane database is unavailable.")
+    if not isinstance(provisioner, NeonTenantProjectProvisioner):
+        raise TypeError("provisioner must be a NeonTenantProjectProvisioner.")
+
+    async with pool.acquire() as connection:
+        async with connection.transaction():
+            await ensure_tenant_record(
+                connection,
+                order_id=order_id,
+                tenant_project_name=tenant_project_name,
+                neon_org_id=neon_org_id,
+                neon_region_id=neon_region_id,
+            )
+            claim = await claim_tenant_lease(
+                connection, order_id=order_id, lease_seconds=900
+            )
+    if claim is None:
+        return TenantProjectProvisioningOutcome(status="busy")
+
+    lease_token = claim.get("lease_token")
+    if lease_token is None:
+        raise TenantLedgerError("Tenant lease claim did not return a fencing token.")
+    attempt_count = claim.get("attempt_count")
+    allow_create = claim.get("create_attempted_at") is None
+
+    async def record_create_intent() -> bool:
+        async with pool.acquire() as connection:
+            return await mark_tenant_create_intent(
+                connection,
+                order_id=order_id,
+                lease_token=lease_token,
+            )
+
+    lease_released = False
+    try:
+        try:
+            project = await provisioner.provision_project(
+                order_id=order_id,
+                tenant_project_name=tenant_project_name,
+                allow_create=allow_create,
+                before_create=record_create_intent if allow_create else None,
+            )
+        except NeonProvisioningError:
+            async with pool.acquire() as connection:
+                async with connection.transaction():
+                    recorded = await mark_tenant_reconciliation_required(
+                        connection,
+                        order_id=order_id,
+                        lease_token=lease_token,
+                        error_code="NEON_RECONCILIATION_REQUIRED",
+                    )
+                    released = await release_tenant_lease(
+                        connection,
+                        order_id=order_id,
+                        lease_token=lease_token,
+                    )
+            lease_released = released
+            if not recorded or not released:
+                return TenantProjectProvisioningOutcome(
+                    status="lease_lost",
+                    attempt_count=attempt_count,
+                )
+            return TenantProjectProvisioningOutcome(
+                status="needs_reconciliation",
+                attempt_count=attempt_count,
+            )
+
+        if not isinstance(project, NeonTenantProject):
+            raise TenantLedgerError("Neon provisioner returned an invalid project result.")
+        async with pool.acquire() as connection:
+            async with connection.transaction():
+                recorded = await mark_tenant_project_created(
+                    connection,
+                    order_id=order_id,
+                    lease_token=lease_token,
+                    project_id=project.project_id,
+                    branch_id=project.branch_id,
+                )
+                if not recorded:
+                    return TenantProjectProvisioningOutcome(
+                        status="lease_lost",
+                        attempt_count=attempt_count,
+                    )
+                released = await release_tenant_lease(
+                    connection,
+                    order_id=order_id,
+                    lease_token=lease_token,
+                )
+                if not released:
+                    raise TenantLedgerError(
+                        "Tenant project was recorded but its lease could not be released."
+                    )
+        lease_released = True
+        return TenantProjectProvisioningOutcome(
+            status="project_created",
+            project_id=project.project_id,
+            branch_id=project.branch_id,
+            created=project.created,
+            attempt_count=attempt_count,
+        )
+    except asyncio.CancelledError:
+        raise
+    finally:
+        if not lease_released:
+            async with pool.acquire() as connection:
+                await release_tenant_lease(
+                    connection,
+                    order_id=order_id,
+                    lease_token=lease_token,
+                )
