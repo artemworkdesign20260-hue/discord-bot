@@ -63,6 +63,15 @@ def derive_tenant_project_name(order_id: int, tenant_key_secret: str) -> str:
     ).hexdigest()[:12]
     return f"grox-order-{order_id}-{digest}"
 
+def validate_tenant_project_name(order_id: int, project_name: str) -> str:
+    """Validate the immutable project name previously persisted in the order ledger."""
+    if isinstance(order_id, bool) or not isinstance(order_id, int) or order_id <= 0:
+        raise ValueError("order_id must be a positive integer.")
+    expected = rf"grox-order-{order_id}-[0-9a-f]{{12}}"
+    if not isinstance(project_name, str) or not re.fullmatch(expected, project_name):
+        raise ValueError("Persisted tenant project name does not match the order identity.")
+    return project_name
+
 
 class NeonTenantProjectProvisioner:
     """Create or reconcile a single tenant project without blind POST retries."""
@@ -210,10 +219,10 @@ class NeonTenantProjectProvisioner:
         self,
         *,
         order_id: int,
-        tenant_key_secret: str,
+        tenant_project_name: str,
     ) -> NeonTenantProject:
-        """Create once, then reconcile by deterministic name after ambiguous outcomes."""
-        project_name = derive_tenant_project_name(order_id, tenant_key_secret)
+        """Create once, then reconcile by the immutable name stored in the order ledger."""
+        project_name = validate_tenant_project_name(order_id, tenant_project_name)
         matches = await self._list_matching_projects(project_name)
         if len(matches) > 1:
             raise NeonProvisioningIdentityError(
