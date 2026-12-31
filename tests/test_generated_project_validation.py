@@ -1289,6 +1289,27 @@ async def on_resumed():
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any("50034" in error for error in errors))
 
+    def test_string_literals_cannot_spoof_clear_guards_or_old_message_fallback(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nasync def clear(interaction, count):\n"
+            "    fake_checks = 'count < 1 count > 100 manage_messages 50034'\n"
+            "    await interaction.channel.purge(limit=count, bulk=True)\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("Команда /clear має перевіряти межі" in error for error in errors))
+        self.assertTrue(any("Discord error 50034" in error for error in errors))
+
+    def test_string_literals_cannot_spoof_unban_existence_check(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nasync def unban(interaction, user):\n"
+            "    fake_check = 'fetch_ban'\n"
+            "    await interaction.guild.unban(user)\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("/unban" in error and "fetch_ban" in error for error in errors))
+
     def test_rejects_unban_without_checking_existing_ban(self):
         files = self.valid_files()
         files["main.py"] += (
