@@ -21,6 +21,8 @@ class SandboxBrokerOutcomeFinalizeMigrationTests(unittest.TestCase):
         lines = self.sql.strip().splitlines()
         self.assertEqual(lines[0], "BEGIN;")
         self.assertEqual(lines[-1], "COMMIT;")
+        self.assertEqual(self.sql.count("BEGIN;"), 1)
+        self.assertEqual(self.sql.count("COMMIT;"), 1)
         self.assertLess(self.sql.index("DO $preflight$"), self.sql.index("CREATE OR REPLACE FUNCTION"))
 
     def test_preflight_requires_base_cleanup_columns_roles_and_no_rls(self):
@@ -74,6 +76,8 @@ class SandboxBrokerOutcomeFinalizeMigrationTests(unittest.TestCase):
         self.assertIn("cleanup_succeeded = TRUE", body)
         self.assertIn("state = 'NEEDS_RECONCILIATION'", body)
         self.assertIn("candidate_status IS NULL", body)
+        self.assertIn("artifact_sha256", body)
+        self.assertIn("IS DISTINCT FROM", body)
         self.assertIn("cleanup_succeeded = FALSE", body)
         self.assertIn("cleanup_manual_review_required = TRUE", body)
 
