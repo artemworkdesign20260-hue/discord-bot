@@ -1,6 +1,6 @@
 # Generated-project tenant isolation
 
-Status: protective fail-closed gates and a non-secret provisioning-ledger migration are implemented; live per-tenant provisioning remains unimplemented.  
+Status: protective fail-closed gates, a non-secret provisioning ledger, and an isolated reconciliation-first Neon API module are implemented; live per-tenant deployment remains unimplemented.  
 Reviewed against the Grox code on 2026-12-31.
 
 ## Current blockers
@@ -35,13 +35,23 @@ The Grox deployment path now fails closed for Bot 2 because no verified per-orde
 
 Projects whose generated code reads `GROQ_API_KEY` also fail closed before Discord-token reservation. The shared builder key is no longer forwarded, and the Render environment allowlist rejects `GROQ_API_KEY` until a tenant-authenticated proxy or secure per-owner credential flow is implemented.
 
-A first database migration, `migrations/20261231_grox_tenant_database_provisioning.sql`, now defines a per-order resource ledger with unique tenant/project identity, provisioning states, retry/reconciliation markers, and expiring leases. It stores identifiers and status only—not Neon API keys, passwords, or connection strings. The migration has not been applied to production and no provisioner currently consumes it.
+A first database migration, `migrations/20261231_grox_tenant_database_provisioning.sql`, defines a per-order resource ledger with unique tenant/project identity, provisioning states, retry/reconciliation markers, and expiring leases. It stores identifiers and status only—not Neon API keys, passwords, or connection strings. The migration has not been applied to production.
+
+The new `neon_tenant_provisioner.py` module adds a deterministic HMAC-derived project name and a reconciliation-first Neon API client. It lists the target organization’s projects, reuses only one exact name/org/region match, and issues at most one create-project POST. If that POST times out or returns an ambiguous status, it lists projects again and either reconciles the exact project or stops with a manual-reconciliation error; it never blindly repeats the POST. It applies conservative Free-pilot quotas (100 compute-hours, 1 GiB storage, 5 GiB transfer), 0.25–2 CU autoscaling, and a 300-second suspend timeout.
+
+This module is not yet wired to the order ledger, lease claims, Render deployment, or Bot 2 gate. It does not retrieve or deliver a connection URI, create a least-privilege runtime database role, poll Neon operations to completion, or perform a database read/write self-test. No Neon project has been created by it. It is an isolated API primitive, not a production-ready provisioner.
 
 ### Pilot provisioning constraints
 
 A capped Free-plan pilot may be technically possible without the Agent Plan, but the platform must enforce the standard plan's project, storage, compute, and egress quotas and stop provisioning before limits are reached. Do not treat the advertised 100-project ceiling as 100 free production tenants with unlimited runtime. For the current Grox organization, the management API reports one existing project; no tenant project has been created during this audit.
 
 The deployed Grox control plane cannot use ChatGPT's connected Neon session as its own API credential. A separate Neon API key must be provisioned by the account owner and stored only as a control-plane secret in Render. It must never enter generated Render environment variables. The first implementation should require explicit configuration of the Neon organization ID and a restricted provisioning workflow, verify the API key is scoped to the intended organization, enforce project quotas, and persist non-secret resource identity before any Render deployment.
+
+### Control-plane secrets and generated-service boundary
+
+The future Grox control plane will need `NEON_API_KEY`, `NEON_ORG_ID`, `NEON_REGION_ID`, and `NEON_TENANT_KEY_SECRET` as its own Render secrets/configuration. None may be passed to a generated service. The Render environment allowlist tests now explicitly reject these values, as well as a raw `DATABASE_URL`. These settings have not been added to the live Render service.
+
+The API module intentionally returns only non-secret project metadata. Neon create-project responses can include privileged connection URIs; the module discards them. Before deployment integration, a separate least-privilege role/password workflow and secret handoff to exactly one Render service must be designed and tested. Neon documents that project-creation operations can be asynchronous and that POST requests should not be blindly retried after timeouts; the implementation therefore reports operation IDs and unresolved outcomes rather than pretending the database is ready.
 
 ## Required target architecture
 
