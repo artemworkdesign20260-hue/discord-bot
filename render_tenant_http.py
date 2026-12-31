@@ -58,11 +58,19 @@ def _allowed_tenant_health_url(url: str) -> bool:
         return False
 
 
-def _ready_health_payload(payload: Any) -> bool:
+def _ready_health_payload(payload: Any, expected_bot_id: str | int) -> bool:
+    bot_id = payload.get("bot_id") if isinstance(payload, Mapping) else None
+    guild_count = payload.get("guild_count") if isinstance(payload, Mapping) else None
     return (
         isinstance(payload, Mapping)
         and payload.get("status") == "ok"
         and payload.get("discord_ready") is True
+        and isinstance(bot_id, int)
+        and not isinstance(bot_id, bool)
+        and str(bot_id) == str(expected_bot_id)
+        and isinstance(guild_count, int)
+        and not isinstance(guild_count, bool)
+        and guild_count > 0
     )
 
 
@@ -106,9 +114,16 @@ async def aiohttp_render_request_json(
             return response.status, decoded
 
 
-async def aiohttp_tenant_health_check(url: str) -> bool:
-    """Require a bounded, non-redirecting /health response from onrender.com."""
-    if not _allowed_tenant_health_url(url):
+async def aiohttp_tenant_health_check(
+    url: str, *, expected_bot_id: str | int
+) -> bool:
+    """Require exact Discord bot identity and a joined guild on /health."""
+    if (
+        isinstance(expected_bot_id, bool)
+        or not str(expected_bot_id).isdigit()
+        or not 17 <= len(str(expected_bot_id)) <= 20
+        or not _allowed_tenant_health_url(url)
+    ):
         return False
     timeout = aiohttp.ClientTimeout(total=10)
     try:
@@ -127,6 +142,6 @@ async def aiohttp_tenant_health_check(url: str) -> bool:
                     payload = json.loads(raw.decode("utf-8"))
                 except (UnicodeDecodeError, json.JSONDecodeError):
                     return False
-                return _ready_health_payload(payload)
+                return _ready_health_payload(payload, expected_bot_id)
     except (aiohttp.ClientError, TimeoutError, ValueError):
         return False
