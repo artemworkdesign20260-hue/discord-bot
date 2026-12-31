@@ -72,6 +72,9 @@ async def provision_tenant_runtime_credentials(
         raise TenantLedgerError("Grox control-plane database is unavailable.")
     if not isinstance(runtime_role_kwargs, Mapping):
         raise TypeError("runtime_role_kwargs must be a mapping.")
+    delivery_callback = runtime_role_kwargs.get("deliver_connection_uri")
+    if not callable(delivery_callback):
+        raise TypeError("runtime_role_kwargs must include a tenant-scoped Render delivery callback.")
     async with pool.acquire() as connection:
         async with connection.transaction():
             ledger_row = await ensure_tenant_record(
@@ -117,9 +120,6 @@ async def provision_tenant_runtime_credentials(
             )
 
     kwargs = dict(runtime_role_kwargs)
-    delivery_callback = kwargs.get("deliver_connection_uri")
-    if not callable(delivery_callback):
-        raise TypeError("runtime_role_kwargs must include a tenant-scoped Render delivery callback.")
 
     async def deliver_to_ledger_service(uri: str) -> bool:
         # Bind the secret handoff to the Render service ID recorded in the
