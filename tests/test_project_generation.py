@@ -1,6 +1,6 @@
 import unittest
 
-from project_generation import generate_discord_project, _extract_python, _readme, _requirements
+from project_generation import generate_discord_project, _build_technical_plan, _extract_python, _readme, _requirements
 
 
 async def _fake_plan(*args, **kwargs):
@@ -12,6 +12,25 @@ async def _fake_plan(*args, **kwargs):
     )
 
 class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_groq_plan_continuation_preserves_spaces_inside_json_strings(self):
+        responses = [
+            {"content": '{"summary":"Plan with ', "finish_reason": "length"},
+            {
+                "content": (
+                    'spaces","features":[],"commands":[],"data_and_state":[],'
+                    '"integrations":[],"constraints":[],"implementation_steps":[],'
+                    '"acceptance_criteria":[]}'
+                ),
+                "finish_reason": "stop",
+            },
+        ]
+
+        async def fake_groq(prompt, max_output_tokens, return_metadata):
+            return responses.pop(0)
+
+        plan = await _build_technical_plan("task", "", False, fake_groq)
+        self.assertIn('"summary": "Plan with spaces"', plan)
+
     def test_extract_python_preserves_trailing_whitespace_for_truncated_chunks(self):
         truncated = "import discord\nasync def helper():\n    "
         extracted = _extract_python(truncated, preserve_trailing=True)
