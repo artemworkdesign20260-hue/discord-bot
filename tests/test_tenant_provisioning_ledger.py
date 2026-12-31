@@ -8,6 +8,7 @@ from tenant_provisioning_ledger import (
     ensure_tenant_record,
     mark_tenant_create_intent,
     mark_tenant_project_created,
+    persist_tenant_operation_ids,
     mark_tenant_reconciliation_required,
     release_tenant_lease,
     renew_tenant_lease,
@@ -233,6 +234,30 @@ class TenantProvisioningLedgerTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             await mark_tenant_create_intent(
                 connection, order_id=ORDER_ID, lease_token="not-a-uuid"
+            )
+        self.assertEqual(connection.calls, [])
+
+
+    async def test_operation_ids_are_validated_persisted_and_lease_fenced(self):
+        token = uuid.uuid4()
+        operation_id = "12345678-1234-4234-8234-123456789abc"
+        connection = FakeConnection([{"order_id": ORDER_ID}])
+        self.assertTrue(await persist_tenant_operation_ids(
+            connection, order_id=ORDER_ID, lease_token=token,
+            operation_ids=[operation_id, operation_id],
+        ))
+        query, args = connection.calls[0]
+        self.assertIn("neon_operation_ids = $3::jsonb", query)
+        self.assertIn("lease_expires_at > clock_timestamp()", query)
+        self.assertEqual(args[0:2], (ORDER_ID, token))
+        self.assertEqual(args[2], '["' + operation_id + '"]')
+
+    async def test_operation_ids_reject_invalid_values_without_database_call(self):
+        connection = FakeConnection()
+        with self.assertRaises(ValueError):
+            await persist_tenant_operation_ids(
+                connection, order_id=ORDER_ID, lease_token=uuid.uuid4(),
+                operation_ids=["invalid"],
             )
         self.assertEqual(connection.calls, [])
 
