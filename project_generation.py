@@ -16,14 +16,18 @@ class _CodeRequestBudgetExceeded(RuntimeError):
 class _CodeGenerationDeadlineExceeded(RuntimeError):
     """Raised when the total Gemini code-generation time budget expires."""
 
-def _extract_python(raw):
-    """Extract Python without dropping valid module-level code before imports."""
-    value = (raw or "").strip()
+def _extract_python(raw, *, preserve_trailing=False):
+    """Extract Python while preserving a truncated chunk's exact suffix whitespace."""
+    value = raw or ""
+    value = value.lstrip() if preserve_trailing else value.strip()
     if value.startswith(chr(96) * 3):
-        lines = value.splitlines()[1:]
+        lines = value.splitlines(keepends=True)
+        if lines:
+            lines = lines[1:]
         if lines and lines[-1].strip() == chr(96) * 3:
             lines = lines[:-1]
-        value = "\n".join(lines).strip()
+        value = "".join(lines)
+        value = value.lstrip() if preserve_trailing else value.strip()
 
     # Generated modules may legitimately begin with constants, assignments,
     # docstrings, or comments before their imports. Preserve the whole source
@@ -36,10 +40,11 @@ def _extract_python(raw):
 
     # Recover from a short natural-language preamble only when the suffix
     # beginning at an import is itself a complete, parseable Python module.
-    lines = value.splitlines()
+    lines = value.splitlines(keepends=True)
     for index, line in enumerate(lines):
         if line.startswith(("import ", "from ")):
-            candidate = "\n".join(lines[index:]).strip()
+            candidate = "".join(lines[index:])
+            candidate = candidate.lstrip() if preserve_trailing else candidate.strip()
             try:
                 ast.parse(candidate, filename="main.py")
             except SyntaxError:
@@ -545,7 +550,10 @@ os.getenv("DISCORD_TOKEN").
                 f"{code_provider_name} не зміг згенерувати main.py після вбудованих повторних спроб. "
                 "Проєкт не опубліковано."
             ) from error
-        source = _extract_python(result.get("content", ""))
+        source = _extract_python(
+            result.get("content", ""),
+            preserve_trailing=result.get("finish_reason") == "length",
+        )
 
         # A length finish is recoverable: ask Gemini for the missing suffix in
         # bounded chunks instead of discarding the entire generated project.
