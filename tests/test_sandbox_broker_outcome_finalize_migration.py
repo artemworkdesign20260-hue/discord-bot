@@ -88,7 +88,9 @@ class SandboxBrokerOutcomeFinalizeMigrationTests(unittest.TestCase):
         self.assertIn("IS DISTINCT FROM", body)
         self.assertIn("IS DISTINCT FROM expected_artifact_sha256", body)
         self.assertIn("expected_artifact_sha256", body)
-        self.assertIn("!~ '^[0-9a-f]{64}
+        self.assertIn("!~ '^[0-9a-f]{64}$' THEN", body)
+        self.assertIn("RAISE EXCEPTION 'stored broker outcome candidate is malformed';", body)
+        self.assertIn("END IF;", body)
         self.assertIn("cleanup_manual_review_required = TRUE", body)
 
     def test_cleanup_failure_preserves_candidate_and_quarantines_job(self):
