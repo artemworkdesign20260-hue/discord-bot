@@ -76,11 +76,19 @@ async def _read_direct_database_url(
             env_var = item.get("envVar") if isinstance(item, Mapping) else None
             if isinstance(env_var, Mapping) and env_var.get("key") == "DATABASE_URL":
                 value = env_var.get("value")
-                return value if isinstance(value, str) else None
+                if not isinstance(value, str):
+                    raise RenderTenantCredentialError(
+                        "Render returned a malformed DATABASE_URL environment entry."
+                    )
+                return value
         if not body:
             return None
         next_cursor = body[-1].get("cursor") if isinstance(body[-1], Mapping) else None
         if not isinstance(next_cursor, str) or not next_cursor:
+            if len(body) >= 100:
+                raise RenderTenantCredentialError(
+                    "Render environment page is incomplete; refusing to overwrite an unknown value."
+                )
             return None
         if next_cursor in seen:
             raise RenderTenantCredentialError(
@@ -152,6 +160,10 @@ async def store_tenant_database_url_in_render(
                 f"Render service identity lookup failed (HTTP {status})."
             )
         service = service_body.get("service", service_body) if isinstance(service_body, Mapping) else None
+        if not isinstance(service, Mapping) or service.get("id") != service_id:
+            raise RenderTenantCredentialError(
+                "Render returned a service with an unexpected ID."
+            )
         if not render_service_matches_request(
             service,
             service_name=service_name,
