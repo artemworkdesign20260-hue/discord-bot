@@ -117,10 +117,11 @@ class TenantProvisioningLedgerTests(unittest.IsolatedAsyncioTestCase):
         query, args = connection.calls[0]
         self.assertIn("status = 'creating'", query)
         self.assertIn("create_attempted_at = clock_timestamp()", query)
-        self.assertIn("status = 'requested'", query)
+        self.assertIn("status = ANY($3::text[])", query)
         self.assertIn("create_attempted_at IS NULL", query)
+        self.assertEqual(args[2], ["requested", "needs_reconciliation", "retryable_error"])
         self.assertIn("lease_expires_at > clock_timestamp()", query)
-        self.assertEqual(args, (ORDER_ID, token))
+        self.assertEqual(args, (ORDER_ID, token, ["requested", "needs_reconciliation", "retryable_error"]))
 
     async def test_second_create_intent_is_rejected_by_conditional_update(self):
         connection = FakeConnection([None])
