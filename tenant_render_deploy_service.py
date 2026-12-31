@@ -45,6 +45,7 @@ async def deploy_tenant_render_service(
     neon_org_id: str,
     neon_region_id: str,
     commit_sha: str,
+    expected_bot_id: str,
     render_api_key: str,
     render_request_json: Callable[..., Awaitable[tuple[int, Any]]] | None = None,
     health_check: Callable[[str], Awaitable[bool]] | None = None,
@@ -56,6 +57,8 @@ async def deploy_tenant_render_service(
         raise ValueError("RENDER_API_KEY is required.")
     if not isinstance(commit_sha, str) or re.fullmatch(r"[0-9a-fA-F]{40}", commit_sha) is None:
         raise ValueError("commit_sha must be a full Git commit hash.")
+    if not isinstance(expected_bot_id, str) or re.fullmatch(r"[0-9]{17,20}", expected_bot_id) is None:
+        raise ValueError("expected_bot_id must be a Discord bot ID.")
     if render_request_json is None:
         render_request_json = aiohttp_render_request_json
     if health_check is None:
@@ -143,6 +146,7 @@ async def deploy_tenant_render_service(
             deploy_id=deploy_id,
             request_json=render_request_json,
             health_check=health_check,
+            expected_bot_id=expected_bot_id,
             timeout_seconds=720,
         )
         async with pool.acquire() as connection:
