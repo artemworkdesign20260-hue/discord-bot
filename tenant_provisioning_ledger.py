@@ -341,10 +341,9 @@ async def persist_tenant_credential_operation_ids(
             raise ValueError("credential operation_ids contains an invalid operation ID.")
         if operation_id not in normalized:
             normalized.append(operation_id)
-    # Append rather than replace: a worker may crash after Neon accepted a
-    # password reset and its operation IDs were persisted, but before the
-    # secret was delivered. A later fenced attempt may rotate again; preserve
-    # the complete bounded audit trail while deduplicating IDs atomically.
+    # Append rather than replace: after a crash, the worker resumes polling
+    # these persisted operation IDs without issuing another password reset.
+    # Preserve the bounded audit trail while deduplicating IDs atomically.
     row = await connection.fetchrow(
         f"""
         UPDATE {TABLE}
