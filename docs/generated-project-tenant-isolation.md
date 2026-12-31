@@ -1,6 +1,6 @@
 # Generated-project tenant isolation
 
-Status: protective fail-closed gates implemented; per-tenant provisioning remains unimplemented.  
+Status: protective fail-closed gates and a non-secret provisioning-ledger migration are implemented; live per-tenant provisioning remains unimplemented.  
 Reviewed against the Grox code on 2026-12-31.
 
 ## Current blockers
@@ -34,6 +34,8 @@ For Grox, the connected Neon organization is currently on the standard Free plan
 The Grox deployment path now fails closed for Bot 2 because no verified per-order Neon provisioner exists. The legacy shared `BOT2_DATABASE_URL` is no longer read or forwarded. This intentionally blocks new Bot 2 deployments rather than falsely claiming tenant isolation.
 
 Projects whose generated code reads `GROQ_API_KEY` also fail closed before Discord-token reservation. The shared builder key is no longer forwarded, and the Render environment allowlist rejects `GROQ_API_KEY` until a tenant-authenticated proxy or secure per-owner credential flow is implemented.
+
+A first database migration, `migrations/20261231_grox_tenant_database_provisioning.sql`, now defines a per-order resource ledger with unique tenant/project identity, provisioning states, retry/reconciliation markers, and expiring leases. It stores identifiers and status only—not Neon API keys, passwords, or connection strings. The migration has not been applied to production and no provisioner currently consumes it.
 
 ### Pilot provisioning constraints
 
