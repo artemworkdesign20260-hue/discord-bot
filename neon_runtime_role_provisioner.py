@@ -84,6 +84,7 @@ async def provision_neon_runtime_role(
     get_connection_uri: GetConnectionUri,
     verify_connection: VerifyConnection,
     deliver_connection_uri: DeliverConnectionUri,
+    resume_operation_ids: tuple[str, ...] | list[str] = (),
 ) -> NeonRuntimeRole:
     """Create a NOLOGIN role, scope grants, rotate its password, verify, then deliver.
 
@@ -104,6 +105,17 @@ async def provision_neon_runtime_role(
     )
     if any(not callable(callback) for callback in callbacks):
         raise TypeError("All runtime role provisioning callbacks must be callable.")
+
+    if not isinstance(resume_operation_ids, (tuple, list)) or len(resume_operation_ids) > 20:
+        raise ValueError("resume_operation_ids must be a tuple/list of at most 20 IDs.")
+    resumed_ids: list[str] = []
+    for operation_id in resume_operation_ids:
+        if not isinstance(operation_id, str) or not _OPERATION_ID.fullmatch(operation_id):
+            raise ValueError("resume_operation_ids contains an invalid operation ID.")
+        if operation_id not in resumed_ids:
+            resumed_ids.append(operation_id)
+    if len(resumed_ids) != len(resume_operation_ids):
+        raise ValueError("resume_operation_ids must not contain duplicates.")
 
     temporary_password = secrets.token_urlsafe(36)
     login_may_be_enabled = False
@@ -149,40 +161,44 @@ async def provision_neon_runtime_role(
             f"GRANT USAGE, SELECT ON SEQUENCES TO {role}"
         )
 
-        # Persist a one-shot intent before the non-idempotent provider request.
-        # If the process dies after the POST but before operation IDs are saved,
-        # a later worker must reconcile rather than rotate the password again.
-        if await mark_reset_intent(
-            project_id=project_id, branch_id=branch_id, role_name=role_name
-        ) is not True:
-            raise NeonRuntimeRoleError(
-                "Credential reset is already attempted or its durable intent was not recorded."
+        if resumed_ids:
+            # Operation IDs were durably persisted before the previous worker
+            # stopped. Resume polling without issuing another password-reset POST.
+            operation_ids = resumed_ids
+        else:
+            # Persist a one-shot intent before the non-idempotent provider request.
+            # An ambiguous POST without saved operation IDs is never retried.
+            if await mark_reset_intent(
+                project_id=project_id, branch_id=branch_id, role_name=role_name
+            ) is not True:
+                raise NeonRuntimeRoleError(
+                    "Credential reset is already attempted or its durable intent was not recorded."
+                )
+
+            reset_result = await reset_password(
+                project_id=project_id, branch_id=branch_id, role_name=role_name
             )
+            reset_role = reset_result.get("role") if isinstance(reset_result, Mapping) else None
+            if not isinstance(reset_role, Mapping) or reset_role.get("name") != role_name:
+                raise NeonRuntimeRoleError("Neon password reset returned an unexpected role identity.")
+            operations = reset_result.get("operations") if isinstance(reset_result, Mapping) else None
+            operation_ids = []
+            if not isinstance(operations, list):
+                raise NeonRuntimeRoleError("Neon password reset returned no operation list.")
+            for operation in operations:
+                operation_id = operation.get("id") if isinstance(operation, Mapping) else None
+                if not isinstance(operation_id, str) or not _OPERATION_ID.fullmatch(operation_id):
+                    raise NeonRuntimeRoleError("Neon password reset returned an invalid operation ID.")
+                if operation_id not in operation_ids:
+                    operation_ids.append(operation_id)
+            if not operation_ids or len(operation_ids) > 20:
+                raise NeonRuntimeRoleError("Neon password reset operations are incomplete.")
 
-        reset_result = await reset_password(
-            project_id=project_id, branch_id=branch_id, role_name=role_name
-        )
-        reset_role = reset_result.get("role") if isinstance(reset_result, Mapping) else None
-        if not isinstance(reset_role, Mapping) or reset_role.get("name") != role_name:
-            raise NeonRuntimeRoleError("Neon password reset returned an unexpected role identity.")
-        operations = reset_result.get("operations") if isinstance(reset_result, Mapping) else None
-        operation_ids: list[str] = []
-        if not isinstance(operations, list):
-            raise NeonRuntimeRoleError("Neon password reset returned no operation list.")
-        for operation in operations:
-            operation_id = operation.get("id") if isinstance(operation, Mapping) else None
-            if not isinstance(operation_id, str) or not _OPERATION_ID.fullmatch(operation_id):
-                raise NeonRuntimeRoleError("Neon password reset returned an invalid operation ID.")
-            if operation_id not in operation_ids:
-                operation_ids.append(operation_id)
-        if not operation_ids or len(operation_ids) > 20:
-            raise NeonRuntimeRoleError("Neon password reset operations are incomplete.")
-
-        if await persist_operation_ids(
-            project_id=project_id, branch_id=branch_id, role_name=role_name,
-            operation_ids=tuple(operation_ids),
-        ) is not True:
-            raise NeonRuntimeRoleError("Credential operation IDs were not durably recorded.")
+            if await persist_operation_ids(
+                project_id=project_id, branch_id=branch_id, role_name=role_name,
+                operation_ids=tuple(operation_ids),
+            ) is not True:
+                raise NeonRuntimeRoleError("Credential operation IDs were not durably recorded.")
 
         statuses = await wait_for_operations(
             project_id=project_id, operation_ids=tuple(operation_ids)
