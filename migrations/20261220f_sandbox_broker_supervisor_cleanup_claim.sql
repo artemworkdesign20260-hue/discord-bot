@@ -130,7 +130,7 @@ BEGIN
         )
     ) THEN
         RAISE EXCEPTION
-            'sandbox_broker_cleanup_owner must have no role members';
+            'sandbox_broker_cleanup_owner must not participate in role memberships';
     END IF;
 END;
 $owner_membership$;
