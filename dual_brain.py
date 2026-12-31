@@ -310,7 +310,7 @@ async def review_generated_project(
         f"СПЕЦІАЛЬНІ ВИМОГИ:\n{special_requirements or ''}\n"
         f"ПЛАН GROQ:\n{technical_plan}\n"
         f"ФРАГМЕНТИ, ЯКІ ПРОЙШЛИ ЛОКАЛЬНЕ РЕВ’Ю:\n{chunk_manifest}\n"
-        f"КАРТА СТРУКТУРИ ВСЬОГО ПРОЄКТУ:\n{project_structure_context}"
+        f"КАРТА ВСЬОГО ПРОЄКТУ (структурна карта):\n{project_structure_context}"
     )
     remaining_seconds = review_deadline - asyncio.get_running_loop().time()
     if remaining_seconds <= 0:
