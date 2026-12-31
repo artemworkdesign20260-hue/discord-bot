@@ -168,6 +168,15 @@ class SandboxBrokerCleanupMigrationTests(unittest.TestCase):
             self.sql.index("ALTER TABLE public.sandbox_broker_jobs"),
         )
 
+    def test_all_broker_runtime_roles_reject_privileges_and_memberships(self):
+        preflight = self.sql.split("DO $preflight$", 1)[1].split("$preflight$;", 1)[0]
+        for role in ("sandbox_broker_api", "sandbox_broker_worker", "sandbox_broker_supervisor"):
+            with self.subTest(role=role):
+                self.assertIn(role, preflight)
+        self.assertIn("pg_catalog.pg_auth_members", preflight)
+        self.assertIn("must not have elevated attributes", preflight)
+        self.assertIn("must not participate in role memberships", preflight)
+
     def test_cleanup_owner_membership_is_temporary_for_function_ownership(self):
         grant = self.sql.index("GRANT sandbox_broker_cleanup_owner TO CURRENT_USER")
         first_owner_change = self.sql.index("OWNER TO sandbox_broker_cleanup_owner")
