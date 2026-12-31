@@ -178,6 +178,7 @@ class TenantProvisioningServiceTests(unittest.IsolatedAsyncioTestCase):
             patch("tenant_provisioning_service.ensure_tenant_record", new=AsyncMock(return_value={
                 "status": "credential_ready", "runtime_role_name": "grox_runtime_921",
                 "neon_branch_id": "br-main",
+                "credential_reset_attempted_at": "2026-12-31T13:00:00Z",
             })),
             patch("tenant_provisioning_service.claim_tenant_lease", new=AsyncMock()) as claim,
             patch("tenant_provisioning_service.provision_neon_runtime_role", new=AsyncMock()) as provision,
