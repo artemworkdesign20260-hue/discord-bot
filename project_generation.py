@@ -291,12 +291,52 @@ async def _build_technical_plan(client_task, special_requirements, bot2, groq_re
         response = await groq_request(prompt, max_output_tokens=1400, return_metadata=True)
     except Exception as error:
         raise RuntimeError("Groq не зміг скласти технічний план; Gemini не запускався, проєкт не створено.") from error
+
+    content = response.get("content") if isinstance(response, dict) else response
+    continuation_round = 0
+    max_continuations = 2
+    while (
+        isinstance(response, dict)
+        and response.get("finish_reason") == "length"
+        and continuation_round < max_continuations
+    ):
+        if not isinstance(content, str) or not content.strip():
+            raise RuntimeError(
+                "Groq повернув порожній обрізаний технічний план; Gemini не запускався."
+            )
+        continuation_round += 1
+        # The partial JSON itself is sufficient context for a suffix continuation.
+        # Avoid resending the full client task, which could exhaust the TPM budget.
+        previous_tail = content[-3000:]
+        continuation_prompt = (
+            "Продовж незавершений JSON технічного плану Grox точно з місця "
+            "обрізання. Поверни ЛИШЕ відсутній суфікс JSON: без повторення "
+            "попереднього тексту, без Markdown, пояснень або нового об'єкта. "
+            "Збережи початкову структуру та заверши всі обов'язкові поля. "
+            "Попередній кінець JSON:\\n" + previous_tail
+        )
+        try:
+            response = await groq_request(
+                continuation_prompt,
+                max_output_tokens=900,
+                return_metadata=True,
+            )
+        except Exception as error:
+            raise RuntimeError(
+                "Groq не зміг продовжити технічний план; Gemini не запускався, проєкт не створено."
+            ) from error
+        continuation = response.get("content") if isinstance(response, dict) else None
+        if not isinstance(continuation, str) or not continuation.strip():
+            raise RuntimeError(
+                "Groq не повернув продовження технічного плану; Gemini не запускався."
+            )
+        content += continuation
+
     if isinstance(response, dict) and response.get("finish_reason") == "length":
         raise RuntimeError(
-            "Groq обрізав технічний план за лімітом токенів; "
-            "неповний план відхилено, Gemini не запускався."
+            "Groq продовжував обрізати технічний план після "
+            f"{max_continuations} додаткових спроб; неповний план відхилено, Gemini не запускався."
         )
-    content = response.get("content") if isinstance(response, dict) else response
     try:
         return _parse_technical_plan(content)
     except Exception as error:
