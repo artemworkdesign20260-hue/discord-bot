@@ -322,6 +322,96 @@ class NeonTenantProjectProvisioner:
         )
 
 
+    async def wait_for_operations(
+        self,
+        *,
+        project_id: str,
+        operation_ids: tuple[str, ...] | list[str],
+        timeout_seconds: float = 300,
+        poll_interval_seconds: float = 2,
+        sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
+    ) -> tuple[str, ...]:
+        """Wait for known Neon operations; never treat unknown states as success."""
+        if not isinstance(project_id, str) or not re.fullmatch(r"[a-z0-9-]{1,60}", project_id):
+            raise ValueError("project_id is invalid.")
+        if not isinstance(operation_ids, (tuple, list)):
+            raise ValueError("operation_ids must be a tuple or list.")
+        normalized_ids: list[str] = []
+        for operation_id in operation_ids:
+            if not isinstance(operation_id, str) or not re.fullmatch(
+                r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}",
+                operation_id,
+            ):
+                raise ValueError("operation_ids contains an invalid operation ID.")
+            if operation_id not in normalized_ids:
+                normalized_ids.append(operation_id)
+        if (
+            isinstance(timeout_seconds, bool)
+            or not isinstance(timeout_seconds, (int, float))
+            or not 1 <= timeout_seconds <= 900
+        ):
+            raise ValueError("timeout_seconds must be between 1 and 900.")
+        if (
+            isinstance(poll_interval_seconds, bool)
+            or not isinstance(poll_interval_seconds, (int, float))
+            or not 0.1 <= poll_interval_seconds <= 30
+        ):
+            raise ValueError("poll_interval_seconds must be between 0.1 and 30.")
+        if not callable(sleep):
+            raise TypeError("sleep must be an async callable.")
+        if not normalized_ids:
+            return ()
+
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + float(timeout_seconds)
+        successful = {"finished", "skipped"}
+        failed = {"failed", "error", "cancelled"}
+        pending = {"scheduling", "running", "cancelling"}
+        completed: dict[str, str] = {}
+
+        while len(completed) < len(normalized_ids):
+            for operation_id in normalized_ids:
+                if operation_id in completed:
+                    continue
+                status_code, body = await self._request(
+                    "GET",
+                    f"/projects/{project_id}/operations/{operation_id}",
+                )
+                if status_code in {423, 429, 503}:
+                    continue
+                if status_code != 200:
+                    raise NeonProvisioningError(
+                        f"Neon operation status lookup failed (HTTP {status_code})."
+                    )
+                operation = body.get("operation")
+                if not isinstance(operation, Mapping):
+                    raise NeonProvisioningError("Neon operation response is malformed.")
+                if operation.get("id") != operation_id:
+                    raise NeonProvisioningIdentityError(
+                        "Neon returned an operation with an unexpected identity."
+                    )
+                operation_status = operation.get("status")
+                if operation_status in successful:
+                    completed[operation_id] = operation_status
+                elif operation_status in failed:
+                    raise NeonProvisioningError(
+                        f"Neon operation ended unsuccessfully ({operation_status})."
+                    )
+                elif operation_status not in pending:
+                    raise NeonProvisioningError(
+                        "Neon returned an unknown operation status; refusing to assume readiness."
+                    )
+            if len(completed) == len(normalized_ids):
+                return tuple(completed[item] for item in normalized_ids)
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                raise NeonProvisioningReconciliationRequired(
+                    "Neon operations did not reach a successful terminal state before the deadline."
+                )
+            await sleep(min(float(poll_interval_seconds), remaining))
+        return tuple(completed[item] for item in normalized_ids)
+
+
 async def aiohttp_neon_request_json(
     session: Any,
     method: str,
