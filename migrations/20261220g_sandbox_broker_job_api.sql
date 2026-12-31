@@ -1,7 +1,8 @@
+BEGIN;
+
 -- Narrow, fenced job APIs for the dedicated QA broker database.
 -- Apply after 20261220e and after provisioning the dedicated broker roles.
 -- Never apply this migration to Grox production Neon.
-BEGIN;
 
 DO $preflight$
 BEGIN
@@ -266,7 +267,7 @@ END;
 $heartbeat$;
 
 -- Transfer ownership to a dedicated NOLOGIN role, then expose only the
--- enqueue entry point to API and claim/heartbeat to Supervisor. Worker has no DB access.
+-- enqueue entry point to API and claim/heartbeat to Supervisor. worker has no DB access.
 GRANT CREATE ON SCHEMA public TO sandbox_broker_job_api_owner;
 ALTER FUNCTION public.sandbox_broker_enqueue_job(TEXT, TEXT, TEXT, INTEGER, INTEGER)
     OWNER TO sandbox_broker_job_api_owner;
