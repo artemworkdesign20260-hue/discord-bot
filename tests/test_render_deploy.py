@@ -52,6 +52,14 @@ class RenderServicePaginationTests(unittest.TestCase):
                 seen_cursors={"cursor-a"},
             )
 
+    def test_rejects_duplicate_cursors_within_one_page(self):
+        from render_deploy import render_service_page_cursor
+        with self.assertRaisesRegex(RuntimeError, "repeated"):
+            render_service_page_cursor([
+                {"cursor": "cursor-a"},
+                {"cursor": "cursor-a"},
+            ])
+
 
 class RenderPayloadTests(unittest.TestCase):
     def valid_args(self):
