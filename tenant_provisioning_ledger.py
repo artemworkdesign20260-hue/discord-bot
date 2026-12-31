@@ -191,12 +191,13 @@ async def mark_tenant_create_intent(
         WHERE order_id = $1
           AND lease_token = $2
           AND lease_expires_at > clock_timestamp()
-          AND status = 'requested'
+          AND status = ANY($3::text[])
           AND create_attempted_at IS NULL
         RETURNING order_id
         """,
         order_id,
         token,
+        ["requested", "needs_reconciliation"],
     )
     return row is not None
 
