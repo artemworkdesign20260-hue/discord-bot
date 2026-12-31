@@ -127,7 +127,7 @@ class TenantProvisioningServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(observed["delivered_service_id"], "srv-12345678")
         persist_ops.assert_awaited_once()
         mark_ready.assert_awaited_once()
-        release.assert_awaited_once()
+        release.assert_not_awaited()
 
     async def test_runtime_credential_stage_refuses_missing_project_or_render_identity(self):
         pool = FakePool()
