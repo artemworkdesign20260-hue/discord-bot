@@ -43,6 +43,8 @@ class SandboxBrokerOutcomeFinalizeMigrationTests(unittest.TestCase):
         self.assertIn("state = 'CLEANUP_PENDING'", body)
         self.assertIn("outcome_candidate", body)
         self.assertIn("lease_token_hash = NULL", body)
+        self.assertIn("artifact_sha256 = p_artifact_sha256", body)
+        self.assertIn("p_result_status IS NULL", body)
 
     def test_pass_candidate_requires_all_worker_proofs(self):
         body = self.function_body("record_outcome")
@@ -50,6 +52,7 @@ class SandboxBrokerOutcomeFinalizeMigrationTests(unittest.TestCase):
         self.assertIn("p_worker_isolation_confirmed", body)
         self.assertIn("p_checks_passed", body)
         self.assertIn("p_health_check_passed", body)
+        self.assertIn("p_artifact_sha256", body)
 
     def test_finalize_is_fenced_by_cleanup_lease_and_revision(self):
         body = self.function_body("finish_cleanup")
@@ -70,6 +73,7 @@ class SandboxBrokerOutcomeFinalizeMigrationTests(unittest.TestCase):
         self.assertIn("SET state = candidate_status", body)
         self.assertIn("cleanup_succeeded = TRUE", body)
         self.assertIn("state = 'NEEDS_RECONCILIATION'", body)
+        self.assertIn("candidate_status IS NULL", body)
         self.assertIn("cleanup_succeeded = FALSE", body)
         self.assertIn("cleanup_manual_review_required = TRUE", body)
 
