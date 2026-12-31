@@ -52,13 +52,20 @@ async def provision_tenant_neon_project(
 
     async with pool.acquire() as connection:
         async with connection.transaction():
-            await ensure_tenant_record(
+            ledger_row = await ensure_tenant_record(
                 connection,
                 order_id=order_id,
                 tenant_project_name=tenant_project_name,
                 neon_org_id=neon_org_id,
                 neon_region_id=neon_region_id,
             )
+            terminal_status = ledger_row.get("status")
+            if terminal_status in {"ready", "credential_ready", "deleted", "cleanup_pending"}:
+                return TenantProjectProvisioningOutcome(
+                    status=terminal_status,
+                    project_id=ledger_row.get("neon_project_id"),
+                    branch_id=ledger_row.get("neon_branch_id"),
+                )
             claim = await claim_tenant_lease(
                 connection, order_id=order_id, lease_seconds=900
             )
