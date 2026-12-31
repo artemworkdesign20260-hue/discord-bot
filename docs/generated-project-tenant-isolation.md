@@ -111,6 +111,11 @@ The tenant ledger now also has durable Render release fields: a single-use `rend
 
 Crash boundary: if a worker stops after recording deploy intent but before persisting the returned deploy ID, the next worker must not send another deploy POST. It can only perform read-only reconciliation for the exact service/commit and require an operator if identity is ambiguous. The current deploy module reconciles ambiguous POST responses within one invocation; cross-process recovery still needs a dedicated ledger-backed reconciler. The production order worker is not wired to these helpers yet.
 
+
+A separate `tenant_render_deploy_service.py` now orchestrates this deploy stage against the tenant ledger. It claims the lease only for `credential_ready` rows, reads the Render service ID from the ledger, records the one-time intent before the first POST, persists the exact deploy ID and full commit SHA, waits for `live` plus the service health check, and only then transitions the same lease-fenced row to `ready`. If a worker restarts after both deploy ID and commit were persisted, it resumes read-only status polling and health verification without another POST. If it finds an intent without a persisted ID, or a commit mismatch, it fences the row into `needs_reconciliation` and does not redeploy. Five orchestration tests cover first deployment, safe resume, interrupted intent, commit mismatch, and status gating.
+
+This remains an opt-in primitive: no production order handler calls it, and the migration is unapplied. A trusted Render HTTP adapter and health-check implementation still need to be supplied by a future integration; this change does not trigger a real deploy.
+
 ## Release gates
 
 - [ ] Per-tenant database provisioner is implemented and idempotent.
