@@ -573,6 +573,23 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         self.assertTrue(any("asyncio.run(main())" in error for error in errors))
 
 
+    def test_bot2_rejects_discarded_database_pool_and_accepts_global_assignment(self):
+        files = self.bot2_files("asyncpg")
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        message = "connect_database() не може повертати pool, який main() просто відкидає"
+        self.assertTrue(any(message in error for error in errors), msg=repr(errors))
+
+        files["main.py"] = files["main.py"].replace(
+            "async def main():\n"
+            "    await connect_database()\n",
+            "async def main():\n"
+            "    global pool\n"
+            "    pool = await connect_database()\n",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertFalse(any(message in error for error in errors), msg=repr(errors))
+
     def test_bot2_rejects_sqlite_as_the_only_production_storage(self):
         errors = validate_generated_project(
             self.bot2_files("sqlite3"),
