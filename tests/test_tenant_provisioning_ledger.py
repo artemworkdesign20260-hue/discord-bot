@@ -311,10 +311,49 @@ class TenantProvisioningLedgerTests(unittest.IsolatedAsyncioTestCase):
             operation_ids=[operation_id, operation_id],
         ))
         query, args = connection.calls[0]
-        self.assertIn("credential_operation_ids = $3::jsonb", query)
+        self.assertIn("credential_operation_ids || $3::jsonb", query)
+        self.assertIn("SELECT DISTINCT value", query)
+        self.assertIn("jsonb_agg(value ORDER BY value)", query)
+        self.assertIn("COUNT(DISTINCT value)", query)
+        self.assertIn("<= 20", query)
         self.assertIn("lease_token = $2", query)
         self.assertIn("lease_expires_at > clock_timestamp()", query)
         self.assertEqual(args[2], '["' + operation_id + '"]')
+
+    async def test_credential_operation_ids_append_without_overwriting_history(self):
+        token = uuid.uuid4()
+        first_id = "12345678-1234-4234-8234-123456789abc"
+        second_id = "22345678-1234-4234-8234-123456789abc"
+        connection = FakeConnection([{"order_id": ORDER_ID}])
+        self.assertTrue(await persist_tenant_credential_operation_ids(
+            connection, order_id=ORDER_ID, lease_token=token,
+            operation_ids=[second_id, first_id, second_id],
+        ))
+        query, args = connection.calls[0]
+        self.assertIn("credential_operation_ids || $3::jsonb", query)
+        self.assertIn("SELECT DISTINCT value", query)
+        self.assertIn("COUNT(DISTINCT value)", query)
+        self.assertIn("<= 20", query)
+        self.assertEqual(args[2], '["' + second_id + '","' + first_id + '"]')
+
+    async def test_credential_operation_ids_are_bounded_and_stale_lease_is_rejected(self):
+        connection = FakeConnection([None])
+        ids = [
+            f"{index:08x}-1234-4234-8234-123456789abc"
+            for index in range(1, 21)
+        ]
+        self.assertFalse(await persist_tenant_credential_operation_ids(
+            connection, order_id=ORDER_ID, lease_token=uuid.uuid4(),
+            operation_ids=ids,
+        ))
+        query, _ = connection.calls[0]
+        self.assertIn("lease_expires_at > clock_timestamp()", query)
+        self.assertIn("<= 20", query)
+        with self.assertRaises(ValueError):
+            await persist_tenant_credential_operation_ids(
+                FakeConnection(), order_id=ORDER_ID, lease_token=uuid.uuid4(),
+                operation_ids=ids + ["32345678-1234-4234-8234-123456789abc"],
+            )
 
     async def test_credential_operation_ids_reject_invalid_ids(self):
         connection = FakeConnection()
