@@ -197,7 +197,7 @@ class RenderTenantDeployTests(IsolatedAsyncioTestCase):
             calls.append((method, url, params, payload))
             if method == "POST":
                 raise TimeoutError("network timeout")
-            return 200, [{"deploy": deploy()}]
+            return 200, [{"deploy": deploy(), "cursor": "cursor-1"}]
 
         result = await trigger_tenant_deploy(
             api_key="render-secret", service_id=SERVICE_ID, commit_id=COMMIT_ID,
@@ -228,7 +228,7 @@ class RenderTenantDeployTests(IsolatedAsyncioTestCase):
         async def request(method, url, *, headers, params, payload):
             if method == "POST":
                 raise TimeoutError()
-            return 200, [{"deploy": deploy()}, {"deploy": deploy(deploy_id="dep-87654321")}]
+            return 200, [{"deploy": deploy(), "cursor": "cursor-1"}, {"deploy": deploy(deploy_id="dep-87654321"), "cursor": "cursor-2"}]
 
         with self.assertRaises(RenderTenantDeployReconciliationRequired):
             await trigger_tenant_deploy(
