@@ -13,6 +13,7 @@ from tenant_provisioning_ledger import (
     persist_tenant_render_service_id,
     persist_tenant_operation_ids,
     persist_tenant_credential_operation_ids,
+    mark_tenant_credential_reset_intent,
     mark_tenant_reconciliation_required,
     release_tenant_lease,
     renew_tenant_lease,
@@ -304,6 +305,22 @@ class TenantProvisioningLedgerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("lease_expires_at > clock_timestamp()", query)
         self.assertEqual(args[0:2], (ORDER_ID, token))
         self.assertEqual(args[2], '["' + operation_id + '"]')
+
+    async def test_credential_reset_intent_is_single_use_and_lease_fenced(self):
+        token = uuid.uuid4()
+        connection = FakeConnection([{"order_id": ORDER_ID}, None])
+        self.assertTrue(await mark_tenant_credential_reset_intent(
+            connection, order_id=ORDER_ID, lease_token=token,
+        ))
+        query, args = connection.calls[0]
+        self.assertIn("credential_reset_attempted_at = clock_timestamp()", query)
+        self.assertIn("credential_reset_attempted_at IS NULL", query)
+        self.assertIn("status = 'project_created'", query)
+        self.assertIn("lease_expires_at > clock_timestamp()", query)
+        self.assertEqual(args, (ORDER_ID, token))
+        self.assertFalse(await mark_tenant_credential_reset_intent(
+            connection, order_id=ORDER_ID, lease_token=token,
+        ))
 
     async def test_credential_operation_ids_are_separately_persisted_and_fenced(self):
         token = uuid.uuid4()
