@@ -127,7 +127,21 @@ async def provision_tenant_runtime_credentials(
         raise TypeError(
             "Tenant credential stage requires a verified owner URI, database identity, schema, and Render delivery callback."
         )
-    async def persist_operation_ids(*, operation_ids: tuple[str, ...], **_identity: Any) -> bool:
+    async def persist_operation_ids(*, operation_ids: tuple[str, ...], **identity: Any) -> bool:
+        # The runtime-role helper may report identity values, but the ledger
+        # claim is authoritative. Reject any callback identity drift.
+        expected_identity = {
+            "project_id": project_id,
+            "branch_id": branch_id,
+            "role_name": runtime_role_name,
+        }
+        if any(
+            key in identity and identity[key] != expected
+            for key, expected in expected_identity.items()
+        ):
+            return False
+        if set(identity) - set(expected_identity):
+            return False
         async with pool.acquire() as connection:
             return await persist_tenant_credential_operation_ids(
                 connection,
@@ -164,6 +178,7 @@ async def provision_tenant_runtime_credentials(
         )
         async with owner_session as owner_sql:
             kwargs["execute_sql"] = owner_sql.execute_sql
+            kwargs["create_role"] = owner_sql.create_runtime_role
             kwargs["inspect_role"] = owner_sql.inspect_role
             try:
                 result = await provision_neon_runtime_role(**kwargs)
