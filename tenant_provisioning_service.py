@@ -358,7 +358,10 @@ async def provision_tenant_neon_project(
                         "CREDENTIAL_RESET_OUTCOME_UNKNOWN", "CREDENTIAL_RESET_INTENT_PENDING"
                     }
                 )
-                or ledger_row.get("credential_reset_attempted_at") is not None
+                or (
+                    ledger_row.get("credential_reset_attempted_at") is not None
+                    and terminal_status not in {"credential_ready", "ready"}
+                )
             ):
                 return TenantProjectProvisioningOutcome(
                     status="needs_reconciliation",
