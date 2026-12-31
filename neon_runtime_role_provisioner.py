@@ -25,6 +25,7 @@ class NeonRuntimeRole:
 
 
 ExecuteSql = Callable[[str], Awaitable[Any]]
+CreateRole = Callable[[str, str], Awaitable[Any]]
 ResetPassword = Callable[..., Awaitable[Mapping[str, Any]]]
 WaitOperations = Callable[..., Awaitable[tuple[str, ...] | list[str]]]
 PersistOperations = Callable[..., Awaitable[bool]]
@@ -34,10 +35,10 @@ VerifyConnection = Callable[[str], Awaitable[bool]]
 DeliverConnectionUri = Callable[[str], Awaitable[bool]]
 
 
-_IDENTIFIER = re.compile(r"[a-z][a-z0-9_]{0,62}\Z")
+_IDENTIFIER = re.compile(r"[a-z][a-z0-9_]{0,62}\\Z")
 _OPERATION_ID = re.compile(
     r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
-    r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\Z"
+    r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\\Z"
 )
 
 
@@ -45,10 +46,6 @@ def _identifier(value: str, field: str) -> str:
     if not isinstance(value, str) or not _IDENTIFIER.fullmatch(value):
         raise ValueError(f"{field} must be a lowercase PostgreSQL identifier.")
     return '"' + value + '"'
-
-
-def _literal(value: str) -> str:
-    return "'" + value.replace("'", "''") + "'"
 
 
 def _connection_uri_matches(uri: str, role_name: str, database_name: str) -> bool:
@@ -78,6 +75,7 @@ async def provision_neon_runtime_role(
     database_owner_role: str,
     role_name: str,
     execute_sql: ExecuteSql,
+    create_role: CreateRole,
     inspect_role: InspectRole,
     reset_password: ResetPassword,
     wait_for_operations: WaitOperations,
@@ -88,10 +86,8 @@ async def provision_neon_runtime_role(
 ) -> NeonRuntimeRole:
     """Create a NOLOGIN role, scope grants, rotate its password, verify, then deliver.
 
-    The caller's execute_sql callback must use the tenant project's owner
-    connection. verify_connection must perform a read/write smoke test that
-    rolls back its changes. deliver_connection_uri must use a secret-only
-    Render environment update and must never log or persist the URI elsewhere.
+    create_role must use parameter-bound, transaction-local secret transport;
+    it must never interpolate the temporary password into SQL text.
     """
     if not isinstance(project_id, str) or not re.fullmatch(r"[a-z0-9-]{1,60}", project_id):
         raise ValueError("project_id is invalid.")
@@ -102,8 +98,8 @@ async def provision_neon_runtime_role(
     owner = _identifier(database_owner_role, "database_owner_role")
     role = _identifier(role_name, "role_name")
     callbacks = (
-        execute_sql, inspect_role, reset_password, persist_operation_ids, wait_for_operations,
-        get_connection_uri, verify_connection, deliver_connection_uri,
+        execute_sql, create_role, inspect_role, reset_password, persist_operation_ids,
+        wait_for_operations, get_connection_uri, verify_connection, deliver_connection_uri,
     )
     if any(not callable(callback) for callback in callbacks):
         raise TypeError("All runtime role provisioning callbacks must be callable.")
@@ -113,10 +109,6 @@ async def provision_neon_runtime_role(
     completed = False
 
     try:
-        # Reconcile before any CREATE/ALTER. A pre-existing role can be the
-        # result of a worker crash after CREATE ROLE or an ambiguous SQL reply.
-        # It is reusable only when it is demonstrably an unprivileged role with
-        # no memberships; if it can log in, disable it before rotating secrets.
         role_state = await inspect_role(role_name=role_name)
         if not isinstance(role_state, Mapping):
             raise NeonRuntimeRoleError("Runtime role inspection returned malformed state.")
@@ -135,14 +127,10 @@ async def provision_neon_runtime_role(
             elif role_state.get("can_login") is not False:
                 raise NeonRuntimeRoleError("Existing runtime role login state is unknown.")
         else:
-            # Temporary password is only to satisfy Neon password reset's
-            # existing-role requirement; this role remains NOLOGIN.
-            await execute_sql(
-                f"CREATE ROLE {role} NOLOGIN PASSWORD {_literal(temporary_password)}"
-            )
+            # Password is passed separately to the owner adapter, never embedded
+            # in SQL text or included in a command string.
+            await create_role(role_name, temporary_password)
 
-        # Grants are idempotent. Reapplying them repairs an interrupted setup
-        # without granting database/schema administration or row-security bypass.
         await execute_sql(f"GRANT CONNECT ON DATABASE {db} TO {role}")
         await execute_sql(f"GRANT USAGE ON SCHEMA {schema} TO {role}")
         await execute_sql(
@@ -209,16 +197,11 @@ async def provision_neon_runtime_role(
 
         if await verify_connection(uri) is not True:
             raise NeonRuntimeRoleError("Runtime database read/write self-test failed.")
-
         if await deliver_connection_uri(uri) is not True:
             raise NeonRuntimeRoleError("Secure Render credential delivery was not confirmed.")
 
         completed = True
-        return NeonRuntimeRole(
-            role_name=role_name,
-            branch_id=branch_id,
-            database_name=database_name,
-        )
+        return NeonRuntimeRole(role_name=role_name, branch_id=branch_id, database_name=database_name)
     except asyncio.CancelledError:
         raise
     except NeonRuntimeRoleError:
@@ -232,5 +215,4 @@ async def provision_neon_runtime_role(
             try:
                 await asyncio.shield(execute_sql(f"ALTER ROLE {role} NOLOGIN"))
             except BaseException:
-                # The caller must reconcile this state before any retry.
                 pass
