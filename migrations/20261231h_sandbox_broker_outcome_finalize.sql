@@ -77,7 +77,9 @@ BEGIN
        OR COALESCE(p_supervisor_id, '') !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
        OR COALESCE(p_lease_token_hash, '') !~ '^[0-9a-f]{64}$'
        OR p_expected_revision IS NULL OR p_expected_revision < 1
-       OR COALESCE(p_artifact_sha256, '') !~ '^[0-9a-f]{64}
+       OR COALESCE(p_artifact_sha256, '') !~ '^[0-9a-f]{64}$'
+       OR p_result_status IS NULL
+       OR p_result_status NOT IN (
            'PASSED', 'FAILED', 'TIMED_OUT', 'UNSUPPORTED_DEPENDENCY', 'INFRA_ERROR'
        )
        OR p_worker_isolation_confirmed IS NULL
