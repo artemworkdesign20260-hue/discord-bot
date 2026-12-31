@@ -198,11 +198,8 @@ async def provision_tenant_runtime_credentials(
                     return TenantCredentialProvisioningOutcome(
                         status="lease_lost", attempt_count=attempt_count
                     )
-                released = await release_tenant_lease(
-                    connection, order_id=order_id, lease_token=lease_token
-                )
-                if not released:
-                    raise TenantLedgerError("Credential stage recorded but lease release failed.")
+                # mark_tenant_credential_ready clears the exact lease token
+                # atomically with the terminal state transition.
         lease_released = True
         return TenantCredentialProvisioningOutcome(
             status="credential_ready",
