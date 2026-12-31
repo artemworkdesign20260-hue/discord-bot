@@ -43,6 +43,13 @@ class TenantRenderDeployServiceTests(unittest.IsolatedAsyncioTestCase):
         }
 
     async def test_first_deploy_records_intent_persists_id_and_marks_ready(self):
+        async def fake_trigger(**kwargs):
+            self.assertTrue(await kwargs["record_deploy_intent"]())
+            self.assertTrue(await kwargs["persist_deploy_id"](
+                deploy_id=DEPLOY_ID, service_id=SERVICE_ID, commit_id=COMMIT
+            ))
+            return DEPLOY_ID
+
         with (
             patch.object(service, "ensure_tenant_record", new=AsyncMock(return_value={"status": "credential_ready"})),
             patch.object(service, "claim_tenant_lease", new=AsyncMock(return_value=self.claim)),
@@ -50,7 +57,7 @@ class TenantRenderDeployServiceTests(unittest.IsolatedAsyncioTestCase):
             patch.object(service, "persist_tenant_render_deploy_id", new=AsyncMock(return_value=True)) as persist,
             patch.object(service, "mark_tenant_ready", new=AsyncMock(return_value=True)) as ready,
             patch.object(service, "release_tenant_lease", new=AsyncMock(return_value=True)) as release,
-            patch.object(service, "trigger_tenant_deploy", new=AsyncMock(return_value=DEPLOY_ID)) as trigger,
+            patch.object(service, "trigger_tenant_deploy", new=AsyncMock(side_effect=fake_trigger)) as trigger,
             patch.object(service, "wait_for_tenant_deploy", new=AsyncMock(return_value="live")) as wait,
         ):
             result = await service.deploy_tenant_render_service(
