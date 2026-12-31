@@ -135,10 +135,24 @@ async def reconcile_tenant_deploy(
                 "Render deploy list returned an invalid response."
             )
 
+        page_cursors: set[str] = set()
         for row in body:
-            deploy = _deploy_object(row)
-            if not deploy:
-                continue
+            if not isinstance(row, Mapping):
+                raise RenderTenantDeployReconciliationRequired(
+                    "Render deploy list contains a malformed row."
+                )
+            row_cursor = row.get("cursor")
+            deploy = row.get("deploy")
+            if (
+                not isinstance(row_cursor, str)
+                or not row_cursor
+                or row_cursor in page_cursors
+                or not isinstance(deploy, Mapping)
+            ):
+                raise RenderTenantDeployReconciliationRequired(
+                    "Render deploy list contains an invalid deploy or cursor."
+                )
+            page_cursors.add(row_cursor)
             commit = deploy.get("commit")
             deploy_commit_id = commit.get("id") if isinstance(commit, Mapping) else None
             if deploy_commit_id != commit_id or deploy.get("trigger") != "api":
@@ -160,7 +174,7 @@ async def reconcile_tenant_deploy(
 
         if len(body) < page_limit:
             break
-        next_cursor = body[-1].get("cursor") if body and isinstance(body[-1], Mapping) else None
+        next_cursor = body[-1].get("cursor") if body else None
         if not isinstance(next_cursor, str) or not next_cursor or next_cursor in seen_cursors:
             raise RenderTenantDeployReconciliationRequired(
                 "Render deploy pagination cursor is missing or repeated."
