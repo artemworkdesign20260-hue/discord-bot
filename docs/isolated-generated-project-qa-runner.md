@@ -98,6 +98,10 @@ This base migration is schema groundwork only. The subsequent `20261220g_sandbox
 
 
 
+## Incomplete broker job lifecycle
+
+The current SQL API migration exposes only enqueue, claim, and heartbeat. It does not yet expose a fenced completion/failure/finalization operation, cancellation, or a recovery operation that quarantines an expired `RUNNING` job and coordinates disposable-worker destruction before any retry. Consequently, a supervisor crash or lost worker lease can leave a job in `RUNNING`; the current claim function does not reclaim that state. Do not treat this schema/API subset as a functioning job queue, and do not retry an expired execution merely by changing its state to `QUEUED`: the previous worker must first be positively destroyed or reconciled. These lifecycle operations and supervisor-crash tests are acceptance blockers for a real broker.
+
 ## Current implementation boundary
 
 The isolated runner itself remains unimplemented. The Grox orchestrator now calls a fail-closed QA contract before requesting a Discord token and verifies the returned proof against a deterministic SHA-256 digest again immediately before GitHub publication. The contract accepts only a PASSED result for the exact artifact with explicit worker-isolation, required-checks, and cleanup confirmations. Because no remote runner adapter is configured, the current implementation intentionally blocks generated-project publication and deployment. Existing sandbox-broker SQL migration files alone do not prove that an isolated execution service, worker image, runtime policy, or publication integration exists. The cleanup-claim migration requires a separately provisioned `public.sandbox_broker_jobs` base table and the `sandbox_broker_api`, `sandbox_broker_worker`, and `sandbox_broker_supervisor` roles; those prerequisites are not created by the current repository migrations. Its preflight now fails before schema mutation if they are absent. Do not apply it to the production Grox database, and do not enable a production publication gate until the broker base schema, worker, and controls have been independently tested.
