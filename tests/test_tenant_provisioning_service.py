@@ -53,8 +53,10 @@ class TenantProvisioningServiceTests(unittest.IsolatedAsyncioTestCase):
     async def test_service_records_intent_before_call_and_persists_project(self):
         pool = FakePool()
         provisioner = make_provisioner()
-        provisioner.provision_project = AsyncMock(
-            return_value=NeonTenantProject(
+        async def fake_provision_project(**kwargs):
+            self.assertTrue(kwargs["allow_create"])
+            self.assertTrue(await kwargs["before_create"]())
+            return NeonTenantProject(
                 project_id="project-921",
                 project_name=TENANT_NAME,
                 org_id=ORG_ID,
@@ -63,7 +65,8 @@ class TenantProvisioningServiceTests(unittest.IsolatedAsyncioTestCase):
                 operation_ids=("operation-1",),
                 created=True,
             )
-        )
+
+        provisioner.provision_project = AsyncMock(side_effect=fake_provision_project)
         claim = {
             "lease_token": uuid.uuid4(),
             "attempt_count": 1,
@@ -84,9 +87,6 @@ class TenantProvisioningServiceTests(unittest.IsolatedAsyncioTestCase):
                 neon_org_id=ORG_ID,
                 neon_region_id=REGION_ID,
             )
-            kwargs = provisioner.provision_project.await_args.kwargs
-            self.assertTrue(kwargs["allow_create"])
-            self.assertTrue(await kwargs["before_create"]())
             self.assertEqual(intent.await_count, 1)
             self.assertEqual(outcome.status, "project_created")
             self.assertEqual(outcome.project_id, "project-921")
