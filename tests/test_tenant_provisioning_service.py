@@ -286,6 +286,32 @@ class TenantProvisioningServiceTests(unittest.IsolatedAsyncioTestCase):
         release.assert_awaited_once()
         provision.assert_not_awaited()
 
+    async def test_project_stage_marks_interrupted_credential_intent_for_reconciliation(self):
+        pool = FakePool()
+        provisioner = make_provisioner()
+        provisioner.provision_project = AsyncMock()
+        claim = {
+            "lease_token": uuid.uuid4(), "attempt_count": 7,
+            "neon_project_id": "project-921", "neon_branch_id": "br-main",
+            "credential_reset_attempted_at": "2026-12-31T13:00:00Z",
+        }
+        with (
+            patch("tenant_provisioning_service.ensure_tenant_record", new=AsyncMock(return_value={"status": "project_created"})),
+            patch("tenant_provisioning_service.claim_tenant_lease", new=AsyncMock(return_value=claim)),
+            patch("tenant_provisioning_service.mark_tenant_reconciliation_required", new=AsyncMock(return_value=True)) as mark_reconcile,
+            patch("tenant_provisioning_service.release_tenant_lease", new=AsyncMock(return_value=True)) as release,
+        ):
+            outcome = await provision_tenant_neon_project(
+                pool, provisioner, order_id=ORDER_ID,
+                tenant_project_name=TENANT_NAME,
+                neon_org_id=ORG_ID, neon_region_id=REGION_ID,
+            )
+        self.assertEqual(outcome.status, "needs_reconciliation")
+        mark_reconcile.assert_awaited_once()
+        self.assertEqual(mark_reconcile.await_args.kwargs["error_code"], "CREDENTIAL_RESET_INTENT_PENDING")
+        release.assert_awaited_once()
+        provisioner.provision_project.assert_not_awaited()
+
     async def test_project_stage_preserves_credential_reconciliation_block(self):
         pool = FakePool()
         provisioner = make_provisioner()
