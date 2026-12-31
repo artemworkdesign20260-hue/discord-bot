@@ -70,6 +70,16 @@ class SandboxBrokerJobApiMigrationTests(unittest.TestCase):
         self.assertIn("FROM PUBLIC, sandbox_broker_worker", self.sql)
         self.assertIn("worker has no DB access", self.sql)
 
+    def test_all_broker_runtime_roles_are_required_unprivileged_and_membership_isolated(self):
+        preflight = self.sql.split("DO $preflight$", 1)[1].split("$preflight$;", 1)[0]
+        for role in ("sandbox_broker_api", "sandbox_broker_worker", "sandbox_broker_supervisor"):
+            with self.subTest(role=role):
+                self.assertIn(role, preflight)
+        self.assertIn("must exist before this migration", preflight)
+        self.assertIn("rolsuper OR rolcreatedb OR rolcreaterole OR rolbypassrls OR rolreplication", preflight)
+        self.assertIn("pg_catalog.pg_auth_members", preflight)
+        self.assertIn("must not participate in role memberships", preflight)
+
     def test_dedicated_function_owner_is_non_login_and_membership_isolated(self):
         self.assertIn("CREATE ROLE sandbox_broker_job_api_owner NOLOGIN", self.sql)
         self.assertIn("sandbox_broker_job_api_owner must not participate in role memberships", self.sql)
