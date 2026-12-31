@@ -80,6 +80,7 @@ async def provision_neon_runtime_role(
     reset_password: ResetPassword,
     wait_for_operations: WaitOperations,
     persist_operation_ids: PersistOperations,
+    mark_reset_intent: Callable[..., Awaitable[bool]],
     get_connection_uri: GetConnectionUri,
     verify_connection: VerifyConnection,
     deliver_connection_uri: DeliverConnectionUri,
@@ -99,7 +100,7 @@ async def provision_neon_runtime_role(
     role = _identifier(role_name, "role_name")
     callbacks = (
         execute_sql, create_role, inspect_role, reset_password, persist_operation_ids,
-        wait_for_operations, get_connection_uri, verify_connection, deliver_connection_uri,
+        wait_for_operations, mark_reset_intent, get_connection_uri, verify_connection, deliver_connection_uri,
     )
     if any(not callable(callback) for callback in callbacks):
         raise TypeError("All runtime role provisioning callbacks must be callable.")
@@ -147,6 +148,16 @@ async def provision_neon_runtime_role(
             f"ALTER DEFAULT PRIVILEGES FOR ROLE {owner} IN SCHEMA {schema} "
             f"GRANT USAGE, SELECT ON SEQUENCES TO {role}"
         )
+
+        # Persist a one-shot intent before the non-idempotent provider request.
+        # If the process dies after the POST but before operation IDs are saved,
+        # a later worker must reconcile rather than rotate the password again.
+        if await mark_reset_intent(
+            project_id=project_id, branch_id=branch_id, role_name=role_name
+        ) is not True:
+            raise NeonRuntimeRoleError(
+                "Credential reset is already attempted or its durable intent was not recorded."
+            )
 
         reset_result = await reset_password(
             project_id=project_id, branch_id=branch_id, role_name=role_name
