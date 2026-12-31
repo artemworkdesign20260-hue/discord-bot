@@ -25,14 +25,14 @@ class SandboxBrokerCleanupMigrationTests(unittest.TestCase):
             with self.subTest(function=function_name):
                 self.assertEqual(
                     len(re.findall(
-                        rf"CREATE OR REPLACE FUNCTION public\.{function_name}\s*\(",
+                        rf"CREATE OR REPLACE FUNCTION public\\.{function_name}\\s*\\(",
                         self.sql,
                     )),
                     count,
                 )
 
     def test_all_dollar_quoted_blocks_are_balanced(self):
-        tags = re.findall(r"\$[A-Za-z_][A-Za-z0-9_]*\$", self.sql)
+        tags = re.findall(r"\\$[A-Za-z_][A-Za-z0-9_]*\\$", self.sql)
         counts = {tag: tags.count(tag) for tag in set(tags)}
         self.assertTrue(counts)
         self.assertTrue(all(count == 2 for count in counts.values()), counts)
@@ -48,6 +48,52 @@ class SandboxBrokerCleanupMigrationTests(unittest.TestCase):
         self.assertIn("sandbox_broker_worker", preflight[1])
         self.assertIn("sandbox_broker_supervisor", preflight[1])
         self.assertIn("to_regclass('public.sandbox_broker_jobs')", preflight[1])
+
+    def test_cleanup_functions_use_hardened_definer_context(self):
+        for function_name in (
+            "sandbox_broker_claim_cleanup",
+            "sandbox_broker_heartbeat_cleanup",
+            "sandbox_broker_schedule_cleanup_retry",
+        ):
+            with self.subTest(function=function_name):
+                match = re.search(
+                    rf"CREATE OR REPLACE FUNCTION public\\.{function_name}\\s*\\(.*?\\nAS \\$[A-Za-z_][A-Za-z0-9_]*\\$(.*?)\\n\\$[A-Za-z_][A-Za-z0-9_]*\\$;",
+                    self.sql,
+                    re.DOTALL,
+                )
+                self.assertIsNotNone(match)
+                header = self.sql[match.start():match.start(1)]
+                self.assertIn("SECURITY DEFINER", header)
+                self.assertIn("SET search_path = pg_catalog", header)
+
+    def test_claim_skips_locked_jobs_and_excludes_live_leases(self):
+        claim = self.sql.split("$claim_cleanup$", 2)[1]
+        self.assertIn("FOR UPDATE SKIP LOCKED", claim)
+        self.assertIn("cleanup_attempt_count < cleanup_attempt_limit", claim)
+        self.assertIn("cleanup_lease_expires_at <= now()", claim)
+        self.assertIn("cleanup_manual_review_required = FALSE", claim)
+
+    def test_heartbeat_is_fenced_and_cannot_extend_past_deadline(self):
+        heartbeat = self.sql.split("$heartbeat_cleanup$", 2)[1]
+        self.assertIn("LEAST(", heartbeat)
+        self.assertIn("cleanup_lease_deadline_at", heartbeat)
+        self.assertIn("cleanup_lease_owner = p_supervisor_id", heartbeat)
+        self.assertIn("cleanup_lease_token_hash = p_lease_token_hash", heartbeat)
+        self.assertIn("cleanup_revision = p_expected_cleanup_revision", heartbeat)
+        self.assertIn("cleanup_lease_deadline_at > now()", heartbeat)
+
+    def test_retry_release_requires_current_lease_and_fences_old_workers(self):
+        retry = self.sql.split("$schedule_cleanup_retry$", 2)[1]
+        self.assertIn("cleanup_lease_owner = p_supervisor_id", retry)
+        self.assertIn("cleanup_lease_token_hash = p_lease_token_hash", retry)
+        self.assertIn("cleanup_revision = p_expected_cleanup_revision", retry)
+        self.assertIn("cleanup_revision = cleanup_revision + 1", retry)
+        self.assertIn("cleanup_lease_owner = NULL", retry)
+        self.assertIn("cleanup_lease_expires_at > now()", retry)
+
+    def test_only_supervisor_can_execute_cleanup_functions(self):
+        self.assertIn("TO sandbox_broker_supervisor", self.sql)
+        self.assertIn("FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker", self.sql)
 
 
 if __name__ == "__main__":
