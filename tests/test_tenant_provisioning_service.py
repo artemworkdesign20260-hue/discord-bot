@@ -1,0 +1,187 @@
+import unittest
+import uuid
+from unittest.mock import AsyncMock, patch
+
+from neon_tenant_provisioner import (
+    NeonProvisioningReconciliationRequired,
+    NeonTenantProject,
+    NeonTenantProjectProvisioner,
+)
+from tenant_provisioning_service import provision_tenant_neon_project
+
+
+ORDER_ID = 921
+TENANT_NAME = "grox-order-921-abcdef012345"
+ORG_ID = "org-test-123"
+REGION_ID = "aws-us-east-2"
+
+
+class AsyncContext:
+    def __init__(self, value):
+        self.value = value
+
+    async def __aenter__(self):
+        return self.value
+
+    async def __aexit__(self, exc_type, exc, traceback):
+        return False
+
+
+class FakeConnection:
+    def transaction(self):
+        return AsyncContext(self)
+
+
+class FakePool:
+    def __init__(self):
+        self.connection = FakeConnection()
+
+    def acquire(self):
+        return AsyncContext(self.connection)
+
+
+def make_provisioner():
+    return NeonTenantProjectProvisioner(
+        api_key="test-key",
+        org_id=ORG_ID,
+        region_id=REGION_ID,
+        request_json=AsyncMock(),
+    )
+
+
+class TenantProvisioningServiceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_service_records_intent_before_call_and_persists_project(self):
+        pool = FakePool()
+        provisioner = make_provisioner()
+        provisioner.provision_project = AsyncMock(
+            return_value=NeonTenantProject(
+                project_id="project-921",
+                project_name=TENANT_NAME,
+                org_id=ORG_ID,
+                region_id=REGION_ID,
+                branch_id="branch-main",
+                operation_ids=("operation-1",),
+                created=True,
+            )
+        )
+        claim = {
+            "lease_token": uuid.uuid4(),
+            "attempt_count": 1,
+            "create_attempted_at": None,
+        }
+        with (
+            patch("tenant_provisioning_service.ensure_tenant_record", new=AsyncMock()),
+            patch("tenant_provisioning_service.claim_tenant_lease", new=AsyncMock(return_value=claim)),
+            patch("tenant_provisioning_service.mark_tenant_create_intent", new=AsyncMock(return_value=True)) as intent,
+            patch("tenant_provisioning_service.mark_tenant_project_created", new=AsyncMock(return_value=True)) as persist,
+            patch("tenant_provisioning_service.release_tenant_lease", new=AsyncMock(return_value=True)) as release,
+        ):
+            outcome = await provision_tenant_neon_project(
+                pool,
+                provisioner,
+                order_id=ORDER_ID,
+                tenant_project_name=TENANT_NAME,
+                neon_org_id=ORG_ID,
+                neon_region_id=REGION_ID,
+            )
+            kwargs = provisioner.provision_project.await_args.kwargs
+            self.assertTrue(kwargs["allow_create"])
+            self.assertTrue(await kwargs["before_create"]())
+            self.assertEqual(intent.await_count, 1)
+            self.assertEqual(outcome.status, "project_created")
+            self.assertEqual(outcome.project_id, "project-921")
+            self.assertTrue(outcome.created)
+            persist.assert_awaited_once()
+            release.assert_awaited_once()
+
+    async def test_previous_create_intent_forces_read_only_reconciliation(self):
+        pool = FakePool()
+        provisioner = make_provisioner()
+        provisioner.provision_project = AsyncMock(
+            side_effect=NeonProvisioningReconciliationRequired("pending")
+        )
+        claim = {
+            "lease_token": uuid.uuid4(),
+            "attempt_count": 2,
+            "create_attempted_at": object(),
+        }
+        with (
+            patch("tenant_provisioning_service.ensure_tenant_record", new=AsyncMock()),
+            patch("tenant_provisioning_service.claim_tenant_lease", new=AsyncMock(return_value=claim)),
+            patch("tenant_provisioning_service.mark_tenant_create_intent", new=AsyncMock()) as intent,
+            patch("tenant_provisioning_service.mark_tenant_reconciliation_required", new=AsyncMock(return_value=True)) as reconcile,
+            patch("tenant_provisioning_service.release_tenant_lease", new=AsyncMock(return_value=True)) as release,
+        ):
+            outcome = await provision_tenant_neon_project(
+                pool,
+                provisioner,
+                order_id=ORDER_ID,
+                tenant_project_name=TENANT_NAME,
+                neon_org_id=ORG_ID,
+                neon_region_id=REGION_ID,
+            )
+            kwargs = provisioner.provision_project.await_args.kwargs
+            self.assertFalse(kwargs["allow_create"])
+            self.assertIsNone(kwargs["before_create"])
+            intent.assert_not_awaited()
+            reconcile.assert_awaited_once()
+            release.assert_awaited_once()
+            self.assertEqual(outcome.status, "needs_reconciliation")
+
+    async def test_busy_lease_stops_before_provider_call(self):
+        pool = FakePool()
+        provisioner = make_provisioner()
+        with (
+            patch("tenant_provisioning_service.ensure_tenant_record", new=AsyncMock()),
+            patch("tenant_provisioning_service.claim_tenant_lease", new=AsyncMock(return_value=None)),
+        ):
+            outcome = await provision_tenant_neon_project(
+                pool,
+                provisioner,
+                order_id=ORDER_ID,
+                tenant_project_name=TENANT_NAME,
+                neon_org_id=ORG_ID,
+                neon_region_id=REGION_ID,
+            )
+        provisioner.provision_project.assert_not_awaited()
+        self.assertEqual(outcome.status, "busy")
+
+    async def test_lost_lease_prevents_project_metadata_persistence(self):
+        pool = FakePool()
+        provisioner = make_provisioner()
+        provisioner.provision_project = AsyncMock(
+            return_value=NeonTenantProject(
+                project_id="project-921",
+                project_name=TENANT_NAME,
+                org_id=ORG_ID,
+                region_id=REGION_ID,
+                branch_id=None,
+                operation_ids=(),
+                created=False,
+            )
+        )
+        claim = {
+            "lease_token": uuid.uuid4(),
+            "attempt_count": 3,
+            "create_attempted_at": object(),
+        }
+        with (
+            patch("tenant_provisioning_service.ensure_tenant_record", new=AsyncMock()),
+            patch("tenant_provisioning_service.claim_tenant_lease", new=AsyncMock(return_value=claim)),
+            patch("tenant_provisioning_service.mark_tenant_project_created", new=AsyncMock(return_value=False)) as persist,
+            patch("tenant_provisioning_service.release_tenant_lease", new=AsyncMock(return_value=True)),
+        ):
+            outcome = await provision_tenant_neon_project(
+                pool,
+                provisioner,
+                order_id=ORDER_ID,
+                tenant_project_name=TENANT_NAME,
+                neon_org_id=ORG_ID,
+                neon_region_id=REGION_ID,
+            )
+        persist.assert_awaited_once()
+        self.assertEqual(outcome.status, "lease_lost")
+
+
+if __name__ == "__main__":
+    unittest.main()
