@@ -438,3 +438,118 @@ async def aiohttp_neon_request_json(
         except (aiohttp.ContentTypeError, ValueError):
             body = {}
         return response.status, body if isinstance(body, Mapping) else {}
+
+
+class NeonRuntimeRoleApiAdapter:
+    """Neon API adapter for runtime-role password reset and connection URI retrieval.
+
+    The reset response contains a one-time password. It is intentionally
+    discarded; the connection URI is fetched separately after operation
+    completion and remains in memory only for verification and delivery.
+    """
+
+    def __init__(self, *, api_key: str, request_json: RequestJson) -> None:
+        if not isinstance(api_key, str) or not api_key.strip():
+            raise ValueError("NEON_API_KEY is required.")
+        if not callable(request_json):
+            raise TypeError("request_json must be callable.")
+        self._api_key = api_key
+        self._request_json = request_json
+
+    async def _request(
+        self, method: str, path: str, *, params: Mapping[str, Any] | None = None,
+    ) -> tuple[int, Mapping[str, Any]]:
+        from urllib.parse import quote
+
+        del quote  # path segments are validated and quoted by the public methods.
+        try:
+            status, body = await self._request_json(
+                method,
+                f"{API_BASE_URL}{path}",
+                headers={
+                    "Authorization": f"Bearer {self._api_key}",
+                    "Accept": "application/json",
+                    "Content-Type": "application/json",
+                },
+                params=dict(params or {}),
+                payload={} if method == "POST" else None,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            raise NeonProvisioningReconciliationRequired(
+                "Neon credential API outcome is unknown; reconcile the role before retrying."
+            ) from None
+        if not isinstance(status, int) or not isinstance(body, Mapping):
+            raise NeonProvisioningError("Neon credential API returned an invalid response.")
+        return status, body
+
+    async def reset_password(
+        self, *, project_id: str, branch_id: str, role_name: str,
+    ) -> Mapping[str, Any]:
+        from urllib.parse import quote
+
+        for value, pattern, field in (
+            (project_id, r"[a-z0-9-]{1,60}", "project_id"),
+            (branch_id, r"br-[a-z0-9-]{1,60}", "branch_id"),
+            (role_name, r"[a-z][a-z0-9_]{0,62}", "role_name"),
+        ):
+            if not isinstance(value, str) or not re.fullmatch(pattern, value):
+                raise ValueError(f"{field} is invalid.")
+        path = (
+            f"/projects/{quote(project_id, safe='')}/branches/"
+            f"{quote(branch_id, safe='')}/roles/{quote(role_name, safe='')}/reset_password"
+        )
+        status, body = await self._request("POST", path)
+        if status != 200:
+            if status in {408, 423, 429, 503} or status >= 500:
+                raise NeonProvisioningReconciliationRequired(
+                    "Neon password reset outcome is uncertain; inspect the role and operations before retrying."
+                )
+            raise NeonProvisioningError(
+                f"Neon password reset was rejected (HTTP {status})."
+            )
+        role = body.get("role")
+        if not isinstance(role, Mapping) or role.get("name") != role_name:
+            raise NeonProvisioningIdentityError(
+                "Neon password reset returned an unexpected role identity."
+            )
+        operations = body.get("operations")
+        if not isinstance(operations, list) or not operations:
+            raise NeonProvisioningError("Neon password reset returned no operation records.")
+        # Do not return or retain the one-time password from role.password.
+        safe_role = {"name": role_name}
+        safe_operations = []
+        for operation in operations:
+            if not isinstance(operation, Mapping):
+                raise NeonProvisioningError("Neon password reset operation is malformed.")
+            safe_operations.append({"id": operation.get("id")})
+        return {"role": safe_role, "operations": safe_operations}
+
+    async def get_connection_uri(
+        self, *, project_id: str, branch_id: str, database_name: str, role_name: str,
+    ) -> str:
+        from urllib.parse import quote
+
+        for value, pattern, field in (
+            (project_id, r"[a-z0-9-]{1,60}", "project_id"),
+            (branch_id, r"br-[a-z0-9-]{1,60}", "branch_id"),
+            (database_name, r"[a-z][a-z0-9_]{0,62}", "database_name"),
+            (role_name, r"[a-z][a-z0-9_]{0,62}", "role_name"),
+        ):
+            if not isinstance(value, str) or not re.fullmatch(pattern, value):
+                raise ValueError(f"{field} is invalid.")
+        path = f"/projects/{quote(project_id, safe='')}/connection_uri"
+        status, body = await self._request(
+            "GET",
+            path,
+            params={"branch_id": branch_id, "database_name": database_name, "role_name": role_name},
+        )
+        if status != 200:
+            raise NeonProvisioningError(
+                f"Neon connection URI lookup failed (HTTP {status})."
+            )
+        uri = body.get("uri", body.get("connection_uri"))
+        if not isinstance(uri, str) or not uri or len(uri) > 8192:
+            raise NeonProvisioningError("Neon connection URI response is malformed.")
+        return uri
