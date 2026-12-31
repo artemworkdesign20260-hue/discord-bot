@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 from typing import Any, Mapping
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qsl, unquote, urlsplit
 
 
 async def _create_pool(**kwargs: Any) -> Any:
@@ -35,14 +35,21 @@ class NeonOwnerSqlSession:
             raise ValueError("The SQL command timeout is outside the permitted range.")
         try:
             parsed = urlsplit(connection_uri)
+            query_pairs = parse_qsl(parsed.query, keep_blank_values=True, strict_parsing=True)
+            query_values = dict(query_pairs)
+            query_keys = [key for key, _ in query_pairs]
             identity_ok = (
                 parsed.scheme in {"postgres", "postgresql"}
                 and parsed.hostname == expected_hostname
+                and parsed.port in (None, 5432)
+                and parsed.fragment == ""
                 and unquote(parsed.path.lstrip("/")) == expected_database
                 and unquote(parsed.username or "") == expected_owner_role
                 and bool(parsed.password)
-                and parsed.query
-                and "sslmode=require" in parsed.query.split("&")
+                and query_values.get("sslmode") == "require"
+                and set(query_values).issubset({"sslmode", "channel_binding"})
+                and query_values.get("channel_binding", "require") == "require"
+                and len(query_keys) == len(set(query_keys))
             )
         except (ValueError, UnicodeError):
             identity_ok = False
