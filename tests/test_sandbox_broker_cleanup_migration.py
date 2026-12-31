@@ -49,6 +49,30 @@ class SandboxBrokerCleanupMigrationTests(unittest.TestCase):
         self.assertIn("sandbox_broker_supervisor", preflight[1])
         self.assertIn("to_regclass('public.sandbox_broker_jobs')", preflight[1])
 
+    def test_cleanup_claim_returns_bounded_metadata_without_lease_secret(self):
+        claim = self.sql.split("AS $claim_cleanup$", 2)[1].split("$claim_cleanup$;", 2)[0]
+        for field in (
+            "'job_id'",
+            "'tenant_id'",
+            "'outcome_candidate'",
+            "'revision'",
+            "'cleanup_attempt_count'",
+            "'cleanup_revision'",
+            "'cleanup_lease_expires_at'",
+            "'cleanup_lease_deadline_at'",
+        ):
+            self.assertIn(field, claim)
+        self.assertNotIn("'cleanup_lease_token_hash'", claim)
+        self.assertNotIn("'discord_token'", claim)
+        self.assertNotIn("'render_api_key'", claim)
+
+    def test_cleanup_claim_uses_one_atomic_skip_locked_claim(self):
+        claim = self.sql.split("AS $claim_cleanup$", 2)[1].split("$claim_cleanup$;", 2)[0]
+        self.assertEqual(claim.count("FOR UPDATE SKIP LOCKED"), 1)
+        self.assertIn("cleanup_attempt_count < cleanup_attempt_limit", claim)
+        self.assertIn("cleanup_lease_expires_at <= clock_timestamp()", claim)
+        self.assertIn("cleanup_revision = cleanup_revision + 1", claim)
+
     def test_cleanup_functions_use_hardened_definer_context(self):
         for function_name in (
             "sandbox_broker_claim_cleanup",
