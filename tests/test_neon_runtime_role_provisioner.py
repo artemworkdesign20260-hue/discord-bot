@@ -5,6 +5,7 @@ from neon_runtime_role_provisioner import (
     NeonRuntimeRoleError,
     provision_neon_runtime_role,
 )
+from neon_tenant_provisioner import NeonProvisioningReconciliationRequired
 
 
 PROJECT_ID = "project-921"
@@ -36,6 +37,7 @@ class NeonRuntimeRoleProvisionerTests(IsolatedAsyncioTestCase):
         get_connection_uri = AsyncMock(return_value=URI)
         verify_connection = AsyncMock(return_value=True)
         deliver_connection_uri = AsyncMock(return_value=True)
+        mark_reset_intent = AsyncMock(return_value=True)
         callbacks = {
             "execute_sql": execute_sql,
             "create_role": create_role,
@@ -46,6 +48,7 @@ class NeonRuntimeRoleProvisionerTests(IsolatedAsyncioTestCase):
             "get_connection_uri": get_connection_uri,
             "verify_connection": verify_connection,
             "deliver_connection_uri": deliver_connection_uri,
+            "mark_reset_intent": mark_reset_intent,
         }
         return callbacks
 
@@ -158,7 +161,7 @@ class NeonRuntimeRoleProvisionerTests(IsolatedAsyncioTestCase):
             "role": {"name": "another_tenant_role"},
             "operations": [{"id": OPERATION_ID}],
         }
-        with self.assertRaises(NeonRuntimeRoleError):
+        with self.assertRaises(NeonProvisioningReconciliationRequired):
             await self.provision(callbacks)
         sql = [call.args[0] for call in callbacks["execute_sql"].await_args_list]
         self.assertFalse(any(statement.endswith(" LOGIN") for statement in sql))
@@ -177,7 +180,7 @@ class NeonRuntimeRoleProvisionerTests(IsolatedAsyncioTestCase):
         callbacks["reset_password"].return_value = {
             "operations": [{"id": "not-a-uuid"}]
         }
-        with self.assertRaises(NeonRuntimeRoleError):
+        with self.assertRaises(NeonProvisioningReconciliationRequired):
             await self.provision(callbacks)
         sql = [call.args[0] for call in callbacks["execute_sql"].await_args_list]
         self.assertFalse(any(statement.endswith(" LOGIN") for statement in sql))
@@ -187,14 +190,15 @@ class NeonRuntimeRoleProvisionerTests(IsolatedAsyncioTestCase):
     async def test_unpersisted_operation_ids_fail_before_waiting(self):
         callbacks = self.make_callbacks()
         callbacks["persist_operation_ids"].return_value = False
-        with self.assertRaises(NeonRuntimeRoleError):
+        with self.assertRaises(NeonProvisioningReconciliationRequired):
             await self.provision(callbacks)
         callbacks["wait_for_operations"].assert_not_awaited()
         callbacks["get_connection_uri"].assert_not_awaited()
         callbacks["deliver_connection_uri"].assert_not_awaited()
 
-    async def test_retry_rotates_again_and_persists_new_operations_before_wait(self):
+    async def test_durable_reset_intent_prevents_second_password_reset(self):
         callbacks = self.make_callbacks()
+        callbacks["mark_reset_intent"].side_effect = [True, False]
         first_id = OPERATION_ID
         second_id = "22345678-1234-4234-8234-123456789abc"
         callbacks["inspect_role"].return_value = {
@@ -220,30 +224,22 @@ class NeonRuntimeRoleProvisionerTests(IsolatedAsyncioTestCase):
             return result
 
         callbacks["wait_for_operations"] = AsyncMock(side_effect=wait)
-        with self.assertRaises(NeonRuntimeRoleError):
+        with self.assertRaises(NeonProvisioningReconciliationRequired):
             await self.provision(callbacks)
 
-        # The first attempt leaves the role NOLOGIN. A fresh worker reconciles
-        # that state, rotates again, appends the new operation ID, then waits.
-        result = await self.provision(callbacks)
-        self.assertEqual(result.role_name, ROLE_NAME)
-        self.assertEqual(
-            sequence,
-            [
-                ("persist", (first_id,)),
-                ("wait", (first_id,)),
-                ("persist", (second_id,)),
-                ("wait", (second_id,)),
-            ],
-        )
-        self.assertEqual(callbacks["reset_password"].await_count, 2)
-        self.assertEqual(callbacks["persist_operation_ids"].await_count, 2)
-        self.assertEqual(callbacks["wait_for_operations"].await_count, 2)
+        # The durable intent is single-use: a later worker cannot send a
+        # second reset POST until the uncertain first attempt is reconciled.
+        with self.assertRaises(NeonProvisioningReconciliationRequired):
+            await self.provision(callbacks)
+        self.assertEqual(sequence, [("persist", (first_id,)), ("wait", (first_id,))])
+        self.assertEqual(callbacks["reset_password"].await_count, 1)
+        self.assertEqual(callbacks["persist_operation_ids"].await_count, 1)
+        self.assertEqual(callbacks["wait_for_operations"].await_count, 1)
 
     async def test_failed_database_smoke_test_disables_login_and_skips_delivery(self):
         callbacks = self.make_callbacks()
         callbacks["verify_connection"].return_value = False
-        with self.assertRaises(NeonRuntimeRoleError):
+        with self.assertRaises(NeonProvisioningReconciliationRequired):
             await self.provision(callbacks)
         sql = [call.args[0] for call in callbacks["execute_sql"].await_args_list]
         self.assertEqual(sql[-1], 'ALTER ROLE "grox_runtime_921" NOLOGIN')
@@ -252,7 +248,7 @@ class NeonRuntimeRoleProvisionerTests(IsolatedAsyncioTestCase):
     async def test_failed_render_delivery_disables_login(self):
         callbacks = self.make_callbacks()
         callbacks["deliver_connection_uri"].return_value = False
-        with self.assertRaises(NeonRuntimeRoleError):
+        with self.assertRaises(NeonProvisioningReconciliationRequired):
             await self.provision(callbacks)
         sql = [call.args[0] for call in callbacks["execute_sql"].await_args_list]
         self.assertEqual(sql[-1], 'ALTER ROLE "grox_runtime_921" NOLOGIN')
@@ -267,7 +263,7 @@ class NeonRuntimeRoleProvisionerTests(IsolatedAsyncioTestCase):
                 raise TimeoutError("simulated lost response")
 
         callbacks["execute_sql"] = AsyncMock(side_effect=execute_with_ambiguous_login)
-        with self.assertRaises(NeonRuntimeRoleError):
+        with self.assertRaises(NeonProvisioningReconciliationRequired):
             await self.provision(callbacks)
         sql = [call.args[0] for call in original_execute.await_args_list]
         self.assertEqual(sql[-1], 'ALTER ROLE "grox_runtime_921" NOLOGIN')
@@ -280,7 +276,7 @@ class NeonRuntimeRoleProvisionerTests(IsolatedAsyncioTestCase):
         ):
             callbacks = self.make_callbacks()
             callbacks["get_connection_uri"].return_value = uri
-            with self.subTest(uri=uri), self.assertRaises(NeonRuntimeRoleError):
+            with self.subTest(uri=uri), self.assertRaises(NeonProvisioningReconciliationRequired):
                 await self.provision(callbacks)
             sql = [call.args[0] for call in callbacks["execute_sql"].await_args_list]
             self.assertEqual(sql[-1], 'ALTER ROLE "grox_runtime_921" NOLOGIN')
@@ -292,7 +288,7 @@ class NeonRuntimeRoleProvisionerTests(IsolatedAsyncioTestCase):
         callbacks["get_connection_uri"].return_value = (
             "postgresql://neondb_owner:secret@ep-example.neon.tech/neondb"
         )
-        with self.assertRaises(NeonRuntimeRoleError):
+        with self.assertRaises(NeonProvisioningReconciliationRequired):
             await self.provision(callbacks)
         sql = [call.args[0] for call in callbacks["execute_sql"].await_args_list]
         self.assertEqual(sql[-1], 'ALTER ROLE "grox_runtime_921" NOLOGIN')
