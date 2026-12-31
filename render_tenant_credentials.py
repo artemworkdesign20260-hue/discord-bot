@@ -14,6 +14,35 @@ from render_deploy import render_service_matches_request
 
 
 API_BASE_URL = "https://api.render.com/v1"
+ResponseBody = Mapping[str, Any] | list[Any]
+RequestJson = Callable[..., Awaitable[tuple[int, ResponseBody]]]
+
+
+class RenderTenantCredentialError(RuntimeError):
+    """Safe-to-display error without credentials or Render response bodies."""
+
+
+def _valid_neon_uri(
+    uri: str, *, role_name: str, database_name: str, expected_hostname: str
+) -> bool:
+    if not isinstance(uri, str) or not 1 <= len(uri) <= 8192:
+        return False
+    try:
+        parsed = urlsplit(uri)
+        query = parse_qs(parsed.query)
+        return (
+            parsed.scheme in {"postgres", "postgresql"}
+            and bool(parsed.hostname)
+            and parsed.hostname == expected_hostname
+            and unquote(parsed.username or "") == role_name
+            and bool(parsed.password)
+            and unquote(parsed.path.lstrip("/")) == database_name
+            and query.get("sslmode") == ["require"]
+        )
+    except (ValueError, UnicodeError):
+        return False
+
+
 async def _read_direct_database_url(
     request_json: RequestJson,
     *,
@@ -23,7 +52,7 @@ async def _read_direct_database_url(
     """Read only DATABASE_URL; never retrieve unrelated service secrets."""
     status, body = await request_json(
         "GET",
-        f"{API_BASE_URL}/services/{service_id}/env-vars/DATABASE_URL",
+        f"{API_BASE_URL}/services/{quote(service_id, safe='')}/env-vars/DATABASE_URL",
         headers=headers,
         params={},
         payload=None,
@@ -97,7 +126,12 @@ async def store_tenant_database_url_in_render(
         raise ValueError("Expected Neon endpoint hostname is invalid.")
     if not callable(request_json):
         raise TypeError("request_json must be callable.")
-    if not _valid_neon_uri(database_url, role_name=role_name, database_name=database_name, expected_hostname=expected_hostname):
+    if not _valid_neon_uri(
+        database_url,
+        role_name=role_name,
+        database_name=database_name,
+        expected_hostname=expected_hostname,
+    ):
         raise ValueError("DATABASE_URL does not match the expected Neon tenant identity.")
 
     headers = {
@@ -106,6 +140,7 @@ async def store_tenant_database_url_in_render(
         "Content-Type": "application/json",
     }
     service_url = f"{API_BASE_URL}/services/{quote(service_id, safe='')}"
+    env_url = f"{API_BASE_URL}/services/{quote(service_id, safe='')}/env-vars/DATABASE_URL"
     try:
         status, service_body = await request_json(
             "GET", service_url, headers=headers, params={}, payload=None
@@ -141,7 +176,6 @@ async def store_tenant_database_url_in_render(
                 "Render service already has a different DATABASE_URL; manual reconciliation is required."
             )
 
-        env_url = f"{API_BASE_URL}/services/{quote(service_id, safe='')}/env-vars/DATABASE_URL"
         try:
             update_status, _ = await request_json(
                 "PUT",
@@ -156,8 +190,7 @@ async def store_tenant_database_url_in_render(
         if update_status == 200:
             return True
 
-        # PUT is idempotent, but do not blindly repeat it after an uncertain
-        # response. Read the direct env var and accept only an exact match.
+        # Do not repeat an uncertain PUT. Read only the one requested variable.
         if update_status is None or update_status in {408, 409, 423, 429} or update_status >= 500:
             try:
                 reconciled = await _read_direct_database_url(
