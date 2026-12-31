@@ -198,6 +198,10 @@ async def store_tenant_database_url_in_render(
             request_json, service_id=service_id, headers=headers
         )
         if existing == database_url:
+            if await ensure_live_lease() is not True:
+                raise RenderTenantCredentialError(
+                    "Tenant credential lease was lost while reconciling the existing Render secret."
+                )
             return True
         if existing is not None:
             raise RenderTenantCredentialError(
@@ -225,6 +229,13 @@ async def store_tenant_database_url_in_render(
             update_status = None
 
         if update_status == 200:
+            # The provider may have accepted the write near lease expiry.
+            # Do not report a successful handoff to a worker that no longer
+            # owns the tenant lease.
+            if await ensure_live_lease() is not True:
+                raise RenderTenantCredentialError(
+                    "Tenant credential lease was lost after Render secret delivery; reconcile before continuing."
+                )
             return True
 
         # PUT is idempotent, but do not blindly repeat it after an uncertain
@@ -237,6 +248,10 @@ async def store_tenant_database_url_in_render(
             except Exception:
                 reconciled = None
             if reconciled == database_url:
+                if await ensure_live_lease() is not True:
+                    raise RenderTenantCredentialError(
+                        "Tenant credential lease was lost while reconciling the Render secret update."
+                    )
                 return True
             raise RenderTenantCredentialError(
                 "Render credential update outcome is unresolved; no second update was sent."
