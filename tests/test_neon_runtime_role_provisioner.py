@@ -92,6 +92,9 @@ class NeonRuntimeRoleProvisionerTests(IsolatedAsyncioTestCase):
         self.assertIn("ALTER DEFAULT PRIVILEGES FOR ROLE", sql[5])
         self.assertEqual(sql[6], 'ALTER ROLE "grox_runtime_921" LOGIN')
 
+        callbacks["mark_reset_intent"].assert_awaited_once_with(
+            project_id=PROJECT_ID, branch_id=BRANCH_ID, role_name=ROLE_NAME,
+        )
         callbacks["persist_operation_ids"].assert_awaited_once_with(
             project_id=PROJECT_ID, branch_id=BRANCH_ID, role_name=ROLE_NAME,
             operation_ids=(OPERATION_ID,),
@@ -154,6 +157,15 @@ class NeonRuntimeRoleProvisionerTests(IsolatedAsyncioTestCase):
         callbacks["execute_sql"].assert_not_awaited()
         callbacks["create_role"].assert_not_awaited()
         callbacks["reset_password"].assert_not_awaited()
+
+    async def test_missing_durable_reset_intent_blocks_password_reset(self):
+        callbacks = self.make_callbacks()
+        callbacks["mark_reset_intent"].return_value = False
+        with self.assertRaises(NeonProvisioningReconciliationRequired):
+            await self.provision(callbacks)
+        callbacks["mark_reset_intent"].assert_awaited_once()
+        callbacks["reset_password"].assert_not_awaited()
+        callbacks["persist_operation_ids"].assert_not_awaited()
 
     async def test_unexpected_neon_reset_role_identity_fails_before_login(self):
         callbacks = self.make_callbacks()
