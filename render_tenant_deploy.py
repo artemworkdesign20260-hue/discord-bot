@@ -68,6 +68,124 @@ async def _reconcile_deploy(
     return matches[0] if len(matches) == 1 else None
 
 
+def _utc_datetime(value: Any) -> datetime | None:
+    if isinstance(value, datetime):
+        parsed = value
+    elif isinstance(value, str):
+        try:
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    else:
+        return None
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        return None
+    return parsed.astimezone(timezone.utc)
+
+
+async def reconcile_tenant_deploy(
+    *,
+    api_key: str,
+    service_id: str,
+    commit_id: str,
+    intent_at: datetime | str,
+    request_json: RequestJson,
+    persist_deploy_id: PersistDeployId,
+    page_limit: int = 100,
+    max_pages: int = 3,
+) -> str:
+    """Recover a deploy after a worker crash using read-only, paginated API calls."""
+    if not isinstance(api_key, str) or not api_key.strip():
+        raise ValueError("RENDER_API_KEY is required.")
+    if not _service_id(service_id) or not _commit_id(commit_id):
+        raise ValueError("Render service ID or Git commit SHA is invalid.")
+    if not callable(request_json) or not callable(persist_deploy_id):
+        raise TypeError("Render reconciliation callbacks must be callable.")
+    intent_time = _utc_datetime(intent_at)
+    if intent_time is None:
+        raise RenderTenantDeployReconciliationRequired(
+            "Persisted deploy intent timestamp is missing or invalid."
+        )
+    if isinstance(page_limit, bool) or page_limit != 100:
+        raise ValueError("Render reconciliation page size must be 100.")
+    if isinstance(max_pages, bool) or not isinstance(max_pages, int) or not 1 <= max_pages <= 3:
+        raise ValueError("Render reconciliation page bound must be between 1 and 3.")
+
+    headers = {"Authorization": f"Bearer {api_key}", "Accept": "application/json"}
+    url = f"{API_BASE_URL}/services/{quote(service_id, safe='')}/deploys"
+    created_after = intent_time.isoformat(timespec="microseconds").replace("+00:00", "Z")
+    cursor = None
+    seen_cursors: set[str] = set()
+    matches: dict[str, Mapping[str, Any]] = {}
+
+    for page_number in range(max_pages):
+        params: dict[str, Any] = {"createdAfter": created_after, "limit": page_limit}
+        if cursor is not None:
+            params["cursor"] = cursor
+        try:
+            status, body = await request_json(
+                "GET", url, headers=headers, params=params, payload=None
+            )
+        except Exception:
+            raise RenderTenantDeployReconciliationRequired(
+                "Render deploy list could not be read safely."
+            ) from None
+        if status != 200 or not isinstance(body, list) or len(body) > page_limit:
+            raise RenderTenantDeployReconciliationRequired(
+                "Render deploy list returned an invalid response."
+            )
+
+        for row in body:
+            deploy = _deploy_object(row)
+            if not deploy:
+                continue
+            commit = deploy.get("commit")
+            deploy_commit_id = commit.get("id") if isinstance(commit, Mapping) else None
+            if deploy_commit_id != commit_id or deploy.get("trigger") != "api":
+                continue
+            created_at = _utc_datetime(deploy.get("createdAt"))
+            deploy_id = deploy.get("id")
+            if (
+                created_at is None
+                or created_at < intent_time
+                or not isinstance(deploy_id, str)
+                or re.fullmatch(r"dep-[A-Za-z0-9-]{8,100}", deploy_id) is None
+            ):
+                continue
+            matches[deploy_id] = deploy
+            if len(matches) > 1:
+                raise RenderTenantDeployReconciliationRequired(
+                    "Multiple Render deploys match the persisted intent; manual reconciliation is required."
+                )
+
+        if len(body) < page_limit:
+            break
+        next_cursor = body[-1].get("cursor") if body and isinstance(body[-1], Mapping) else None
+        if not isinstance(next_cursor, str) or not next_cursor or next_cursor in seen_cursors:
+            raise RenderTenantDeployReconciliationRequired(
+                "Render deploy pagination cursor is missing or repeated."
+            )
+        seen_cursors.add(next_cursor)
+        cursor = next_cursor
+    else:
+        raise RenderTenantDeployReconciliationRequired(
+            "Render deploy reconciliation reached its page limit without proving the full result set."
+        )
+
+    if len(matches) != 1:
+        raise RenderTenantDeployReconciliationRequired(
+            "No unique Render deploy matches the persisted intent; no new deploy was sent."
+        )
+    deploy_id = next(iter(matches))
+    if await persist_deploy_id(
+        deploy_id=deploy_id, service_id=service_id, commit_id=commit_id
+    ) is not True:
+        raise RenderTenantDeployReconciliationRequired(
+            "Recovered Render deploy identity could not be durably persisted."
+        )
+    return deploy_id
+
+
 async def trigger_tenant_deploy(
     *,
     api_key: str,
