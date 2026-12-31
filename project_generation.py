@@ -574,14 +574,19 @@ os.getenv("DISCORD_TOKEN").
             if not isinstance(raw_continuation, str) or not raw_continuation.strip():
                 errors = [f"{code_provider_name} не повернув продовження обрізаного main.py."]
                 break
-            # Preserve leading spaces: a continuation can begin inside an
-            # indented Python block. Strip only optional Markdown fence lines.
-            continuation_lines = raw_continuation.splitlines()
+            # A continuation is an exact suffix: it may begin mid-line or
+            # with a newline/indentation. Preserve every character and strip
+            # only standalone Markdown fence lines if the model ignored the prompt.
+            continuation_lines = raw_continuation.splitlines(keepends=True)
             if continuation_lines and continuation_lines[0].strip().startswith(chr(96) * 3):
                 continuation_lines = continuation_lines[1:]
             if continuation_lines and continuation_lines[-1].strip() == chr(96) * 3:
                 continuation_lines = continuation_lines[:-1]
-            source += "\n" + "\n".join(continuation_lines)
+            continuation = "".join(continuation_lines)
+            if not continuation:
+                errors = [f"{code_provider_name} повернув порожній фрагмент продовження main.py."]
+                break
+            source += continuation
 
         if result.get("finish_reason") == "length":
             errors = [
