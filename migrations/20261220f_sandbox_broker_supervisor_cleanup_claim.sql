@@ -235,15 +235,33 @@ BEGIN
             USING ERRCODE = '22023';
     END IF;
 
-    -- If the supervisor crashed during the final permitted attempt,
-    -- quarantine the job once its lease expires instead of leaving it
-    -- silently ineligible for another claim.
+    -- An expired lease may belong to a supervisor whose provider-side
+    -- delete request is still in flight. A DB fencing token cannot cancel
+    -- that request, so never issue another cleanup attempt automatically.
+    -- Quarantine every expired leased job for exact-resource reconciliation.
     UPDATE public.sandbox_broker_jobs
-    SET cleanup_manual_review_required = TRUE,
+    SET state = 'NEEDS_RECONCILIATION',
+        cleanup_manual_review_required = TRUE,
         cleanup_lease_owner = NULL,
         cleanup_lease_token_hash = NULL,
         cleanup_lease_expires_at = NULL,
         cleanup_lease_deadline_at = NULL,
+        cleanup_last_error_code = COALESCE(
+            cleanup_last_error_code, 'CLEANUP_LEASE_EXPIRED_REQUIRES_RECONCILIATION'
+        ),
+        last_error_code = COALESCE(
+            last_error_code, 'CLEANUP_LEASE_EXPIRED_REQUIRES_RECONCILIATION'
+        ),
+        cleanup_revision = cleanup_revision + 1,
+        updated_at = clock_timestamp()
+    WHERE state = 'CLEANUP_PENDING'
+      AND cleanup_lease_owner IS NOT NULL
+      AND cleanup_lease_expires_at <= clock_timestamp()
+      AND cleanup_manual_review_required = FALSE;
+
+    -- Jobs that exhausted attempts without an active lease are also quarantined.
+    UPDATE public.sandbox_broker_jobs
+    SET cleanup_manual_review_required = TRUE,
         cleanup_last_error_code = COALESCE(
             cleanup_last_error_code, 'ATTEMPTS_EXHAUSTED'
         ),
@@ -252,10 +270,7 @@ BEGIN
     WHERE state = 'CLEANUP_PENDING'
       AND cleanup_attempt_count >= cleanup_attempt_limit
       AND cleanup_manual_review_required = FALSE
-      AND (
-          cleanup_lease_expires_at IS NULL
-          OR cleanup_lease_expires_at <= clock_timestamp()
-      );
+      AND cleanup_lease_owner IS NULL;
 
     SELECT job_id
     INTO selected_job
@@ -264,10 +279,8 @@ BEGIN
       AND cleanup_next_attempt_at <= clock_timestamp()
       AND cleanup_manual_review_required = FALSE
       AND cleanup_attempt_count < cleanup_attempt_limit
-      AND (
-          cleanup_lease_expires_at IS NULL
-          OR cleanup_lease_expires_at <= clock_timestamp()
-      )
+      AND cleanup_lease_owner IS NULL
+      AND cleanup_lease_expires_at IS NULL
     ORDER BY cleanup_next_attempt_at ASC, job_id ASC
     LIMIT 1
     FOR UPDATE SKIP LOCKED;
