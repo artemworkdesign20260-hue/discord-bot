@@ -127,13 +127,6 @@ async def provision_tenant_runtime_credentials(
         raise TypeError(
             "Tenant credential stage requires a verified owner URI, database identity, schema, and Render delivery callback."
         )
-    owner_session = NeonOwnerSqlSession(
-        connection_uri=owner_uri,
-        expected_hostname=owner_hostname,
-        expected_database=database_name,
-        expected_owner_role=owner_role,
-    )
-
     async def persist_operation_ids(*, operation_ids: tuple[str, ...], **_identity: Any) -> bool:
         async with pool.acquire() as connection:
             return await persist_tenant_credential_operation_ids(
@@ -163,6 +156,12 @@ async def provision_tenant_runtime_credentials(
     )
     lease_released = False
     try:
+        owner_session = NeonOwnerSqlSession(
+            connection_uri=owner_uri,
+            expected_hostname=owner_hostname,
+            expected_database=database_name,
+            expected_owner_role=owner_role,
+        )
         async with owner_session as owner_sql:
             kwargs["execute_sql"] = owner_sql.execute_sql
             kwargs["inspect_role"] = owner_sql.inspect_role
