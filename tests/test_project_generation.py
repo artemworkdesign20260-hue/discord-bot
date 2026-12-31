@@ -159,7 +159,7 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
             },
             {
                 "content": (
-                    "@bot.event\n"
+                    "\n@bot.event\n"
                     "async def on_ready():\n"
                     "    print('ready')"
                 ),
@@ -432,8 +432,8 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
     async def test_gemini_multiple_continuations_preserve_leading_indentation(self):
         responses = [
             {"content": "import asyncio\nasync def main():", "finish_reason": "length"},
-            {"content": "    print('middle')", "finish_reason": "length"},
-            {"content": "if __name__ == '__main__':\n    asyncio.run(main())", "finish_reason": "stop"},
+            {"content": "\n    print('middle')", "finish_reason": "length"},
+            {"content": "\nif __name__ == '__main__':\n    asyncio.run(main())", "finish_reason": "stop"},
         ]
         prompts = []
         reviewed = []
@@ -463,6 +463,43 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("\n    print('middle')", files["main.py"])
         self.assertIn("asyncio.run(main())", files["main.py"])
         self.assertEqual(len(reviewed), 1)
+
+
+    async def test_gemini_continuation_can_resume_mid_python_expression(self):
+        responses = [
+            {
+                "content": (
+                    "import discord\n"
+                    "from discord.ext import commands\n"
+                    "bot = commands.Bot(command_prefix="
+                ),
+                "finish_reason": "length",
+            },
+            {
+                "content": "'!', intents=discord.Intents.default())",
+                "finish_reason": "stop",
+            },
+        ]
+
+        async def fake_gemini(prompt, max_output_tokens, return_metadata):
+            return responses.pop(0)
+
+        files = await generate_discord_project(
+            client_task="Створи Discord-бота з продовженням посеред рядка.",
+            groq_request=lambda *args, **kwargs: None,
+            planning_request=_fake_plan,
+            code_request=fake_gemini,
+            review_request=lambda **kwargs: {"approved": True, "issues": []},
+            validate_project=lambda files, **kwargs: [],
+            bot2=False,
+            special_requirements="",
+            max_task_length=5000,
+        )
+
+        self.assertIn(
+            "bot = commands.Bot(command_prefix='!', intents=discord.Intents.default())",
+            files["main.py"],
+        )
 
 
     async def test_repeated_gemini_truncation_never_reaches_validation_or_review(self):
