@@ -52,6 +52,9 @@ class SandboxBrokerJobApiMigrationTests(unittest.TestCase):
         self.assertLess(self.sql.index("DO $deadline_column$"), self.sql.index("ALTER TABLE public.sandbox_broker_jobs"))
         self.assertIn("AND EXISTS (SELECT 1 FROM public.sandbox_broker_jobs)", self.sql)
         self.assertIn("artifact_ref", enqueue)
+        self.assertIn("COALESCE(p_tenant_id, '')", enqueue)
+        self.assertIn("existing_job.tenant_id <> p_tenant_id", enqueue)
+        self.assertIn("tenant_id <> p_tenant_id", enqueue)
 
     def test_claim_is_atomic_and_excludes_expired_or_exhausted_jobs(self):
         claim = self.sql.split("AS $claim$", 1)[1].split("$claim$;", 1)[0]
