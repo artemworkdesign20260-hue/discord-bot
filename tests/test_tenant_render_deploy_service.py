@@ -130,11 +130,20 @@ class TenantRenderDeployServiceTests(unittest.IsolatedAsyncioTestCase):
             "render_deploy_attempted_at": datetime.now(timezone.utc),
             "render_deploy_intended_commit_sha": COMMIT,
         })
+
+        async def recover_exact_deploy(**kwargs):
+            self.assertEqual(kwargs["commit_id"], COMMIT)
+            self.assertEqual(kwargs["service_id"], SERVICE_ID)
+            self.assertTrue(await kwargs["persist_deploy_id"](
+                deploy_id=DEPLOY_ID, service_id=SERVICE_ID, commit_id=COMMIT
+            ))
+            return DEPLOY_ID
+
         with (
             patch.object(service, "ensure_tenant_record", new=AsyncMock(return_value={"status": "credential_ready"})),
             patch.object(service, "claim_tenant_lease", new=AsyncMock(return_value=self.claim)),
             patch.object(service, "persist_tenant_render_deploy_id", new=AsyncMock(return_value=True)) as persist,
-            patch.object(service, "reconcile_tenant_deploy", new=AsyncMock(return_value=DEPLOY_ID)) as recover,
+            patch.object(service, "reconcile_tenant_deploy", new=AsyncMock(side_effect=recover_exact_deploy)) as recover,
             patch.object(service, "mark_tenant_ready", new=AsyncMock(return_value=True)) as ready,
             patch.object(service, "release_tenant_lease", new=AsyncMock(return_value=True)) as release,
             patch.object(service, "trigger_tenant_deploy", new=AsyncMock()) as trigger,
