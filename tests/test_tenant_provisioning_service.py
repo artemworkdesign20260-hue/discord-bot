@@ -83,6 +83,7 @@ class TenantProvisioningServiceTests(unittest.IsolatedAsyncioTestCase):
 
         async def fake_role_provisioner(**kwargs):
             observed.update(kwargs)
+            self.assertTrue(await kwargs["ensure_live_lease"]())
             self.assertTrue(await kwargs["mark_reset_intent"](
                 project_id="project-921", branch_id="br-main",
                 role_name="grox_runtime_921",
@@ -103,6 +104,7 @@ class TenantProvisioningServiceTests(unittest.IsolatedAsyncioTestCase):
             patch("tenant_provisioning_service.persist_tenant_credential_operation_ids", new=AsyncMock(return_value=True)) as persist_ops,
             patch("tenant_provisioning_service.mark_tenant_credential_reset_intent", new=AsyncMock(return_value=True)) as reset_intent,
             patch("tenant_provisioning_service.mark_tenant_credential_ready", new=AsyncMock(return_value=True)) as mark_ready,
+            patch("tenant_provisioning_service.renew_tenant_lease", new=AsyncMock(return_value=True)) as renew,
             patch("tenant_provisioning_service.release_tenant_lease", new=AsyncMock(return_value=True)) as release,
             patch("tenant_provisioning_service.provision_neon_runtime_role", new=AsyncMock(side_effect=fake_role_provisioner)),
             patch("tenant_provisioning_service.NeonOwnerSqlSession", return_value=AsyncContext(FakeOwnerSql())),
@@ -133,6 +135,7 @@ class TenantProvisioningServiceTests(unittest.IsolatedAsyncioTestCase):
         reset_intent.assert_awaited_once()
         persist_ops.assert_awaited_once()
         mark_ready.assert_awaited_once()
+        self.assertEqual(renew.await_count, 2)
         release.assert_not_awaited()
 
     async def test_runtime_credential_stage_reconciles_existing_reset_intent_without_provider_call(self):
