@@ -295,8 +295,8 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
             "Не видаляй і не спрощуй функціональність",
             generation_prompts[1],
         )
-        self.assertIn("\\nЦЕ СПРОБА ВИПРАВЛЕННЯ", generation_prompts[1])
-        self.assertIn("\\nКОНКРЕТНІ ПОМИЛКИ, ЯКІ ПОТРІБНО ВИПРАВИТИ:", generation_prompts[1])
+        self.assertIn("\nЦЕ СПРОБА ВИПРАВЛЕННЯ", generation_prompts[1])
+        self.assertIn("\nКОНКРЕТНІ ПОМИЛКИ, ЯКІ ПОТРІБНО ВИПРАВИТИ:", generation_prompts[1])
         self.assertIn("DISCORD_TOKEN = None", reviewed_sources[0])
         self.assertIn("os.getenv('DISCORD_TOKEN')", reviewed_sources[1])
         self.assertIn("os.getenv('DISCORD_TOKEN')", files["main.py"])
