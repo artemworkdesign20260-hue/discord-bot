@@ -112,12 +112,14 @@ class QATerminalResult:
                 raise ValueError(f"QA result field must be boolean: {field}.")
         if value["status"] == "PASSED":
             for field in (
-                "worker_isolation_confirmed", "checks_passed", "health_check_passed",
+                "worker_isolation_confirmed", "checks_passed",
+                "health_check_passed", "cleanup_succeeded",
             ):
                 if value[field] is not True:
                     raise ValueError(f"PASSED requires {field}.")
-        if value["cleanup_succeeded"] is not True:
-            raise ValueError("A terminal QA result requires cleanup_succeeded confirmation.")
+        # Failure results must remain reportable when cleanup itself fails.
+        # The orchestrator can record the failure, but only PASSED is eligible
+        # for publication and PASSED always requires positive cleanup proof.
         return cls(**dict(value))
 
     def to_mapping(self) -> dict:
