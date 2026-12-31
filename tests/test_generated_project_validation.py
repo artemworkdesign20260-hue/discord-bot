@@ -285,7 +285,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         if database_driver == "asyncpg":
             files["main.py"] = files["main.py"].replace(
                 "async def main():\n",
-                "async def main():\n    await connect_database()\n    await recover_incomplete_checkpoints()\n    recovery_task = asyncio.create_task(recover_checkpoint_loop())\n",
+                "async def main():\n    global pool\\n    pool = await connect_database()\n    await recover_incomplete_checkpoints()\n    recovery_task = asyncio.create_task(recover_checkpoint_loop())\n",
             )
             files["main.py"] = files["main.py"].replace(
                 '    await bot.start(os.getenv("DISCORD_TOKEN"))',
@@ -575,20 +575,20 @@ class GeneratedProjectValidationTests(unittest.TestCase):
 
     def test_bot2_rejects_discarded_database_pool_and_accepts_global_assignment(self):
         files = self.bot2_files("asyncpg")
-        errors = validate_generated_project(files, bot2=True, require_discord=True)
         message = "connect_database() не може повертати pool, який main() просто відкидає"
-        self.assertTrue(any(message in error for error in errors), msg=repr(errors))
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertFalse(any(message in error for error in errors), msg=repr(errors))
 
         files["main.py"] = files["main.py"].replace(
-            "async def main():\n"
-            "    await connect_database()\n",
-            "async def main():\n"
-            "    global pool\n"
-            "    pool = await connect_database()\n",
+            "async def main():\\n"
+            "    global pool\\n"
+            "    pool = await connect_database()\\n",
+            "async def main():\\n"
+            "    await connect_database()\\n",
             1,
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
-        self.assertFalse(any(message in error for error in errors), msg=repr(errors))
+        self.assertTrue(any(message in error for error in errors), msg=repr(errors))
 
     def test_bot2_rejects_sqlite_as_the_only_production_storage(self):
         errors = validate_generated_project(
