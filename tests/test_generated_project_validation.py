@@ -780,6 +780,8 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "custom.attrgetter('__dict__')\n",
             "attrgetter('__dict__')\n",
             "operator.attrgetter('__dict__')\n",
+            "operator.attrgetter('modules')\n",
+            "attrgetter('modules')\n",
         ):
             with self.subTest(source=source):
                 files = self.valid_files()
