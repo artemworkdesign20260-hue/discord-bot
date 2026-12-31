@@ -123,12 +123,19 @@ class NeonOwnerSqlSession:
                         COALESCE(role.rolbypassrls, FALSE) AS bypass_rls,
                         COALESCE(
                             ARRAY(
-                                SELECT granted.rolname
-                                FROM pg_auth_members AS membership
-                                JOIN pg_roles AS granted
-                                  ON granted.oid = membership.roleid
-                                WHERE membership.member = role.oid
-                                ORDER BY granted.rolname
+                                SELECT DISTINCT related.rolname
+                                FROM (
+                                    SELECT membership.roleid AS related_oid
+                                    FROM pg_auth_members AS membership
+                                    WHERE membership.member = role.oid
+                                    UNION ALL
+                                    SELECT membership.member AS related_oid
+                                    FROM pg_auth_members AS membership
+                                    WHERE membership.roleid = role.oid
+                                ) AS related_roles
+                                JOIN pg_roles AS related
+                                  ON related.oid = related_roles.related_oid
+                                ORDER BY related.rolname
                             ),
                             ARRAY[]::name[]
                         ) AS memberships
