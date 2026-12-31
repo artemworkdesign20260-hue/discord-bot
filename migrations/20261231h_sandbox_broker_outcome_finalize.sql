@@ -175,7 +175,7 @@ BEGIN
     checks_ok := candidate -> 'checks_passed' = 'true'::jsonb;
     health_ok := candidate -> 'health_check_passed' = 'true'::jsonb;
 
-    IF candidate_status NOT IN (
+    IF candidate_status IS NULL OR candidate_status NOT IN (
         'PASSED', 'FAILED', 'TIMED_OUT', 'UNSUPPORTED_DEPENDENCY', 'INFRA_ERROR'
     ) OR (candidate -> 'worker_isolation_confirmed' IS DISTINCT FROM 'true'::jsonb
           AND candidate -> 'worker_isolation_confirmed' IS DISTINCT FROM 'false'::jsonb)
