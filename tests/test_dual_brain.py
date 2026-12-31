@@ -132,6 +132,41 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("ВМІСТ ФАЙЛУ requirements.txt", prompts[3])
         self.assertFalse(any("README.md" in prompt for prompt in prompts))
 
+    async def test_project_structure_map_connects_imports_and_symbols_across_files(self):
+        from dual_brain import _project_structure_context
+
+        context = _project_structure_context({
+            "main.py": "from helper import run\\n\\ndef start():\\n    return run()\\n",
+            "helper.py": "def run():\\n    return True\\n",
+        })
+        self.assertIn("main.py", context)
+        self.assertIn("from helper import run", context)
+        self.assertIn("helper.py", context)
+        self.assertIn("definitions=[run]", context)
+
+    async def test_each_review_chunk_receives_cross_file_project_map(self):
+        prompts = []
+
+        async def fake_groq(prompt, max_output_tokens, return_metadata):
+            prompts.append(prompt)
+            return {"content": '{"approved": true, "issues": []}'}
+
+        await review_generated_project(
+            client_task="Create a Discord bot.",
+            files={
+                "main.py": "from helper import run\\n",
+                "helper.py": "def run():\\n    return True\\n",
+            },
+            bot2=False,
+            special_requirements="",
+            groq_request=fake_groq,
+        )
+        self.assertEqual(len(prompts), 2)
+        for prompt in prompts:
+            self.assertIn("КАРТА ВСЬОГО ПРОЄКТУ", prompt)
+            self.assertIn("from helper import run", prompt)
+            self.assertIn("definitions=[run]", prompt)
+
     async def test_structure_map_includes_calls_between_class_methods(self):
         from dual_brain import _python_structure_context
 
