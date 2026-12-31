@@ -79,6 +79,10 @@ def load_reconcile_function():
             "id": service["id"], "name": service.get("name", name),
             "url": service.get("url"),
         },
+        "render_service_page_cursor": lambda listed, page_limit=100: (
+            None if not listed or len(listed) < page_limit
+            else listed[-1]["cursor"]
+        ),
         "quote": __import__("urllib.parse", fromlist=["quote"]).quote,
     }
     exec(compile(ast.fix_missing_locations(module), str(source_path), "exec"), namespace)
@@ -109,7 +113,7 @@ class RenderReconciliationFlowTests(unittest.TestCase):
 
     def test_returns_none_when_no_exact_name_is_listed(self):
         function = load_reconcile_function()
-        session = FakeSession([(200, [{"id": "srv_other", "name": "different"}])])
+        session = FakeSession([(200, [{"cursor": "cursor-other", "service": {"id": "srv_other", "name": "different"}}])])
 
         result = asyncio.run(function(
             session, "https://api.render.com/v1", {}, **self.expected()
@@ -123,7 +127,7 @@ class RenderReconciliationFlowTests(unittest.TestCase):
         function = load_reconcile_function()
         service = self.service()
         session = FakeSession([
-            (200, [{"id": "srv_exact", "name": service["name"]}]),
+            (200, [{"cursor": "cursor-exact", "service": {"id": "srv_exact", "name": service["name"]}}]),
             (200, service),
         ])
 
@@ -155,8 +159,8 @@ class RenderReconciliationFlowTests(unittest.TestCase):
         session = FakeSession([(
             200,
             [
-                {"id": "srv_one", "name": self.expected()["service_name"]},
-                {"id": "srv_two", "name": self.expected()["service_name"]},
+                {"cursor": "cursor-one", "service": {"id": "srv_one", "name": self.expected()["service_name"]}},
+                {"cursor": "cursor-two", "service": {"id": "srv_two", "name": self.expected()["service_name"]}},
             ],
         )])
 
