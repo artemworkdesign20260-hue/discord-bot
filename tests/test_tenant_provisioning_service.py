@@ -128,6 +128,35 @@ class TenantProvisioningServiceTests(unittest.IsolatedAsyncioTestCase):
             release.assert_awaited_once()
             self.assertEqual(outcome.status, "needs_reconciliation")
 
+    async def test_ready_ledger_row_returns_idempotently_without_new_lease(self):
+        pool = FakePool()
+        provisioner = make_provisioner()
+        with (
+            patch(
+                "tenant_provisioning_service.ensure_tenant_record",
+                new=AsyncMock(
+                    return_value={
+                        "status": "ready",
+                        "neon_project_id": "project-921",
+                        "neon_branch_id": "branch-main",
+                    }
+                ),
+            ),
+            patch("tenant_provisioning_service.claim_tenant_lease", new=AsyncMock()) as claim,
+        ):
+            outcome = await provision_tenant_neon_project(
+                pool,
+                provisioner,
+                order_id=ORDER_ID,
+                tenant_project_name=TENANT_NAME,
+                neon_org_id=ORG_ID,
+                neon_region_id=REGION_ID,
+            )
+        claim.assert_not_awaited()
+        provisioner.provision_project.assert_not_awaited()
+        self.assertEqual(outcome.status, "ready")
+        self.assertEqual(outcome.project_id, "project-921")
+
     async def test_busy_lease_stops_before_provider_call(self):
         pool = FakePool()
         provisioner = make_provisioner()
