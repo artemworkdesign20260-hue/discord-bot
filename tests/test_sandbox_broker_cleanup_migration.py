@@ -114,6 +114,8 @@ class SandboxBrokerCleanupMigrationTests(unittest.TestCase):
         self.assertIn("'text, text, text, bigint, integer'", self.sql)
         self.assertIn("'text, text, text, bigint, timestamp with time zone, text'", self.sql)
         self.assertIn("expected exactly three dedicated broker cleanup functions", self.sql)
+        self.assertIn("pg_catalog.oidvectortypes(procedure.proargtypes)", self.sql)
+        self.assertNotIn("pg_get_function_identity_arguments", self.sql)
 
     def test_supervisor_and_cleanup_owner_are_membership_isolated(self):
         preflight = self.sql.split("$preflight$", 2)[1]
