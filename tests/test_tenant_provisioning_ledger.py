@@ -196,6 +196,7 @@ class TenantProvisioningLedgerTests(unittest.IsolatedAsyncioTestCase):
         query, args = connection.calls[0]
         self.assertIn("status = 'needs_reconciliation'", query)
         self.assertIn("lease_token = $2", query)
+        self.assertIn("project_created", args[3])
         self.assertEqual(args[2], "NEON_TIMEOUT")
         with self.assertRaises(ValueError):
             await mark_tenant_reconciliation_required(
