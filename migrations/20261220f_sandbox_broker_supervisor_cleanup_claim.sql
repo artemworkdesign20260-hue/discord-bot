@@ -51,7 +51,9 @@ BEGIN
     IF EXISTS (
         SELECT 1
         FROM pg_catalog.pg_roles role
-        WHERE role.rolname = 'sandbox_broker_supervisor'
+        WHERE role.rolname IN (
+            'sandbox_broker_api', 'sandbox_broker_worker', 'sandbox_broker_supervisor'
+        )
           AND (
               role.rolsuper
               OR role.rolcreatedb
@@ -61,25 +63,20 @@ BEGIN
           )
     ) THEN
         RAISE EXCEPTION
-            'sandbox_broker_supervisor must not have elevated role attributes';
+            'sandbox broker API, worker, and supervisor roles must not have elevated attributes';
     END IF;
 
     IF EXISTS (
         SELECT 1
         FROM pg_catalog.pg_auth_members membership
-        WHERE membership.roleid = (
-            SELECT role.oid
-            FROM pg_catalog.pg_roles role
-            WHERE role.rolname = 'sandbox_broker_supervisor'
-        )
-        OR membership.member = (
-            SELECT role.oid
-            FROM pg_catalog.pg_roles role
-            WHERE role.rolname = 'sandbox_broker_supervisor'
+        JOIN pg_catalog.pg_roles role
+          ON role.oid IN (membership.roleid, membership.member)
+        WHERE role.rolname IN (
+            'sandbox_broker_api', 'sandbox_broker_worker', 'sandbox_broker_supervisor'
         )
     ) THEN
         RAISE EXCEPTION
-            'sandbox_broker_supervisor must not participate in role memberships';
+            'sandbox broker API, worker, and supervisor roles must not participate in role memberships';
     END IF;
 
     -- The SECURITY DEFINER owner is deliberately NOBYPASSRLS and is not
