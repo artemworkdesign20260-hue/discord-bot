@@ -190,6 +190,7 @@ async def provision_neon_runtime_role(
                     "Credential reset is already attempted or its durable intent was not recorded."
                 )
 
+            await require_live_lease()
             reset_result = await reset_password(
                 project_id=project_id, branch_id=branch_id, role_name=role_name
             )
