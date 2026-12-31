@@ -261,6 +261,9 @@ async def provision_neon_runtime_role(
     finally:
         if login_may_be_enabled and not completed:
             try:
-                await asyncio.shield(execute_sql(f"ALTER ROLE {role} NOLOGIN"))
+                # A stale worker must not mutate the role after its lease has
+                # expired: a newer worker may already have rotated and enabled
+                # the same tenant role. Cleanup is therefore fenced too.
+                await asyncio.shield(execute_sql_with_lease(f"ALTER ROLE {role} NOLOGIN"))
             except BaseException:
                 pass
