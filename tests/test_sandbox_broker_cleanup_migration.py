@@ -90,6 +90,7 @@ class SandboxBrokerCleanupMigrationTests(unittest.TestCase):
         self.assertIn("cleanup_revision = cleanup_revision + 1", retry)
         self.assertIn("cleanup_lease_owner = NULL", retry)
         self.assertIn("cleanup_lease_expires_at > clock_timestamp()", retry)
+        self.assertIn("cleanup_lease_deadline_at > clock_timestamp()", retry)
 
     def test_only_supervisor_can_execute_cleanup_functions(self):
         self.assertIn("TO sandbox_broker_supervisor", self.sql)
@@ -117,6 +118,7 @@ class SandboxBrokerCleanupMigrationTests(unittest.TestCase):
     def test_supervisor_and_cleanup_owner_are_membership_isolated(self):
         preflight = self.sql.split("$preflight$", 2)[1]
         self.assertIn("sandbox_broker_supervisor must not have elevated role attributes", preflight)
+        self.assertIn("role.rolreplication", preflight)
         self.assertIn("sandbox_broker_supervisor must not participate in role memberships", preflight)
         owner_check = self.sql.split("$owner_membership$", 2)[1]
         self.assertIn("membership.roleid", owner_check)
