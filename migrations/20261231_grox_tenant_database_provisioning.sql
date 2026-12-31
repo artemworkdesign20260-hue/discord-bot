@@ -69,13 +69,28 @@ CREATE TABLE IF NOT EXISTS public.grox_tenant_database_provisioning (
     ),
     CHECK (
         render_deploy_commit_sha IS NULL
-        OR render_deploy_commit_sha ~ '^[0-9a-fA-F]{40}    CHECK (
+        OR render_deploy_commit_sha ~ '^[0-9a-fA-F]{40}$'
+    ),
+    CHECK (
+        render_deploy_intended_commit_sha IS NULL
+        OR render_deploy_intended_commit_sha ~ '^[0-9a-fA-F]{40}$'
+    ),
+    CHECK (
+        (render_deploy_attempted_at IS NULL)
+        = (render_deploy_intended_commit_sha IS NULL)
+    ),
+    CHECK (
+        render_deploy_commit_sha IS NULL
+        OR render_deploy_commit_sha = render_deploy_intended_commit_sha
+    ),
+    CHECK (
         (render_deploy_id IS NULL) = (render_deploy_commit_sha IS NULL)
     ),
     CHECK (
         render_deployed_at IS NULL
         OR (
             render_deploy_attempted_at IS NOT NULL
+            AND render_deploy_intended_commit_sha IS NOT NULL
             AND render_deploy_id IS NOT NULL
             AND render_deploy_commit_sha IS NOT NULL
         )
