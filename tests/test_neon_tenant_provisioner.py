@@ -1,6 +1,7 @@
 import unittest
 
 from neon_tenant_provisioner import (
+    NeonProvisioningError,
     NeonProvisioningIdentityError,
     NeonProvisioningReconciliationRequired,
     NeonTenantProjectProvisioner,
@@ -190,7 +191,7 @@ class NeonTenantProjectProvisionerTests(unittest.IsolatedAsyncioTestCase):
             ],
             post_result=(403, {"message": "forbidden"}),
         )
-        with self.assertRaisesRegex(Exception, "HTTP 403"):
+        with self.assertRaisesRegex(NeonProvisioningError, "HTTP 403"):
             await provisioner(fake).provision_project(
                 order_id=701, tenant_key_secret=TENANT_SECRET
             )
@@ -206,8 +207,8 @@ class NeonTenantProjectProvisionerTests(unittest.IsolatedAsyncioTestCase):
             get_pages=[
                 (200, {"projects": full_page, "pagination": {"cursor": "same"}}),
                 (200, {"projects": [], "pagination": {"cursor": "same"}}),
-                (200, {"projects": [], "pagination": {"cursor": "same"}}),
-            ]
+            ],
+            post_result=(201, {"project": project_record(), "branch": {"id": "branch-main"}}),
         )
         result = await provisioner(fake).provision_project(
             order_id=701, tenant_key_secret=TENANT_SECRET
