@@ -114,6 +114,22 @@ class SandboxBrokerCleanupMigrationTests(unittest.TestCase):
         self.assertIn("'text, text, text, bigint, timestamp with time zone, text'", self.sql)
         self.assertIn("expected exactly three dedicated broker cleanup functions", self.sql)
 
+    def test_supervisor_and_cleanup_owner_are_membership_isolated(self):
+        preflight = self.sql.split("$preflight$", 2)[1]
+        self.assertIn("sandbox_broker_supervisor must not have elevated role attributes", preflight)
+        self.assertIn("sandbox_broker_supervisor must not participate in role memberships", preflight)
+        owner_check = self.sql.split("$owner_membership$", 2)[1]
+        self.assertIn("membership.roleid", owner_check)
+        self.assertIn("membership.member", owner_check)
+        self.assertIn("sandbox_broker_cleanup_owner must have no role members", owner_check)
+
+    def test_lease_deadlines_use_wall_clock_not_transaction_start_time(self):
+        for tag in ("claim_cleanup", "heartbeat_cleanup", "schedule_cleanup_retry"):
+            with self.subTest(function=tag):
+                body = self.sql.split(f"AS ${tag}$", 2)[1].split(f"${tag}$;", 2)[0]
+                self.assertIn("clock_timestamp()", body)
+                self.assertNotRegex(body, r"\bnow\s*\(")
+
     def test_preflight_rejects_rls_until_cleanup_policy_is_reviewed(self):
         preflight = self.sql.split("$preflight$", 2)[1]
         self.assertIn("pg_catalog.pg_class", preflight)
