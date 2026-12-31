@@ -402,6 +402,8 @@ async def mark_tenant_credential_ready(
         UPDATE {TABLE}
         SET status = 'credential_ready',
             runtime_role_name = $3,
+            lease_token = NULL,
+            lease_expires_at = NULL,
             credential_ready_at = clock_timestamp(),
             updated_at = clock_timestamp()
         WHERE order_id = $1
