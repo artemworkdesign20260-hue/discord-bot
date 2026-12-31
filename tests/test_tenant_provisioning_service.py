@@ -48,6 +48,9 @@ class FakeOwnerSql:
     async def execute_sql(self, statement):
         return None
 
+    async def create_runtime_role(self, role_name, temporary_password):
+        return None
+
     async def inspect_role(self, *, role_name):
         return {"exists": False, "can_login": False, "superuser": False,
                 "create_db": False, "create_role": False, "bypass_rls": False,
@@ -119,6 +122,7 @@ class TenantProvisioningServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("owner_connection_uri", observed)
         self.assertNotIn("owner_expected_hostname", observed)
         self.assertTrue(callable(observed["execute_sql"]))
+        self.assertTrue(callable(observed["create_role"]))
         self.assertTrue(callable(observed["inspect_role"]))
         self.assertEqual(observed["delivered_service_id"], "srv-12345678")
         persist_ops.assert_awaited_once()
