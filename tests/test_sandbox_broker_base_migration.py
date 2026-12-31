@@ -13,7 +13,10 @@ class SandboxBrokerBaseMigrationTests(unittest.TestCase):
         cls.sql = MIGRATION.read_text(encoding="utf-8")
 
     def test_migration_is_atomic_and_explicitly_dedicated(self):
-        lines = self.sql.strip().splitlines()
+        lines = [
+            line.strip() for line in self.sql.strip().splitlines()
+            if line.strip() and not line.lstrip().startswith("--")
+        ]
         self.assertEqual(lines[0], "BEGIN;")
         self.assertEqual(lines[-1], "COMMIT;")
         self.assertIn("Never apply this to Grox production Neon", self.sql)
@@ -56,7 +59,7 @@ class SandboxBrokerBaseMigrationTests(unittest.TestCase):
         self.assertIn("lease_deadline_at >= lease_expires_at", self.sql)
 
     def test_execution_lease_cannot_survive_outside_running_state(self):
-        self.assertIn("state = 'RUNNING'\\n        OR (", self.sql)
+        self.assertIn("state = 'RUNNING'\n        OR (", self.sql)
         self.assertIn("lease_owner IS NULL AND lease_token_hash IS NULL", self.sql)
         self.assertIn("lease_expires_at IS NULL AND lease_deadline_at IS NULL", self.sql)
 
