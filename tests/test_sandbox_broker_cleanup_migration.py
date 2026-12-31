@@ -100,6 +100,11 @@ class SandboxBrokerCleanupMigrationTests(unittest.TestCase):
         self.assertEqual(statements[0], "BEGIN;")
         self.assertEqual(statements[-1], "COMMIT;")
 
+    def test_cleanup_function_owner_rejects_role_members(self):
+        self.assertIn("pg_catalog.pg_auth_members", self.sql)
+        self.assertIn("membership.roleid", self.sql)
+        self.assertIn("sandbox_broker_cleanup_owner must have no role members", self.sql)
+
 
 if __name__ == "__main__":
     unittest.main()
