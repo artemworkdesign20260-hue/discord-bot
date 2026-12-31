@@ -153,8 +153,10 @@ class NeonTenantProjectProvisioner:
                 raise NeonProvisioningError(
                     "Neon project listing was incomplete; refusing to create a possibly duplicate project."
                 )
-            if next_cursor in seen_cursors and len(projects) < PROJECT_PAGE_SIZE:
-                return matches
+            if next_cursor in seen_cursors:
+                raise NeonProvisioningError(
+                    "Neon project pagination repeated without progress; refusing to create a possibly duplicate project."
+                )
             seen_cursors.add(next_cursor)
             cursor = next_cursor
 
