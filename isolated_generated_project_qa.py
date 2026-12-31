@@ -62,6 +62,11 @@ def verify_isolated_qa_result(files: dict[str, str], result: Mapping) -> None:
         raise ValueError("Isolated QA artifact digest does not match the project being published.")
     if not isinstance(result.get("job_id"), str) or not result["job_id"].strip():
         raise ValueError("Isolated QA job identity is missing.")
-    for field in ("worker_isolation_confirmed", "checks_passed", "cleanup_succeeded"):
+    if result.get("qa_profile") != "discord-offline-v1":
+        raise ValueError("Isolated QA profile is missing or unsupported.")
+    for field in (
+        "worker_isolation_confirmed", "checks_passed",
+        "health_check_passed", "cleanup_succeeded",
+    ):
         if result.get(field) is not True:
             raise ValueError(f"Isolated QA proof is missing required confirmation: {field}.")
