@@ -1,18 +1,13 @@
-"""Short-lived, identity-checked asyncpg adapter for tenant Neon owner SQL.
-
-The caller supplies an owner URI only in memory. This adapter never logs,
-returns, stores, or includes connection credentials in raised exceptions.
-"""
+"""Short-lived, identity-checked asyncpg adapter for tenant Neon owner SQL."""
 from __future__ import annotations
 
+import re
 from typing import Any, Mapping
 from urllib.parse import unquote, urlsplit
 
-async def _create_pool(**kwargs: Any) -> Any:
-    # Keep module import usable in the lightweight unit-test environment; the
-    # production requirements install asyncpg before this adapter is opened.
-    import asyncpg
 
+async def _create_pool(**kwargs: Any) -> Any:
+    import asyncpg
     return await asyncpg.create_pool(**kwargs)
 
 
@@ -24,12 +19,8 @@ class NeonOwnerSqlSession:
     """One bounded owner connection for role inspection and SQL execution."""
 
     def __init__(
-        self,
-        *,
-        connection_uri: str,
-        expected_hostname: str,
-        expected_database: str,
-        expected_owner_role: str,
+        self, *, connection_uri: str, expected_hostname: str,
+        expected_database: str, expected_owner_role: str,
         command_timeout: float = 15.0,
     ) -> None:
         if not isinstance(connection_uri, str) or len(connection_uri) > 8192:
@@ -67,9 +58,7 @@ class NeonOwnerSqlSession:
     async def __aenter__(self) -> "NeonOwnerSqlSession":
         try:
             self._pool = await _create_pool(
-                dsn=self._uri,
-                min_size=1,
-                max_size=1,
+                dsn=self._uri, min_size=1, max_size=1,
                 command_timeout=self._command_timeout,
                 server_settings={"application_name": "grox-tenant-role-provisioner"},
             )
@@ -100,7 +89,6 @@ class NeonOwnerSqlSession:
             try:
                 await pool.close()
             except Exception:
-                # Do not mask the original exception or expose driver details.
                 pass
 
     async def execute_sql(self, statement: str) -> None:
@@ -111,6 +99,41 @@ class NeonOwnerSqlSession:
                 await connection.execute(statement)
         except Exception:
             raise NeonOwnerSqlError("Neon owner SQL statement failed.") from None
+
+    async def create_runtime_role(self, role_name: str, temporary_password: str) -> None:
+        """Create NOLOGIN role with password supplied only as bound parameters."""
+        if self._pool is None:
+            raise NeonOwnerSqlError("Neon owner SQL session is not ready.")
+        if not isinstance(role_name, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,62}", role_name):
+            raise NeonOwnerSqlError("Runtime role name is invalid.")
+        if not isinstance(temporary_password, str) or not 32 <= len(temporary_password) <= 256:
+            raise NeonOwnerSqlError("Temporary role credential is invalid.")
+        try:
+            async with self._pool.acquire() as connection:
+                async with connection.transaction():
+                    await connection.fetchval(
+                        "SELECT set_config('grox.bootstrap.role_name', $1, true)",
+                        role_name,
+                    )
+                    await connection.fetchval(
+                        "SELECT set_config('grox.bootstrap.password', $1, true)",
+                        temporary_password,
+                    )
+                    await connection.execute(
+                        """
+                        DO $grox_bootstrap$
+                        BEGIN
+                            EXECUTE format(
+                                'CREATE ROLE %I NOLOGIN PASSWORD %L',
+                                current_setting('grox.bootstrap.role_name'),
+                                current_setting('grox.bootstrap.password')
+                            );
+                        END
+                        $grox_bootstrap$
+                        """
+                    )
+        except Exception:
+            raise NeonOwnerSqlError("Runtime role creation failed.") from None
 
     async def inspect_role(self, *, role_name: str) -> Mapping[str, Any]:
         if self._pool is None or not isinstance(role_name, str) or not role_name:
@@ -138,15 +161,13 @@ class NeonOwnerSqlSession:
                                     FROM pg_auth_members AS membership
                                     WHERE membership.roleid = role.oid
                                 ) AS related_roles
-                                JOIN pg_roles AS related
-                                  ON related.oid = related_roles.related_oid
+                                JOIN pg_roles AS related ON related.oid = related_roles.related_oid
                                 ORDER BY related.rolname
                             ),
                             ARRAY[]::name[]
                         ) AS memberships
                     FROM (SELECT $1::name AS requested_name) AS requested
-                    LEFT JOIN pg_roles AS role
-                      ON role.rolname = requested.requested_name
+                    LEFT JOIN pg_roles AS role ON role.rolname = requested.requested_name
                     """,
                     role_name,
                 )
@@ -157,12 +178,9 @@ class NeonOwnerSqlSession:
                 if not isinstance(memberships, (list, tuple)):
                     raise NeonOwnerSqlError("PostgreSQL role membership state is unknown.")
                 return {
-                    "exists": result["exists"],
-                    "can_login": result["can_login"],
-                    "superuser": result["superuser"],
-                    "create_db": result["create_db"],
-                    "create_role": result["create_role"],
-                    "bypass_rls": result["bypass_rls"],
+                    "exists": result["exists"], "can_login": result["can_login"],
+                    "superuser": result["superuser"], "create_db": result["create_db"],
+                    "create_role": result["create_role"], "bypass_rls": result["bypass_rls"],
                     "memberships": list(memberships),
                 }
         except NeonOwnerSqlError:
