@@ -1,4 +1,6 @@
+import ast
 import unittest
+from pathlib import Path
 
 from dual_brain import review_generated_project
 from project_generation import generate_discord_project
@@ -17,6 +19,33 @@ PLAN = {
 
 
 class GenerationPipelineTests(unittest.IsolatedAsyncioTestCase):
+    def test_production_entrypoint_wires_gemini_groq_review_and_validator(self):
+        source = Path(__file__).resolve().parents[1].joinpath("main.py").read_text(
+            encoding="utf-8"
+        )
+        tree = ast.parse(source, filename="main.py")
+        function = next(
+            node for node in tree.body
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "generate_software_project"
+        )
+        call = next(
+            node for node in ast.walk(function)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "generate_discord_project"
+        )
+        keywords = {item.arg: item.value for item in call.keywords}
+        self.assertIn("code_request", keywords)
+        self.assertIsInstance(keywords["code_request"], ast.Name)
+        self.assertEqual(keywords["code_request"].id, "gemini_code_request")
+        self.assertIn("review_request", keywords)
+        self.assertIsInstance(keywords["review_request"], ast.Name)
+        self.assertEqual(keywords["review_request"].id, "groq_code_review")
+        self.assertIn("validate_project", keywords)
+        self.assertIsInstance(keywords["validate_project"], ast.Name)
+        self.assertEqual(keywords["validate_project"].id, "validate_generated_project")
+
     async def _run_pipeline(self, reviewer_responses):
         events = []
         gemini_prompts = []
