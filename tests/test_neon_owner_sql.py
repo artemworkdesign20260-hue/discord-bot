@@ -8,6 +8,14 @@ URI = "postgresql://neondb_owner:secret@ep-example.us-east-2.aws.neon.tech/neond
 HOST = "ep-example.us-east-2.aws.neon.tech"
 
 
+class FakeTransaction:
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *args):
+        return None
+
+
 class FakeConnection:
     def __init__(self, identity=None, role=None):
         self.identity = identity or {"role_name": "neondb_owner", "database_name": "neondb"}
@@ -18,6 +26,14 @@ class FakeConnection:
         }
         self.executed = []
         self.fetches = []
+        self.fetchvals = []
+
+    def transaction(self):
+        return FakeTransaction()
+
+    async def fetchval(self, query, *args):
+        self.fetchvals.append((query, args))
+        return args[0] if args else None
 
     async def fetchrow(self, query, *args):
         self.fetches.append((query, args))
@@ -137,6 +153,25 @@ class NeonOwnerSqlAdapterTests(IsolatedAsyncioTestCase):
                 state = await session.inspect_role(role_name="grox_runtime_921")
         self.assertIs(state["exists"], False)
         self.assertEqual(state["memberships"], [])
+
+
+    async def test_create_runtime_role_uses_bound_password_and_secret_free_ddl(self):
+        connection = FakeConnection()
+        pool = FakePool(connection)
+        password = "temporary-password-value-that-is-not-sql-text"
+        with patch("neon_owner_sql._create_pool", new=AsyncMock(return_value=pool)):
+            async with NeonOwnerSqlSession(
+                connection_uri=URI, expected_hostname=HOST,
+                expected_database="neondb", expected_owner_role="neondb_owner",
+            ) as session:
+                await session.create_runtime_role("grox_runtime_921", password)
+        self.assertEqual(len(connection.fetchvals), 2)
+        self.assertEqual(connection.fetchvals[0][1], ("grox_runtime_921",))
+        self.assertEqual(connection.fetchvals[1][1], (password,))
+        ddl = connection.executed[0]
+        self.assertIn("CREATE ROLE", ddl)
+        self.assertIn("current_setting('grox.bootstrap.password')", ddl)
+        self.assertNotIn(password, ddl)
 
     async def test_execute_sql_does_not_expose_driver_error_or_sql(self):
         connection = FakeConnection()
