@@ -24,6 +24,35 @@ class RenderCreationOutcomeTests(unittest.TestCase):
         self.assertTrue(ambiguous.creation_uncertain)
 
 
+class RenderServicePaginationTests(unittest.TestCase):
+    def test_extracts_last_cursor_from_valid_page(self):
+        from render_deploy import render_service_page_cursor
+        page = [
+            {"cursor": "cursor-a", "service": {"id": "srv-a"}},
+            {"cursor": "cursor-b", "service": {"id": "srv-b"}},
+        ]
+        self.assertEqual(render_service_page_cursor(page), "cursor-b")
+
+    def test_empty_page_marks_pagination_exhausted(self):
+        from render_deploy import render_service_page_cursor
+        self.assertIsNone(render_service_page_cursor([]))
+
+    def test_rejects_malformed_entries_and_missing_cursors(self):
+        from render_deploy import render_service_page_cursor
+        for page in ([None], [{"service": {"id": "srv-a"}}]):
+            with self.subTest(page=page):
+                with self.assertRaises(RuntimeError):
+                    render_service_page_cursor(page)
+
+    def test_rejects_repeated_cursor(self):
+        from render_deploy import render_service_page_cursor
+        with self.assertRaisesRegex(RuntimeError, "repeated"):
+            render_service_page_cursor(
+                [{"cursor": "cursor-a"}],
+                seen_cursors={"cursor-a"},
+            )
+
+
 class RenderPayloadTests(unittest.TestCase):
     def valid_args(self):
         return {
