@@ -592,30 +592,65 @@ class RequirementsDetectionTests(unittest.TestCase):
 
 
 class TruncatedGroqPlanMetadataTests(unittest.IsolatedAsyncioTestCase):
-    async def test_truncated_but_valid_json_plan_is_rejected_before_gemini(self):
-        import json
+    async def test_truncated_groq_plan_is_continued_and_validated_before_gemini(self):
+        partial = (
+            '{"summary":"Discord bot","features":["basic bot"],'
+            '"commands":["/ping"],"data_and_state":[],"integrations":[],'
+            '"constraints":["Use DISCORD_TOKEN"],'
+            '"implementation_steps":["Build command handler"],'
+        )
+        suffix = '"acceptance_criteria":["/ping responds"]}'
+        planner_calls = []
 
-        plan = {
-            "summary": "A complete-looking plan",
-            "features": [],
-            "commands": [],
-            "data_and_state": [],
-            "integrations": [],
-            "constraints": [],
-            "implementation_steps": [],
-            "acceptance_criteria": [],
-        }
+        async def planner(prompt, max_output_tokens, return_metadata):
+            planner_calls.append((prompt, max_output_tokens))
+            if len(planner_calls) == 1:
+                return {"content": partial, "finish_reason": "length"}
+            return {"content": suffix, "finish_reason": "stop"}
+
+        gemini_calls = []
+
+        async def gemini(prompt, max_output_tokens, return_metadata):
+            gemini_calls.append(prompt)
+            return {"content": "import discord\\n", "finish_reason": "stop"}
+
+        async def reviewer(**kwargs):
+            return {"approved": True, "issues": []}
+
+        await generate_discord_project(
+            client_task="Створи Discord-бота.",
+            groq_request=planner,
+            planning_request=planner,
+            code_request=gemini,
+            review_request=reviewer,
+            validate_project=lambda files, **kwargs: [],
+            bot2=False,
+            special_requirements="",
+            max_task_length=5000,
+        )
+
+        self.assertEqual(len(planner_calls), 2)
+        self.assertEqual(planner_calls[1][1], 900)
+        self.assertIn("Попередній кінець JSON", planner_calls[1][0])
+        self.assertEqual(len(gemini_calls), 1)
+        self.assertIn("Build command handler", gemini_calls[0])
+
+    async def test_repeated_groq_plan_truncation_fails_closed_before_gemini(self):
+        planner_calls = []
+        gemini_calls = []
 
         async def truncated_planner(prompt, max_output_tokens, return_metadata):
+            planner_calls.append(prompt)
             return {
-                "content": json.dumps(plan),
+                "content": '{"summary":"still incomplete","features":[',
                 "finish_reason": "length",
             }
 
         async def forbidden_gemini(*args, **kwargs):
-            raise AssertionError("Gemini must not run after a truncated Groq plan")
+            gemini_calls.append(args)
+            raise AssertionError("Gemini must not run after repeated Groq truncation")
 
-        with self.assertRaisesRegex(RuntimeError, "обрізав технічний план"):
+        with self.assertRaisesRegex(RuntimeError, "після 2 додаткових спроб"):
             await generate_discord_project(
                 client_task="Створи Discord-бота.",
                 groq_request=truncated_planner,
@@ -627,6 +662,9 @@ class TruncatedGroqPlanMetadataTests(unittest.IsolatedAsyncioTestCase):
                 special_requirements="",
                 max_task_length=5000,
             )
+
+        self.assertEqual(len(planner_calls), 3)
+        self.assertEqual(gemini_calls, [])
 
 
 if __name__ == "__main__":
