@@ -99,6 +99,8 @@ class ProviderDestroyReceipt:
     ) -> "ProviderDestroyReceipt":
         if not isinstance(value, dict) or set(value) != _RECEIPT_FIELDS:
             raise ValueError("provider destroy receipt has missing or unsupported fields")
+        if not isinstance(expected, ProviderResourceIdentity):
+            raise ValueError("expected provider resource identity is required")
         identity = ProviderResourceIdentity.from_mapping({
             key: value[key] for key in (
                 "provider", "account_scope", "resource_id", "create_operation_id",
@@ -109,7 +111,7 @@ class ProviderDestroyReceipt:
             raise ValueError("provider destroy receipt does not match the exact job resource identity")
         if not isinstance(value["destroy_operation_id"], str) or not _SAFE.fullmatch(value["destroy_operation_id"]):
             raise ValueError("provider destroy operation id is invalid")
-        if value["observed_state"] not in _STATES:
+        if not isinstance(value["observed_state"], str) or value["observed_state"] not in _STATES:
             raise ValueError("provider destroy observed state is invalid")
         if not isinstance(value["observed_at"], str):
             raise ValueError("provider destroy observation time is invalid")
