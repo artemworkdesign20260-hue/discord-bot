@@ -62,7 +62,7 @@ Every job must have:
 - bounded structured result and bounded logs;
 - cleanup result recorded independently from QA result.
 
-A job may be marked `PASSED` only if the digest matches, worker isolation is confirmed, all required checks exit zero, health check passes, and cleanup succeeds. Missing/ambiguous results, lease loss, digest mismatch, or cleanup failure must never be treated as success.
+A job may be marked `PASSED` only if the digest matches, worker isolation is confirmed, all required checks exit zero, health check passes, and cleanup succeeds. Missing/ambiguous results, lease loss, digest mismatch, or cleanup failure must never be treated as success. A terminal failure report must still be recordable when cleanup fails (`cleanup_succeeded: false`); that evidence is operationally important for quarantine and manual reconciliation. The wire contract therefore permits a false cleanup flag on failure states but requires it to be true for `PASSED`.
 
 ## Publication gate
 
