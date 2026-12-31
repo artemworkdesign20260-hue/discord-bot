@@ -10,6 +10,7 @@ from tenant_provisioning_ledger import (
     mark_tenant_create_intent,
     mark_tenant_project_created,
     mark_tenant_credential_ready,
+    mark_tenant_credential_reset_intent,
     persist_tenant_render_service_id,
     persist_tenant_operation_ids,
     persist_tenant_credential_operation_ids,
@@ -375,6 +376,19 @@ class TenantProvisioningLedgerTests(unittest.IsolatedAsyncioTestCase):
                 operation_ids=["invalid"],
             )
         self.assertEqual(connection.calls, [])
+
+    async def test_credential_reset_intent_is_live_lease_fenced_and_single_use(self):
+        token = uuid.uuid4()
+        connection = FakeConnection([{"order_id": ORDER_ID}])
+        self.assertTrue(await mark_tenant_credential_reset_intent(
+            connection, order_id=ORDER_ID, lease_token=token
+        ))
+        query, args = connection.calls[0]
+        self.assertIn("credential_reset_attempted_at = clock_timestamp()", query)
+        self.assertIn("status = 'project_created'", query)
+        self.assertIn("credential_reset_attempted_at IS NULL", query)
+        self.assertIn("lease_expires_at > clock_timestamp()", query)
+        self.assertEqual(args, (ORDER_ID, token))
 
     async def test_reconciliation_can_fence_uncertain_credential_stage(self):
         token = uuid.uuid4()
