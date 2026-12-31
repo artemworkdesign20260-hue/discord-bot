@@ -128,7 +128,7 @@ class GeneratedTenantIsolationGuardTests(unittest.TestCase):
             / "neon_runtime_role_provisioner.py"
         )
         source = module_path.read_text(encoding="utf-8").lower()
-        self.assertIn("create role {role} no login", source)
+        self.assertIn("create role {role} nologin", source)
         self.assertIn("grant connect on database", source)
         self.assertIn("grant usage on schema", source)
         self.assertIn("grant select, insert, update, delete on all tables", source)
