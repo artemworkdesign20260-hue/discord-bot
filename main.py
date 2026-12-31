@@ -1,6 +1,8 @@
 import asyncio
 import ast
+import io
 import os
+import tokenize
 import re
 import uuid
 import random
@@ -5315,7 +5317,7 @@ def validate_generated_project(
                 pending.extend(reversed(list(ast.iter_child_nodes(node))))
             return nodes
 
-        def executable_handler_source(nodes):
+        def executable_handler_source(nodes, include_string_literals=False):
             nested_definitions = (
                 ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda,
             )
@@ -5329,7 +5331,16 @@ def validate_generated_project(
                 ):
                     continue
                 snippets.append(ast.get_source_segment(main_code, node) or "")
-            return "\\n".join(snippets)
+            source = "\\n".join(snippets)
+            if include_string_literals:
+                return source
+            # Permission checks must be represented by executable syntax, not
+            # by a harmless string/docstring containing the expected tokens.
+            tokens = tokenize.generate_tokens(io.StringIO(source).readline)
+            return tokenize.untokenize(
+                token for token in tokens
+                if token.type != tokenize.STRING
+            )
 
         for command_name, action_name, permission_name in (
             ("kick", "kick", "kick_members"),
@@ -5371,7 +5382,7 @@ def validate_generated_project(
 
         for clear_handler in function_map.get("clear", []):
             executable_nodes = executable_handler_nodes(clear_handler)
-            clear_source = executable_handler_source(executable_nodes)
+            clear_source = executable_handler_source(executable_nodes, include_string_literals=True)
             performs_purge = any(
                 isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Attribute)
