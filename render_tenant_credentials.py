@@ -21,7 +21,8 @@ class RenderTenantCredentialError(RuntimeError):
     """Safe-to-display error without credentials or Render response bodies."""
 
 
-ResponseBody = Mapping[str, Any] | list[Any]\nRequestJson = Callable[..., Awaitable[tuple[int, ResponseBody]]]
+ResponseBody = Mapping[str, Any] | list[Any]
+RequestJson = Callable[..., Awaitable[tuple[int, ResponseBody]]]
 
 
 def _valid_neon_uri(
