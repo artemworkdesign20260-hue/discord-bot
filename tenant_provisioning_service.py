@@ -36,6 +36,7 @@ from tenant_provisioning_ledger import (
     mark_tenant_credential_ready,
     mark_tenant_reconciliation_required,
     release_tenant_lease,
+    renew_tenant_lease,
 )
 
 
@@ -162,6 +163,13 @@ async def provision_tenant_runtime_credentials(
         raise TypeError(
             "Tenant credential stage requires a verified owner URI, database identity, schema, and Render delivery callback."
         )
+    async def ensure_live_lease() -> bool:
+        async with pool.acquire() as connection:
+            return await renew_tenant_lease(
+                connection, order_id=order_id, lease_token=lease_token,
+                lease_seconds=900,
+            )
+
     async def mark_reset_intent(**identity: Any) -> bool:
         expected_identity = {
             "project_id": project_id,
@@ -219,6 +227,7 @@ async def provision_tenant_runtime_credentials(
         persist_operation_ids=persist_operation_ids,
         mark_reset_intent=mark_reset_intent,
         resume_operation_ids=tuple(persisted_credential_ids),
+        ensure_live_lease=ensure_live_lease,
         deliver_connection_uri=deliver_to_ledger_service,
     )
     lease_released = False
@@ -239,6 +248,10 @@ async def provision_tenant_runtime_credentials(
                 raise
         if not isinstance(result, NeonRuntimeRole) or result.role_name != runtime_role_name or result.branch_id != branch_id:
             raise TenantLedgerError("Runtime-role provisioner returned mismatched tenant identity.")
+        if await ensure_live_lease() is not True:
+            return TenantCredentialProvisioningOutcome(
+                status="lease_lost", attempt_count=attempt_count
+            )
         async with pool.acquire() as connection:
             async with connection.transaction():
                 recorded = await mark_tenant_credential_ready(
