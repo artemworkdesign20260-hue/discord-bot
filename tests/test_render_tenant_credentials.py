@@ -69,6 +69,7 @@ class RenderTenantCredentialHandoffTests(IsolatedAsyncioTestCase):
             "expected_hostname": EXPECTED_HOSTNAME,
             "database_url": DATABASE_URL,
             "request_json": request_json,
+            "ensure_live_lease": AsyncMock(return_value=True),
             **overrides,
         }
         return await store_tenant_database_url_in_render(**args)
@@ -82,6 +83,14 @@ class RenderTenantCredentialHandoffTests(IsolatedAsyncioTestCase):
         self.assertTrue(calls[2][1].endswith("/env-vars/DATABASE_URL"))
         self.assertEqual(calls[2][3], {"value": DATABASE_URL})
         self.assertFalse(any("replace" in str(call) for call in calls))
+
+    async def test_lease_loss_after_render_reads_blocks_secret_write(self):
+        request, calls = self.make_request()
+        lease_check = AsyncMock(return_value=False)
+        with self.assertRaises(RenderTenantCredentialError):
+            await self.deliver(request, ensure_live_lease=lease_check)
+        self.assertEqual([call[0] for call in calls], ["GET", "GET"])
+        lease_check.assert_awaited_once()
 
     async def test_service_identity_mismatch_blocks_secret_write(self):
         bad_service = service_record()
