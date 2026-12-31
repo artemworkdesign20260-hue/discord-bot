@@ -14,100 +14,40 @@ from render_deploy import render_service_matches_request
 
 
 API_BASE_URL = "https://api.render.com/v1"
-MAX_ENV_PAGES = 20
-
-
-class RenderTenantCredentialError(RuntimeError):
-    """Safe-to-display error without credentials or Render response bodies."""
-
-
-ResponseBody = Mapping[str, Any] | list[Any]
-RequestJson = Callable[..., Awaitable[tuple[int, ResponseBody]]]
-
-
-def _valid_neon_uri(
-    uri: str, *, role_name: str, database_name: str, expected_hostname: str
-) -> bool:
-    if not isinstance(uri, str) or not 1 <= len(uri) <= 8192:
-        return False
-    try:
-        parsed = urlsplit(uri)
-        query = parse_qs(parsed.query)
-        return (
-            parsed.scheme in {"postgres", "postgresql"}
-            and bool(parsed.hostname)
-            and parsed.hostname == expected_hostname
-            and unquote(parsed.username or "") == role_name
-            and bool(parsed.password)
-            and unquote(parsed.path.lstrip("/")) == database_name
-            and query.get("sslmode") == ["require"]
-        )
-    except (ValueError, UnicodeError):
-        return False
-
-
 async def _read_direct_database_url(
     request_json: RequestJson,
     *,
     service_id: str,
     headers: Mapping[str, str],
 ) -> str | None:
-    cursor: str | None = None
-    seen: set[str] = set()
-    for _ in range(MAX_ENV_PAGES):
-        params: dict[str, Any] = {"limit": 100}
-        if cursor:
-            params["cursor"] = cursor
-        status, body = await request_json(
-            "GET",
-            f"{API_BASE_URL}/services/{service_id}/env-vars",
-            headers=headers,
-            params=params,
-            payload=None,
-        )
-        if status != 200:
-            raise RenderTenantCredentialError(
-                f"Render environment reconciliation failed (HTTP {status})."
-            )
-        if not isinstance(body, list):
-            raise RenderTenantCredentialError(
-                "Render environment response is malformed."
-            )
-        for item in body:
-            if not isinstance(item, Mapping) or not isinstance(item.get("envVar"), Mapping):
-                raise RenderTenantCredentialError(
-                    "Render environment page contains a malformed entry."
-                )
-            env_var = item["envVar"]
-            if not isinstance(env_var.get("key"), str):
-                raise RenderTenantCredentialError(
-                    "Render environment page contains an invalid key."
-                )
-            if env_var.get("key") == "DATABASE_URL":
-                value = env_var.get("value")
-                if not isinstance(value, str):
-                    raise RenderTenantCredentialError(
-                        "Render returned a malformed DATABASE_URL environment entry."
-                    )
-                return value
-        if not body:
-            return None
-        next_cursor = body[-1].get("cursor") if isinstance(body[-1], Mapping) else None
-        if not isinstance(next_cursor, str) or not next_cursor:
-            if len(body) >= 100:
-                raise RenderTenantCredentialError(
-                    "Render environment page is incomplete; refusing to overwrite an unknown value."
-                )
-            return None
-        if next_cursor in seen:
-            raise RenderTenantCredentialError(
-                "Render environment pagination repeated without progress."
-            )
-        seen.add(next_cursor)
-        cursor = next_cursor
-    raise RenderTenantCredentialError(
-        "Render environment listing exceeded the reconciliation page limit."
+    """Read only DATABASE_URL; never retrieve unrelated service secrets."""
+    status, body = await request_json(
+        "GET",
+        f"{API_BASE_URL}/services/{service_id}/env-vars/DATABASE_URL",
+        headers=headers,
+        params={},
+        payload=None,
     )
+    if status == 404:
+        return None
+    if status != 200:
+        raise RenderTenantCredentialError(
+            f"Render DATABASE_URL reconciliation failed (HTTP {status})."
+        )
+    if not isinstance(body, Mapping):
+        raise RenderTenantCredentialError(
+            "Render DATABASE_URL response is malformed."
+        )
+    if body.get("key") != "DATABASE_URL":
+        raise RenderTenantCredentialError(
+            "Render returned a different environment variable than requested."
+        )
+    value = body.get("value")
+    if not isinstance(value, str):
+        raise RenderTenantCredentialError(
+            "Render returned a malformed DATABASE_URL environment entry."
+        )
+    return value
 
 
 async def store_tenant_database_url_in_render(
