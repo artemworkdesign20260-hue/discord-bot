@@ -30,7 +30,7 @@ class SandboxBrokerJobApiMigrationTests(unittest.TestCase):
         ):
             with self.subTest(function=name):
                 match = re.search(
-                    rf"CREATE OR REPLACE FUNCTION public\\.{name}\\(.*?AS \\$[a-z_]+\\$",
+                    rf"CREATE OR REPLACE FUNCTION public\.{name}\(.*?AS \$[a-z_]+\$",
                     self.sql,
                     re.DOTALL,
                 )
