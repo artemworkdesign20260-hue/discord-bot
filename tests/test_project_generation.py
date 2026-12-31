@@ -283,6 +283,18 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(generation_prompts), 2)
         self.assertEqual(review_count, 2)
         self.assertIn("Додай перевірку наявності DISCORD_TOKEN.", generation_prompts[1])
+        self.assertIn(
+            "ПОПЕРЕДНЯ ВЕРСІЯ main.py — ЗБЕРЕЖИ ВСЮ НЕЗАТРОНУТУ ФУНКЦІОНАЛЬНІСТЬ:",
+            generation_prompts[1],
+        )
+        self.assertIn(
+            "import discord\\nDISCORD_TOKEN = None",
+            generation_prompts[1],
+        )
+        self.assertIn(
+            "Не видаляй і не спрощуй функціональність",
+            generation_prompts[1],
+        )
         self.assertIn("DISCORD_TOKEN = None", reviewed_sources[0])
         self.assertIn("os.getenv('DISCORD_TOKEN')", reviewed_sources[1])
         self.assertIn("os.getenv('DISCORD_TOKEN')", files["main.py"])
