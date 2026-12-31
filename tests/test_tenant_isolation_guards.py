@@ -108,6 +108,7 @@ class GeneratedTenantIsolationGuardTests(unittest.TestCase):
             "runtime_role_name text",
             "lease_token uuid",
             "lease_expires_at timestamptz",
+            "create_attempted_at timestamptz",
         ):
             with self.subTest(required=required):
                 self.assertIn(required, table_definition)
@@ -136,6 +137,8 @@ class GeneratedTenantIsolationGuardTests(unittest.TestCase):
             "lease_token is not null and lease_expires_at is not null",
             "on delete restrict",
             "check (tenant_key = neon_project_name)",
+            "status <> 'creating' or create_attempted_at is not null",
+            "status <> 'requested' or create_attempted_at is null",
             "grant select, insert, update",
         ):
             with self.subTest(required=required):
