@@ -632,6 +632,22 @@ os.getenv("DISCORD_TOKEN").
             "playwright/.cache/\ntest-results/\n"
         )
         errors = validate_project(files, bot2=bot2, require_discord=True)
+        if not isinstance(errors, list):
+            raise RuntimeError(
+                "Внутрішній валідатор повернув некоректний формат помилок; "
+                "проєкт не опубліковано."
+            )
+        if len(errors) > 20:
+            raise RuntimeError(
+                "Валідатор виявив понад 20 проблем. Щоб не приховувати "
+                "частину помилок під час виправлення, генерацію зупинено; "
+                "проєкт не опубліковано."
+            )
+        if any(not isinstance(item, str) or not item.strip() for item in errors):
+            raise RuntimeError(
+                "Валідатор повернув некоректний список помилок; "
+                "проєкт не опубліковано."
+            )
         if not errors and review_request is not None:
             try:
                 review = await review_request(
