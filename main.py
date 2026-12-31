@@ -1,8 +1,7 @@
 import asyncio
 import ast
-import io
+import copy
 import os
-import tokenize
 import re
 import uuid
 import random
@@ -5317,30 +5316,38 @@ def validate_generated_project(
                 pending.extend(reversed(list(ast.iter_child_nodes(node))))
             return nodes
 
-        def executable_handler_source(nodes, include_string_literals=False):
-            nested_definitions = (
-                ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda,
-            )
-            snippets = []
-            for node in nodes:
-                # A compound statement's full source span can contain a nested
-                # definition even though traversal skips that definition.
-                if any(
-                    isinstance(child, nested_definitions)
-                    for child in ast.walk(node) if child is not node
-                ):
-                    continue
-                snippets.append(ast.get_source_segment(main_code, node) or "")
-            source = "\\n".join(snippets)
-            if include_string_literals:
-                return source
-            # Permission checks must be represented by executable syntax, not
-            # by a harmless string/docstring containing the expected tokens.
-            tokens = tokenize.generate_tokens(io.StringIO(source).readline)
-            return tokenize.untokenize(
-                token for token in tokens
-                if token.type != tokenize.STRING
-            )
+        def executable_handler_source(handler):
+            # Rebuild only the handler's executable AST. Nested definitions are
+            # removed, and string constants are blanked so text cannot spoof guards.
+            class ExecutableSourceTransformer(ast.NodeTransformer):
+                def __init__(self, root):
+                    self.root = root
+
+                def visit_FunctionDef(self, node):
+                    if node is not self.root:
+                        return None
+                    return self.generic_visit(node)
+
+                def visit_AsyncFunctionDef(self, node):
+                    if node is not self.root:
+                        return None
+                    return self.generic_visit(node)
+
+                def visit_ClassDef(self, node):
+                    return None
+
+                def visit_Lambda(self, node):
+                    return None
+
+                def visit_Constant(self, node):
+                    if isinstance(node.value, str):
+                        return ast.copy_location(ast.Constant(value=""), node)
+                    return node
+
+            executable_tree = ExecutableSourceTransformer(
+                copy.deepcopy(handler)
+            ).visit(copy.deepcopy(handler))
+            return ast.unparse(ast.fix_missing_locations(executable_tree))
 
         for command_name, action_name, permission_name in (
             ("kick", "kick", "kick_members"),
@@ -5348,7 +5355,7 @@ def validate_generated_project(
         ):
             for handler in function_map.get(command_name, []):
                 executable_nodes = executable_handler_nodes(handler)
-                handler_source = executable_handler_source(executable_nodes)
+                handler_source = executable_handler_source(handler)
                 performs_action = any(
                     isinstance(node, ast.Call)
                     and isinstance(node.func, ast.Attribute)
@@ -5382,7 +5389,7 @@ def validate_generated_project(
 
         for clear_handler in function_map.get("clear", []):
             executable_nodes = executable_handler_nodes(clear_handler)
-            clear_source = executable_handler_source(executable_nodes)
+            clear_source = executable_handler_source(clear_handler)
             performs_purge = any(
                 isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Attribute)
@@ -5418,7 +5425,7 @@ def validate_generated_project(
 
         for unban_handler in function_map.get("unban", []):
             executable_nodes = executable_handler_nodes(unban_handler)
-            unban_source = executable_handler_source(executable_nodes)
+            unban_source = executable_handler_source(unban_handler)
             performs_unban = any(
                 isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Attribute)
