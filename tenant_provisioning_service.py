@@ -11,6 +11,7 @@ import json
 from dataclasses import dataclass
 from typing import Any, Mapping
 
+from neon_owner_sql import NeonOwnerSqlSession
 from neon_runtime_role_provisioner import (
     NeonRuntimeRole,
     NeonRuntimeRoleError,
@@ -108,12 +109,30 @@ async def provision_tenant_runtime_credentials(
         )
 
     delivery_callback = runtime_role_kwargs.get("deliver_connection_uri")
-    if not callable(delivery_callback):
+    owner_uri = runtime_role_kwargs.get("owner_connection_uri")
+    owner_hostname = runtime_role_kwargs.get("owner_expected_hostname")
+    database_name = runtime_role_kwargs.get("database_name")
+    owner_role = runtime_role_kwargs.get("database_owner_role")
+    schema_name = runtime_role_kwargs.get("schema_name")
+    if (
+        not callable(delivery_callback)
+        or not all(isinstance(value, str) and value for value in (
+            owner_uri, owner_hostname, database_name, owner_role, schema_name
+        ))
+    ):
         async with pool.acquire() as connection:
             await release_tenant_lease(
                 connection, order_id=order_id, lease_token=lease_token
             )
-        raise TypeError("runtime_role_kwargs must include a tenant-scoped Render delivery callback.")
+        raise TypeError(
+            "Tenant credential stage requires a verified owner URI, database identity, schema, and Render delivery callback."
+        )
+    owner_session = NeonOwnerSqlSession(
+        connection_uri=owner_uri,
+        expected_hostname=owner_hostname,
+        expected_database=database_name,
+        expected_owner_role=owner_role,
+    )
 
     async def persist_operation_ids(*, operation_ids: tuple[str, ...], **_identity: Any) -> bool:
         async with pool.acquire() as connection:
@@ -125,6 +144,8 @@ async def provision_tenant_runtime_credentials(
             )
 
     kwargs = dict(runtime_role_kwargs)
+    for private_key in ("owner_connection_uri", "owner_expected_hostname"):
+        kwargs.pop(private_key, None)
 
     async def deliver_to_ledger_service(uri: str) -> bool:
         # Bind the secret handoff to the Render service ID recorded in the
@@ -142,10 +163,13 @@ async def provision_tenant_runtime_credentials(
     )
     lease_released = False
     try:
-        try:
-            result = await provision_neon_runtime_role(**kwargs)
-        except NeonRuntimeRoleError:
-            raise
+        async with owner_session as owner_sql:
+            kwargs["execute_sql"] = owner_sql.execute_sql
+            kwargs["inspect_role"] = owner_sql.inspect_role
+            try:
+                result = await provision_neon_runtime_role(**kwargs)
+            except NeonRuntimeRoleError:
+                raise
         if not isinstance(result, NeonRuntimeRole) or result.role_name != runtime_role_name or result.branch_id != branch_id:
             raise TenantLedgerError("Runtime-role provisioner returned mismatched tenant identity.")
         async with pool.acquire() as connection:
