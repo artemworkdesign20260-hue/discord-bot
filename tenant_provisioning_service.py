@@ -9,7 +9,13 @@ from __future__ import annotations
 import asyncio
 import json
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Mapping
+
+from neon_runtime_role_provisioner import (
+    NeonRuntimeRole,
+    NeonRuntimeRoleError,
+    provision_neon_runtime_role,
+)
 
 from neon_tenant_provisioner import (
     NeonProvisioningError,
@@ -23,6 +29,8 @@ from tenant_provisioning_ledger import (
     mark_tenant_create_intent,
     mark_tenant_project_created,
     persist_tenant_operation_ids,
+    persist_tenant_credential_operation_ids,
+    mark_tenant_credential_ready,
     mark_tenant_reconciliation_required,
     release_tenant_lease,
 )
@@ -35,6 +43,125 @@ class TenantProjectProvisioningOutcome:
     branch_id: str | None = None
     created: bool = False
     attempt_count: int | None = None
+
+
+@dataclass(frozen=True)
+class TenantCredentialProvisioningOutcome:
+    status: str
+    role_name: str | None = None
+    branch_id: str | None = None
+    attempt_count: int | None = None
+
+
+async def provision_tenant_runtime_credentials(
+    pool: Any,
+    *,
+    order_id: int,
+    tenant_project_name: str,
+    neon_org_id: str,
+    neon_region_id: str,
+    runtime_role_name: str,
+    runtime_role_kwargs: Mapping[str, Any],
+) -> TenantCredentialProvisioningOutcome:
+    """Lease-fence the runtime-role stage and persist reset operation IDs before polling.
+
+    Provider/owner-SQL/Render callbacks are supplied by the caller. Project and
+    branch identity always come from the ledger, never from caller overrides.
+    """
+    if pool is None:
+        raise TenantLedgerError("Grox control-plane database is unavailable.")
+    if not isinstance(runtime_role_kwargs, Mapping):
+        raise TypeError("runtime_role_kwargs must be a mapping.")
+    async with pool.acquire() as connection:
+        async with connection.transaction():
+            ledger_row = await ensure_tenant_record(
+                connection,
+                order_id=order_id,
+                tenant_project_name=tenant_project_name,
+                neon_org_id=neon_org_id,
+                neon_region_id=neon_region_id,
+            )
+            if ledger_row.get("status") in {"credential_ready", "ready"}:
+                return TenantCredentialProvisioningOutcome(
+                    status=ledger_row["status"],
+                    role_name=ledger_row.get("runtime_role_name"),
+                    branch_id=ledger_row.get("neon_branch_id"),
+                )
+            claim = await claim_tenant_lease(
+                connection, order_id=order_id, lease_seconds=900
+            )
+    if claim is None:
+        return TenantCredentialProvisioningOutcome(status="busy")
+
+    lease_token = claim.get("lease_token")
+    attempt_count = claim.get("attempt_count")
+    project_id = claim.get("neon_project_id")
+    branch_id = claim.get("neon_branch_id")
+    render_service_id = claim.get("render_service_id")
+    if not lease_token:
+        raise TenantLedgerError("Tenant credential lease has no fencing token.")
+    if not all(isinstance(value, str) and value for value in (project_id, branch_id, render_service_id)):
+        async with pool.acquire() as connection:
+            await release_tenant_lease(connection, order_id=order_id, lease_token=lease_token)
+        return TenantCredentialProvisioningOutcome(
+            status="project_or_render_not_ready", attempt_count=attempt_count
+        )
+
+    async def persist_operation_ids(*, operation_ids: tuple[str, ...], **_identity: Any) -> bool:
+        async with pool.acquire() as connection:
+            return await persist_tenant_credential_operation_ids(
+                connection,
+                order_id=order_id,
+                lease_token=lease_token,
+                operation_ids=list(operation_ids),
+            )
+
+    kwargs = dict(runtime_role_kwargs)
+    # These values are authoritative ledger/control-plane state.
+    kwargs.update(
+        project_id=project_id,
+        branch_id=branch_id,
+        role_name=runtime_role_name,
+        persist_operation_ids=persist_operation_ids,
+    )
+    lease_released = False
+    try:
+        try:
+            result = await provision_neon_runtime_role(**kwargs)
+        except NeonRuntimeRoleError:
+            raise
+        if not isinstance(result, NeonRuntimeRole) or result.role_name != runtime_role_name or result.branch_id != branch_id:
+            raise TenantLedgerError("Runtime-role provisioner returned mismatched tenant identity.")
+        async with pool.acquire() as connection:
+            async with connection.transaction():
+                recorded = await mark_tenant_credential_ready(
+                    connection,
+                    order_id=order_id,
+                    lease_token=lease_token,
+                    runtime_role_name=runtime_role_name,
+                )
+                if not recorded:
+                    return TenantCredentialProvisioningOutcome(
+                        status="lease_lost", attempt_count=attempt_count
+                    )
+                released = await release_tenant_lease(
+                    connection, order_id=order_id, lease_token=lease_token
+                )
+                if not released:
+                    raise TenantLedgerError("Credential stage recorded but lease release failed.")
+        lease_released = True
+        return TenantCredentialProvisioningOutcome(
+            status="credential_ready",
+            role_name=runtime_role_name,
+            branch_id=branch_id,
+            attempt_count=attempt_count,
+        )
+    finally:
+        if not lease_released:
+            async with pool.acquire() as connection:
+                await release_tenant_lease(
+                    connection, order_id=order_id, lease_token=lease_token
+                )
 
 
 async def provision_tenant_neon_project(
