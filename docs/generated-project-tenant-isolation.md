@@ -106,6 +106,11 @@ The new `render_tenant_deploy.py` module adds a single-attempt deploy trigger an
 
 The primitive is covered by focused tests but is not yet wired to the tenant ledger, production order flow, or a real Render API client. No deploy has been triggered by these changes. The production integration still needs durable deploy-intent/deploy-ID ledger columns and helpers, a trusted Render API adapter, bounded health-probe implementation, and explicit release approval.
 
+
+The tenant ledger now also has durable Render release fields: a single-use `render_deploy_attempted_at` intent, `render_deploy_id`, the full `render_deploy_commit_sha`, and `render_deployed_at`. New lease-fenced helpers record the one-time intent, bind one exact deploy ID to the already-bound service and full commit, and transition to `ready` only when the caller supplies that same persisted identity after the deploy waiter has confirmed both Render's `live` state and a successful service `/health` check. The schema's `ready` constraint requires all these values. Five focused ledger tests cover the intent, exact identity binding, invalid IDs, and the final readiness gate. These fields are in the unapplied migration only; no production database schema has changed.
+
+Crash boundary: if a worker stops after recording deploy intent but before persisting the returned deploy ID, the next worker must not send another deploy POST. It can only perform read-only reconciliation for the exact service/commit and require an operator if identity is ambiguous. The current deploy module reconciles ambiguous POST responses within one invocation; cross-process recovery still needs a dedicated ledger-backed reconciler. The production order worker is not wired to these helpers yet.
+
 ## Release gates
 
 - [ ] Per-tenant database provisioner is implemented and idempotent.
