@@ -1477,8 +1477,9 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_bot2_rejects_unreachable_postgres_schema_initialization(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
-            "    await connect_database()\n",
-            "",
+            "    pool = await connect_database()\n",
+            "    pool = await asyncpg.create_pool(DATABASE_URL)\n",
+            1,
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
         self.assertTrue(any("схему PostgreSQL" in error for error in errors))
