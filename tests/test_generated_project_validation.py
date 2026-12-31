@@ -255,6 +255,41 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         )
         self.assertTrue(any("self-test test_lead_classification" in error for error in errors))
 
+    def test_bot2_nested_helper_cannot_spoof_missing_required_function(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "def classify_lead(text):",
+            "def renamed_classification(text):",
+        )
+        files["main.py"] += (
+            "\\ndef unrelated():\\n"
+            "    def classify_lead(text):\\n"
+            "        return True\\n"
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("classify_lead()" in error for error in errors))
+
+    def test_bot2_nested_helper_cannot_supply_self_test_assertions(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "    assert classify_lead('discord bot request')",
+            "    def hidden_assertions():\\n"
+            "        assert classify_lead('discord bot request')\\n"
+            "    pass",
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("assert-перевірки" in error for error in errors))
+
+    def test_bot2_nested_helper_cannot_supply_runner_calls(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "    test_lead_classification()",
+            "    def hidden_calls():\\n"
+            "        test_lead_classification()\\n",
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("run_self_tests() має запускати всі перевірки" in error for error in errors))
+
     def test_bot2_rejects_self_test_without_cli_flag(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace("--self-test", "--run-checks")
