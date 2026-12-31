@@ -62,6 +62,19 @@ def provisioner(fake):
     )
 
 
+async def durable_create_intent():
+    return True
+
+
+async def provision_with_create(fake):
+    return await provisioner(fake).provision_project(
+        order_id=701,
+        tenant_project_name=derive_tenant_project_name(701, TENANT_SECRET),
+        allow_create=True,
+        before_create=durable_create_intent,
+    )
+
+
 class NeonTenantProjectProvisionerTests(unittest.IsolatedAsyncioTestCase):
     def test_tenant_name_is_stable_opaque_and_order_scoped(self):
         first = derive_tenant_project_name(701, TENANT_SECRET)
@@ -93,9 +106,7 @@ class NeonTenantProjectProvisionerTests(unittest.IsolatedAsyncioTestCase):
                 },
             ),
         )
-        result = await provisioner(fake).provision_project(
-            order_id=701, tenant_project_name=derive_tenant_project_name(701, TENANT_SECRET)
-        )
+        result = await provision_with_create(fake)
         self.assertTrue(result.created)
         self.assertEqual(result.project_id, "project-701")
         self.assertEqual(result.branch_id, "branch-main")
@@ -132,9 +143,7 @@ class NeonTenantProjectProvisionerTests(unittest.IsolatedAsyncioTestCase):
             ],
             post_error=TimeoutError("do not expose provider exception"),
         )
-        result = await provisioner(fake).provision_project(
-            order_id=701, tenant_project_name=derive_tenant_project_name(701, TENANT_SECRET)
-        )
+        result = await provision_with_create(fake)
         self.assertFalse(result.created)
         self.assertEqual(
             sum(call["method"] == "POST" for call in fake.calls), 1
@@ -149,9 +158,7 @@ class NeonTenantProjectProvisionerTests(unittest.IsolatedAsyncioTestCase):
             post_error=TimeoutError("private"),
         )
         with self.assertRaises(NeonProvisioningReconciliationRequired):
-            await provisioner(fake).provision_project(
-                order_id=701, tenant_project_name=derive_tenant_project_name(701, TENANT_SECRET)
-            )
+            await provision_with_create(fake)
         self.assertEqual(sum(call["method"] == "POST" for call in fake.calls), 1)
 
     async def test_project_with_same_name_but_wrong_org_is_rejected(self):
@@ -197,11 +204,24 @@ class NeonTenantProjectProvisionerTests(unittest.IsolatedAsyncioTestCase):
             post_result=(403, {"message": "forbidden"}),
         )
         with self.assertRaisesRegex(NeonProvisioningError, "HTTP 403"):
-            await provisioner(fake).provision_project(
-                order_id=701, tenant_project_name=derive_tenant_project_name(701, TENANT_SECRET)
-            )
+            await provision_with_create(fake)
         self.assertEqual(sum(call["method"] == "POST" for call in fake.calls), 1)
         self.assertEqual(sum(call["method"] == "GET" for call in fake.calls), 1)
+
+    async def test_project_creation_is_blocked_without_ledger_intent(self):
+        fake = FakeNeonAPI(
+            get_pages=[
+                (200, {"projects": [], "pagination": {"cursor": "before"}})
+            ],
+            post_result=(201, {"project": project_record()}),
+        )
+        with self.assertRaises(NeonProvisioningReconciliationRequired):
+            await provisioner(fake).provision_project(
+                order_id=701,
+                tenant_project_name=derive_tenant_project_name(701, TENANT_SECRET),
+            )
+        self.assertFalse(any(call["method"] == "POST" for call in fake.calls))
+
 
     async def test_repeated_full_page_cursor_fails_closed_before_create(self):
         full_page = [
@@ -232,9 +252,7 @@ class NeonTenantProjectProvisionerTests(unittest.IsolatedAsyncioTestCase):
             ],
             post_result=(201, {"project": project_record(), "branch": {"id": "branch-main"}}),
         )
-        result = await provisioner(fake).provision_project(
-            order_id=701, tenant_project_name=derive_tenant_project_name(701, TENANT_SECRET)
-        )
+        result = await provision_with_create(fake)
         self.assertTrue(result.created)
         self.assertEqual(sum(call["method"] == "GET" for call in fake.calls), 2)
         self.assertEqual(sum(call["method"] == "POST" for call in fake.calls), 1)
