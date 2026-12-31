@@ -37,6 +37,7 @@ CREATE TABLE IF NOT EXISTS public.grox_tenant_database_provisioning (
         CHECK (attempt_count >= 0),
     lease_token UUID,
     lease_expires_at TIMESTAMPTZ,
+    create_attempted_at TIMESTAMPTZ,
     last_error_code TEXT
         CHECK (last_error_code IS NULL OR last_error_code ~ '^[A-Z0-9_]{1,64}$'),
     project_created_at TIMESTAMPTZ,
@@ -46,6 +47,12 @@ CREATE TABLE IF NOT EXISTS public.grox_tenant_database_provisioning (
     created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
     CHECK (tenant_key = neon_project_name),
+    CHECK (
+        status <> 'creating' OR create_attempted_at IS NOT NULL
+    ),
+    CHECK (
+        status <> 'requested' OR create_attempted_at IS NULL
+    ),
     CHECK (
         (lease_token IS NULL AND lease_expires_at IS NULL)
         OR
