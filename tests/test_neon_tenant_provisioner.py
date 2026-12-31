@@ -66,12 +66,17 @@ async def durable_create_intent():
     return True
 
 
+async def live_create_lease():
+    return True
+
+
 async def provision_with_create(fake):
     return await provisioner(fake).provision_project(
         order_id=701,
         tenant_project_name=derive_tenant_project_name(701, TENANT_SECRET),
         allow_create=True,
         before_create=durable_create_intent,
+        ensure_live_lease=live_create_lease,
     )
 
 
@@ -234,6 +239,7 @@ class NeonTenantProjectProvisionerTests(unittest.IsolatedAsyncioTestCase):
             tenant_project_name=derive_tenant_project_name(701, TENANT_SECRET),
             allow_create=True,
             before_create=record_intent,
+            ensure_live_lease=live_create_lease,
         )
         self.assertTrue(result.created)
         self.assertEqual(order, ["ledger", "neon_post"])
@@ -254,7 +260,38 @@ class NeonTenantProjectProvisionerTests(unittest.IsolatedAsyncioTestCase):
                 tenant_project_name=derive_tenant_project_name(701, TENANT_SECRET),
                 allow_create=True,
                 before_create=reject_intent,
+                ensure_live_lease=live_create_lease,
             )
+        self.assertFalse(any(call["method"] == "POST" for call in fake.calls))
+
+    async def test_lease_loss_after_intent_blocks_neon_create_post(self):
+        fake = FakeNeonAPI(
+            get_pages=[
+                (200, {"projects": [], "pagination": {"cursor": "before"}})
+            ],
+            post_result=(201, {"project": project_record()}),
+        )
+        intent_calls = []
+        lease_calls = []
+
+        async def record_intent():
+            intent_calls.append(True)
+            return True
+
+        async def lost_lease():
+            lease_calls.append(True)
+            return False
+
+        with self.assertRaises(NeonProvisioningReconciliationRequired):
+            await provisioner(fake).provision_project(
+                order_id=701,
+                tenant_project_name=derive_tenant_project_name(701, TENANT_SECRET),
+                allow_create=True,
+                before_create=record_intent,
+                ensure_live_lease=lost_lease,
+            )
+        self.assertEqual(len(intent_calls), 1)
+        self.assertEqual(len(lease_calls), 1)
         self.assertFalse(any(call["method"] == "POST" for call in fake.calls))
 
     async def test_project_creation_is_blocked_without_ledger_intent(self):
