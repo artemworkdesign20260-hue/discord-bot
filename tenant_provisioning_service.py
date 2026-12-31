@@ -57,6 +57,35 @@ class TenantCredentialProvisioningOutcome:
     attempt_count: int | None = None
 
 
+_OPERATION_ID_RE = re.compile(
+    r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+)
+
+
+def _valid_operation_ids(value: Any) -> bool:
+    return (
+        isinstance(value, (list, tuple))
+        and len(value) <= 20
+        and len(set(value)) == len(value)
+        and all(isinstance(item, str) and _OPERATION_ID_RE.fullmatch(item) for item in value)
+    )
+
+
+async def _reconcile_and_release_lease(
+    pool: Any, *, order_id: int, lease_token: Any, error_code: str
+) -> bool:
+    async with pool.acquire() as connection:
+        async with connection.transaction():
+            recorded = await mark_tenant_reconciliation_required(
+                connection, order_id=order_id, lease_token=lease_token,
+                error_code=error_code,
+            )
+            released = await release_tenant_lease(
+                connection, order_id=order_id, lease_token=lease_token
+            )
+    return recorded and released
+
+
 async def provision_tenant_runtime_credentials(
     pool: Any,
     *,
@@ -117,30 +146,25 @@ async def provision_tenant_runtime_credentials(
         try:
             persisted_credential_ids = json.loads(persisted_credential_ids)
         except (TypeError, ValueError):
-            raise TenantLedgerError("Stored credential operation IDs are malformed.") from None
-    if not isinstance(persisted_credential_ids, (list, tuple)) or any(
-        not isinstance(item, str)
-        or not re.fullmatch(
-            r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}",
-            item,
+            persisted_credential_ids = None
+    if not _valid_operation_ids(persisted_credential_ids):
+        reconciled = await _reconcile_and_release_lease(
+            pool, order_id=order_id, lease_token=lease_token,
+            error_code="CREDENTIAL_OPERATION_IDS_MALFORMED",
         )
-        for item in persisted_credential_ids
-    ) or len(persisted_credential_ids) > 20 or len(set(persisted_credential_ids)) != len(persisted_credential_ids):
-        raise TenantLedgerError("Stored credential operation IDs are malformed.")
+        return TenantCredentialProvisioningOutcome(
+            status="needs_reconciliation" if reconciled else "lease_lost",
+            attempt_count=attempt_count,
+        )
     if reset_attempted != bool(persisted_credential_ids):
         # Reset POST may have been accepted but its IDs were not durably saved,
         # or ledger state is inconsistent. Do not guess or repeat the POST.
-        async with pool.acquire() as connection:
-            async with connection.transaction():
-                recorded = await mark_tenant_reconciliation_required(
-                    connection, order_id=order_id, lease_token=lease_token,
-                    error_code="CREDENTIAL_RESET_OUTCOME_UNKNOWN",
-                )
-                released = await release_tenant_lease(
-                    connection, order_id=order_id, lease_token=lease_token
-                )
+        reconciled = await _reconcile_and_release_lease(
+            pool, order_id=order_id, lease_token=lease_token,
+            error_code="CREDENTIAL_RESET_OUTCOME_UNKNOWN",
+        )
         return TenantCredentialProvisioningOutcome(
-            status="needs_reconciliation" if recorded and released else "lease_lost",
+            status="needs_reconciliation" if reconciled else "lease_lost",
             attempt_count=attempt_count,
         )
 
@@ -329,11 +353,16 @@ async def provision_tenant_neon_project(
         try:
             persisted_operation_ids = json.loads(persisted_operation_ids)
         except (TypeError, ValueError):
-            raise TenantLedgerError("Stored Neon operation IDs are malformed.") from None
-    if not isinstance(persisted_operation_ids, (list, tuple)) or any(
-        not isinstance(item, str) for item in persisted_operation_ids
-    ):
-        raise TenantLedgerError("Stored Neon operation IDs are malformed.")
+            persisted_operation_ids = None
+    if not _valid_operation_ids(persisted_operation_ids):
+        reconciled = await _reconcile_and_release_lease(
+            pool, order_id=order_id, lease_token=lease_token,
+            error_code="NEON_OPERATION_IDS_MALFORMED",
+        )
+        return TenantProjectProvisioningOutcome(
+            status="needs_reconciliation" if reconciled else "lease_lost",
+            attempt_count=attempt_count,
+        )
 
     async def record_create_intent() -> bool:
         async with pool.acquire() as connection:
