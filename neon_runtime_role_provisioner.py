@@ -142,7 +142,7 @@ async def provision_neon_runtime_role(
             )
 
         # Grants are idempotent. Reapplying them repairs an interrupted setup
-        # without granting CREATE, CREATEDB, CREATEROLE, or BYPASSRLS.
+        # without granting database/schema administration or row-security bypass.
         await execute_sql(f"GRANT CONNECT ON DATABASE {db} TO {role}")
         await execute_sql(f"GRANT USAGE ON SCHEMA {schema} TO {role}")
         await execute_sql(
