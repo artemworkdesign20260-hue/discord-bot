@@ -307,5 +307,81 @@ class NeonTenantProjectProvisionerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sum(call["method"] == "POST" for call in fake.calls), 1)
 
 
+    async def test_wait_for_operations_polls_until_finished(self):
+        operation_id = "12345678-1234-4234-8234-123456789abc"
+        class OperationAPI:
+            def __init__(self):
+                self.statuses = ["running", "finished"]
+                self.calls = []
+            async def __call__(self, method, url, *, headers, params, payload):
+                self.calls.append((method, url))
+                status = self.statuses.pop(0)
+                return 200, {"operation": {"id": operation_id, "status": status}}
+
+        api = OperationAPI()
+        sleeps = []
+        async def fake_sleep(seconds):
+            sleeps.append(seconds)
+        result = await provisioner(api).wait_for_operations(
+            project_id="project-701",
+            operation_ids=[operation_id],
+            poll_interval_seconds=0.1,
+            sleep=fake_sleep,
+        )
+        self.assertEqual(result, ("finished",))
+        self.assertEqual(len(api.calls), 2)
+        self.assertEqual(sleeps, [0.1])
+        self.assertTrue(all(call[0] == "GET" for call in api.calls))
+
+    async def test_wait_for_operations_rejects_failed_and_unknown_statuses(self):
+        operation_id = "12345678-1234-4234-8234-123456789abc"
+        for status in ("failed", "mystery"):
+            class OperationAPI:
+                async def __call__(self, method, url, *, headers, params, payload):
+                    return 200, {"operation": {"id": operation_id, "status": status}}
+            with self.subTest(status=status):
+                with self.assertRaises(NeonProvisioningError):
+                    await provisioner(OperationAPI()).wait_for_operations(
+                        project_id="project-701",
+                        operation_ids=[operation_id],
+                    )
+
+    async def test_wait_for_operations_times_out_without_claiming_readiness(self):
+        operation_id = "12345678-1234-4234-8234-123456789abc"
+        class OperationAPI:
+            async def __call__(self, method, url, *, headers, params, payload):
+                return 200, {"operation": {"id": operation_id, "status": "running"}}
+        with self.assertRaises(NeonProvisioningReconciliationRequired):
+            await provisioner(OperationAPI()).wait_for_operations(
+                project_id="project-701",
+                operation_ids=[operation_id],
+                timeout_seconds=1,
+                poll_interval_seconds=1,
+            )
+
+    async def test_wait_for_operations_rejects_mismatched_operation_identity(self):
+        operation_id = "12345678-1234-4234-8234-123456789abc"
+        class OperationAPI:
+            async def __call__(self, method, url, *, headers, params, payload):
+                return 200, {"operation": {"id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "status": "finished"}}
+        with self.assertRaises(NeonProvisioningIdentityError):
+            await provisioner(OperationAPI()).wait_for_operations(
+                project_id="project-701",
+                operation_ids=[operation_id],
+            )
+
+    async def test_wait_for_operations_empty_list_is_immediate_and_validates_ids(self):
+        fake = FakeNeonAPI()
+        instance = provisioner(fake)
+        self.assertEqual(await instance.wait_for_operations(
+            project_id="project-701", operation_ids=[]
+        ), ())
+        with self.assertRaises(ValueError):
+            await instance.wait_for_operations(
+                project_id="project-701", operation_ids=["not-an-id"]
+            )
+        self.assertEqual(fake.calls, [])
+
+
 if __name__ == "__main__":
     unittest.main()
