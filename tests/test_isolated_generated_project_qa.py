@@ -37,8 +37,19 @@ class IsolatedGeneratedProjectQATests(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(artifact_sha256(self.files), artifact_sha256(changed))
 
     def test_rejects_empty_artifact_and_unsafe_paths(self):
-        for files in ({}, {"../escape.py": "pass"}, {"/absolute.py": "pass"},
-                      {"folder\\escape.py": "pass"}, {"folder//file.py": "pass"}):
+        for files in (
+            {},
+            {"../escape.py": "pass"},
+            {"/absolute.py": "pass"},
+            {"folder\\escape.py": "pass"},
+            {"folder//file.py": "pass"},
+            {"C:/outside.py": "pass"},
+            {"folder\x00name.py": "pass"},
+            {"folder\x01name.py": "pass"},
+            {"folder/trailing./file.py": "pass"},
+            {"folder/CON.txt": "pass"},
+            {"cafe\u0301.py": "pass"},
+        ):
             with self.subTest(files=files):
                 with self.assertRaises(ValueError):
                     artifact_sha256(files)
