@@ -26,7 +26,7 @@ RequestJson = Callable[..., Awaitable[tuple[int, ResponseBody]]]
 
 
 def _valid_neon_uri(
-    uri: str, *, role_name: str, database_name: str
+    uri: str, *, role_name: str, database_name: str, expected_hostname: str
 ) -> bool:
     if not isinstance(uri, str) or not 1 <= len(uri) <= 8192:
         return False
@@ -36,7 +36,7 @@ def _valid_neon_uri(
         return (
             parsed.scheme in {"postgres", "postgresql"}
             and bool(parsed.hostname)
-            and parsed.hostname.endswith(".neon.tech")
+            and parsed.hostname == expected_hostname
             and unquote(parsed.username or "") == role_name
             and bool(parsed.password)
             and unquote(parsed.path.lstrip("/")) == database_name
@@ -121,6 +121,7 @@ async def store_tenant_database_url_in_render(
     root_dir: str,
     role_name: str,
     database_name: str,
+    expected_hostname: str,
     database_url: str,
     request_json: RequestJson,
 ) -> bool:
@@ -149,9 +150,14 @@ async def store_tenant_database_url_in_render(
         raise ValueError("Tenant database role name is invalid.")
     if not isinstance(database_name, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,62}", database_name):
         raise ValueError("Tenant database name is invalid.")
+    if (
+        not isinstance(expected_hostname, str)
+        or not re.fullmatch(r"ep-[a-z0-9-]+(?:-pooler)?\.[a-z0-9-]+\.aws\.neon\.tech", expected_hostname)
+    ):
+        raise ValueError("Expected Neon endpoint hostname is invalid.")
     if not callable(request_json):
         raise TypeError("request_json must be callable.")
-    if not _valid_neon_uri(database_url, role_name=role_name, database_name=database_name):
+    if not _valid_neon_uri(database_url, role_name=role_name, database_name=database_name, expected_hostname=expected_hostname):
         raise ValueError("DATABASE_URL does not match the expected Neon tenant identity.")
 
     headers = {
