@@ -1,0 +1,88 @@
+import pathlib
+import unittest
+
+
+MIGRATION = pathlib.Path(
+    "migrations/20261231_sandbox_broker_base.sql"
+)
+
+
+class SandboxBrokerBaseMigrationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.sql = MIGRATION.read_text(encoding="utf-8")
+
+    def test_migration_is_atomic_and_explicitly_dedicated(self):
+        lines = self.sql.strip().splitlines()
+        self.assertEqual(lines[0], "BEGIN;")
+        self.assertEqual(lines[-1], "COMMIT;")
+        self.assertIn("Never apply this to Grox production Neon", self.sql)
+        self.assertIn("separately provisioned broker database", self.sql)
+
+    def test_role_preflight_runs_before_table_creation(self):
+        self.assertLess(self.sql.index("DO $preflight$"), self.sql.index("CREATE TABLE"))
+        for role in (
+            "sandbox_broker_api",
+            "sandbox_broker_worker",
+            "sandbox_broker_supervisor",
+        ):
+            self.assertIn(role, self.sql)
+        self.assertIn("must not participate in role memberships", self.sql)
+        self.assertIn("must not have elevated attributes", self.sql)
+
+    def test_table_matches_cleanup_migration_base_contract(self):
+        table = self.sql.split("CREATE TABLE IF NOT EXISTS public.sandbox_broker_jobs", 1)[1]
+        for column in (
+            "job_id TEXT PRIMARY KEY",
+            "tenant_id TEXT NOT NULL",
+            "outcome_candidate JSONB",
+            "revision BIGINT",
+            "state TEXT",
+            "updated_at TIMESTAMPTZ",
+        ):
+            self.assertIn(column, table)
+
+    def test_artifact_and_profile_are_immutable_and_bounded(self):
+        self.assertIn("artifact_sha256 CHAR(64)", self.sql)
+        self.assertIn("artifact_ref = 'sha256:' || artifact_sha256", self.sql)
+        self.assertIn("platform = 'Discord'", self.sql)
+        self.assertIn("qa_profile = 'discord-offline-v1'", self.sql)
+        self.assertIn("attempt_limit BETWEEN 1 AND 3", self.sql)
+
+    def test_lease_is_all_or_nothing_and_fenced(self):
+        self.assertIn("lease_token_hash CHAR(64)", self.sql)
+        self.assertIn("lease_deadline_at", self.sql)
+        self.assertIn("revision BIGINT NOT NULL DEFAULT 0", self.sql)
+        self.assertIn("lease_deadline_at >= lease_expires_at", self.sql)
+
+    def test_pass_requires_all_independent_proofs_and_cleanup(self):
+        passed = self.sql.split("state <> 'PASSED'", 1)[1].split("),", 1)[0]
+        for proof in (
+            "result_status = 'PASSED'",
+            "cleanup_succeeded IS TRUE",
+            "worker_isolation_confirmed IS TRUE",
+            "checks_passed IS TRUE",
+            "health_check_passed IS TRUE",
+            "finished_at IS NOT NULL",
+            "lease_owner IS NULL",
+        ):
+            self.assertIn(proof, passed)
+
+    def test_no_direct_service_role_table_grants_or_worker_db_access(self):
+        self.assertNotRegex(
+            self.sql,
+            r"(?i)GRANT\s+(?:SELECT|INSERT|UPDATE|ALL).*sandbox_broker_jobs",
+        )
+        self.assertIn("worker receives no database credentials", self.sql)
+
+    def test_no_secrets_or_unbounded_log_columns_are_stored(self):
+        for forbidden in (
+            "discord_token", "render_api_key", "github_token",
+            "groq_api_key", "gemini_api_key", "connection_string",
+            "stdout", "stderr",
+        ):
+            self.assertNotIn(forbidden, self.sql.lower())
+
+
+if __name__ == "__main__":
+    unittest.main()
