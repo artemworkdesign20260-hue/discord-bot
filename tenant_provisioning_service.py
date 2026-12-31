@@ -355,10 +355,6 @@ async def provision_tenant_neon_project(
                         "CREDENTIAL_RESET_OUTCOME_UNKNOWN", "CREDENTIAL_RESET_INTENT_PENDING"
                     }
                 )
-                or (
-                    ledger_row.get("credential_reset_attempted_at") is not None
-                    and terminal_status not in {"credential_ready", "ready"}
-                )
             ):
                 return TenantProjectProvisioningOutcome(
                     status="needs_reconciliation",
@@ -381,6 +377,24 @@ async def provision_tenant_neon_project(
     if lease_token is None:
         raise TenantLedgerError("Tenant lease claim did not return a fencing token.")
     attempt_count = claim.get("attempt_count")
+    if claim.get("credential_reset_attempted_at") is not None:
+        async with pool.acquire() as connection:
+            recorded = await mark_tenant_reconciliation_required(
+                connection,
+                order_id=order_id,
+                lease_token=lease_token,
+                error_code="CREDENTIAL_RESET_INTENT_PENDING",
+            )
+        async with pool.acquire() as connection:
+            await release_tenant_lease(
+                connection, order_id=order_id, lease_token=lease_token
+            )
+        return TenantProjectProvisioningOutcome(
+            status="needs_reconciliation" if recorded else "lease_lost",
+            project_id=claim.get("neon_project_id"),
+            branch_id=claim.get("neon_branch_id"),
+            attempt_count=attempt_count,
+        )
     allow_create = claim.get("create_attempted_at") is None
     persisted_operation_ids = claim.get("neon_operation_ids") or []
     # asyncpg's default json/jsonb codec returns text unless a custom codec is installed.
