@@ -28,7 +28,8 @@ class GenerationPipelineTests(unittest.IsolatedAsyncioTestCase):
                 events.append("groq_plan")
                 import json
                 return {"content": json.dumps(PLAN, ensure_ascii=False)}
-            if "Ти — незалежний старший Python/Discord code reviewer" in prompt:
+            if ("Ти — незалежний старший Python/Discord code reviewer" in prompt
+                    or "reviewer інтеграції" in prompt):
                 events.append("groq_review")
                 response = reviewer_responses[review_index]
                 review_index += 1
@@ -63,8 +64,9 @@ class GenerationPipelineTests(unittest.IsolatedAsyncioTestCase):
         files, events, prompts = await self._run_pipeline([
             '{"approved": true, "issues": []}',
             '{"approved": true, "issues": []}',
+            '{"approved": true, "issues": []}',
         ])
-        self.assertEqual(events, ["groq_plan", "gemini_code", "groq_review", "groq_review"])
+        self.assertEqual(events, ["groq_plan", "gemini_code", "groq_review", "groq_review", "groq_review"])
         self.assertEqual(len(prompts), 1)
         self.assertIn("ПЛАН РЕАЛІЗАЦІЇ", prompts[0])
         self.assertEqual(files["main.py"], "import discord")
@@ -82,7 +84,7 @@ class GenerationPipelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             events,
             ["groq_plan", "gemini_code", "groq_review", "groq_review",
-             "gemini_code", "groq_review", "groq_review"],
+             "gemini_code", "groq_review", "groq_review", "groq_review"],
         )
         self.assertEqual(len(prompts), 2)
         self.assertIn("Add a required permission check.", prompts[1])
