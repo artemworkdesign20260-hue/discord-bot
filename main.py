@@ -9884,6 +9884,83 @@ def validate_generated_project(
 
         # Check that Bot 2's durable checkpoint helpers are actually wired
         # into startup, message ingestion, and recovery—not merely defined.
+        # Ensure the PostgreSQL pool returned by the connection factory is
+        # retained in the module scope used by message, recovery, and lease
+        # helpers. Merely awaiting connect_database() and discarding its
+        # return value leaves every later pool access uninitialized.
+        database_pool_initializers = []
+        for initializer_name, initializer_node in storage_functions.items():
+            initializer_pool_names = set()
+            initializer_globals = {
+                name
+                for statement in reachable_executable_nodes(initializer_node)
+                if isinstance(statement, ast.Global)
+                for name in statement.names
+            }
+            for initializer_statement in reachable_executable_nodes(initializer_node):
+                if not isinstance(initializer_statement, (ast.Assign, ast.AnnAssign)):
+                    continue
+                initializer_value = initializer_statement.value
+                if not any(
+                    isinstance(child, ast.Call)
+                    and isinstance(child.func, ast.Attribute)
+                    and child.func.attr == "create_pool"
+                    for child in ast.walk(initializer_value)
+                ):
+                    continue
+                targets = (
+                    initializer_statement.targets
+                    if isinstance(initializer_statement, ast.Assign)
+                    else [initializer_statement.target]
+                )
+                initializer_pool_names.update(
+                    target.id for target in targets if isinstance(target, ast.Name)
+                )
+            if initializer_pool_names:
+                database_pool_initializers.append(
+                    (initializer_name, initializer_pool_names, initializer_globals)
+                )
+
+        database_pool_is_retained = False
+        for initializer_name, pool_names, initializer_globals in database_pool_initializers:
+            if pool_names & initializer_globals:
+                database_pool_is_retained = True
+                break
+            main_initializer = storage_functions.get("main")
+            if main_initializer is None:
+                continue
+            main_globals = {
+                name
+                for statement in reachable_executable_nodes(main_initializer)
+                if isinstance(statement, ast.Global)
+                for name in statement.names
+            }
+            for assignment in reachable_executable_nodes(main_initializer):
+                if not isinstance(assignment, (ast.Assign, ast.AnnAssign)):
+                    continue
+                value = assignment.value
+                if not (
+                    isinstance(value, ast.Await)
+                    and isinstance(value.value, ast.Call)
+                    and isinstance(value.value.func, ast.Name)
+                    and value.value.func.id == initializer_name
+                ):
+                    continue
+                targets = assignment.targets if isinstance(assignment, ast.Assign) else [assignment.target]
+                assigned_names = {
+                    target.id for target in targets if isinstance(target, ast.Name)
+                }
+                if assigned_names & pool_names & main_globals:
+                    database_pool_is_retained = True
+                    break
+            if database_pool_is_retained:
+                break
+        if database_pool_initializers and not database_pool_is_retained:
+            errors.append(
+                "Bot 2 має зберігати створений PostgreSQL pool у спільній змінній: "
+                "connect_database() не може повертати pool, який main() просто відкидає."
+            )
+
         def awaited_function_calls(function_node):
             # Count only awaits in reachable executable code. A dead branch
             # such as "if False: await process_checkpoint(...)" must not
