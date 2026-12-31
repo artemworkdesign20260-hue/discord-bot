@@ -9,6 +9,7 @@ from tenant_provisioning_ledger import (
     mark_tenant_create_intent,
     mark_tenant_project_created,
     mark_tenant_credential_ready,
+    persist_tenant_render_service_id,
     persist_tenant_operation_ids,
     persist_tenant_credential_operation_ids,
     mark_tenant_reconciliation_required,
@@ -240,6 +241,29 @@ class TenantProvisioningLedgerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(connection.calls, [])
 
 
+    async def test_render_service_id_is_bound_once_under_live_lease(self):
+        token = uuid.uuid4()
+        connection = FakeConnection([{"order_id": ORDER_ID}])
+        self.assertTrue(await persist_tenant_render_service_id(
+            connection, order_id=ORDER_ID, lease_token=token,
+            service_id="srv-12345678",
+        ))
+        query, args = connection.calls[0]
+        self.assertIn("render_service_id = $3", query)
+        self.assertIn("lease_token = $2", query)
+        self.assertIn("lease_expires_at > clock_timestamp()", query)
+        self.assertIn("render_service_id IS NULL OR render_service_id = $3", query)
+        self.assertEqual(args, (ORDER_ID, token, "srv-12345678"))
+
+    async def test_invalid_render_service_id_is_rejected_before_database_call(self):
+        connection = FakeConnection()
+        with self.assertRaises(ValueError):
+            await persist_tenant_render_service_id(
+                connection, order_id=ORDER_ID, lease_token=uuid.uuid4(),
+                service_id="not-a-render-id",
+            )
+        self.assertEqual(connection.calls, [])
+
     async def test_credential_ready_requires_persisted_operations_and_live_lease(self):
         token = uuid.uuid4()
         connection = FakeConnection([{"order_id": ORDER_ID}])
@@ -250,6 +274,7 @@ class TenantProvisioningLedgerTests(unittest.IsolatedAsyncioTestCase):
         query, args = connection.calls[0]
         self.assertIn("status = 'credential_ready'", query)
         self.assertIn("credential_operation_ids <> '[]'::jsonb", query)
+        self.assertIn("render_service_id IS NOT NULL", query)
         self.assertIn("lease_expires_at > clock_timestamp()", query)
         self.assertIn("credential_ready_at = clock_timestamp()", query)
         self.assertEqual(args, (ORDER_ID, token, "grox_runtime_814"))
