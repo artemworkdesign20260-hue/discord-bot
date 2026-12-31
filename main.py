@@ -5294,9 +5294,20 @@ def validate_generated_project(
             return nodes
 
         def executable_handler_source(nodes):
-            return "\\n".join(
-                ast.get_source_segment(main_code, node) or "" for node in nodes
+            nested_definitions = (
+                ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda,
             )
+            snippets = []
+            for node in nodes:
+                # A compound statement's full source span can contain a nested
+                # definition even though traversal skips that definition.
+                if any(
+                    isinstance(child, nested_definitions)
+                    for child in ast.walk(node) if child is not node
+                ):
+                    continue
+                snippets.append(ast.get_source_segment(main_code, node) or "")
+            return "\\n".join(snippets)
 
         for command_name, action_name, permission_name in (
             ("kick", "kick", "kick_members"),
