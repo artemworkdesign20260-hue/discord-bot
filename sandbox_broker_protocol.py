@@ -110,14 +110,14 @@ class QATerminalResult:
         ):
             if type(value[field]) is not bool:
                 raise ValueError(f"QA result field must be boolean: {field}.")
-        if value["cleanup_succeeded"] is not True:
-            raise ValueError("A terminal QA result requires confirmed worker cleanup.")
-        if value["status"] == "PASSED" and not all(
-            value[field] is True for field in (
+        if value["status"] == "PASSED":
+            for field in (
                 "worker_isolation_confirmed", "checks_passed", "health_check_passed",
-            )
-        ):
-            raise ValueError("PASSED requires isolation, checks, and health confirmation.")
+            ):
+                if value[field] is not True:
+                    raise ValueError(f"PASSED requires {field}.")
+        if value["cleanup_succeeded"] is not True:
+            raise ValueError("A terminal QA result requires cleanup_succeeded confirmation.")
         return cls(**dict(value))
 
     def to_mapping(self) -> dict:
