@@ -70,8 +70,23 @@ class SandboxBrokerCleanupMigrationTests(unittest.TestCase):
         claim = self.sql.split("AS $claim_cleanup$", 2)[1].split("$claim_cleanup$;", 2)[0]
         self.assertEqual(claim.count("FOR UPDATE SKIP LOCKED"), 1)
         self.assertIn("cleanup_attempt_count < cleanup_attempt_limit", claim)
+        self.assertIn("cleanup_lease_owner IS NOT NULL", claim)
         self.assertIn("cleanup_lease_expires_at <= clock_timestamp()", claim)
+        self.assertIn("NEEDS_RECONCILIATION", claim)
+        self.assertIn("CLEANUP_LEASE_EXPIRED_REQUIRES_RECONCILIATION", claim)
         self.assertIn("cleanup_revision = cleanup_revision + 1", claim)
+
+    def test_expired_cleanup_lease_is_quarantined_not_reclaimed(self):
+        claim = self.sql.split("AS $claim_cleanup$", 2)[1].split("$claim_cleanup$;", 2)[0]
+        quarantine = claim.split("SELECT job_id", 1)[0]
+        self.assertIn("state = 'NEEDS_RECONCILIATION'", quarantine)
+        self.assertIn("cleanup_lease_owner IS NOT NULL", quarantine)
+        self.assertIn("cleanup_lease_expires_at <= clock_timestamp()", quarantine)
+        self.assertIn("cleanup_manual_review_required = TRUE", quarantine)
+        selection = claim.split("SELECT job_id", 1)[1]
+        self.assertIn("cleanup_lease_owner IS NULL", selection)
+        self.assertIn("cleanup_lease_expires_at IS NULL", selection)
+        self.assertNotIn("cleanup_lease_expires_at <= clock_timestamp()", selection)
 
     def test_cleanup_functions_use_hardened_definer_context(self):
         for function_name in (
@@ -94,7 +109,9 @@ class SandboxBrokerCleanupMigrationTests(unittest.TestCase):
         claim = self.sql.split("$claim_cleanup$", 2)[1]
         self.assertIn("FOR UPDATE SKIP LOCKED", claim)
         self.assertIn("cleanup_attempt_count < cleanup_attempt_limit", claim)
-        self.assertIn("cleanup_lease_expires_at <= clock_timestamp()", claim)
+        self.assertIn("cleanup_lease_owner IS NULL", claim)
+        self.assertIn("cleanup_lease_expires_at IS NULL", claim)
+        self.assertNotIn("OR cleanup_lease_expires_at <= clock_timestamp()", claim)
         self.assertIn("cleanup_manual_review_required = FALSE", claim)
 
     def test_heartbeat_is_fenced_and_cannot_extend_past_deadline(self):
