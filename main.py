@@ -4491,11 +4491,13 @@ def validate_generated_project(
                         for node in ast.walk(argument)
                     )
 
-                def executable_function_nodes(function):
-                    # Ignore nested helpers/classes/lambdas: their code is not
-                    # executed merely because the containing function runs.
-                    pending = list(reversed(function.body))
-                    result = []
+                def executable_ast_nodes(root):
+                    # Walk executable statements but never descend into nested
+                    # function/class/lambda bodies.
+                    if isinstance(root, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        pending = list(reversed(root.body))
+                    else:
+                        pending = [root]
                     while pending:
                         node = pending.pop()
                         if isinstance(
@@ -4503,9 +4505,8 @@ def validate_generated_project(
                             (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda),
                         ):
                             continue
-                        result.append(node)
+                        yield node
                         pending.extend(reversed(list(ast.iter_child_nodes(node))))
-                    return result
 
                 module_functions = [
                     node for node in discord_tree.body
@@ -4525,8 +4526,7 @@ def validate_generated_project(
                     and bool(node.value.args)
                     and passes_discord_token(node.value.args[0])
                     for handler in async_main_functions
-                    for root in executable_function_nodes(handler)
-                    for node in ast.walk(root)
+                    for node in executable_ast_nodes(handler)
                 )
                 if not has_gateway_start:
                     errors.append(
@@ -4538,8 +4538,7 @@ def validate_generated_project(
                 health_server_start_lines = [
                     node.lineno
                     for handler in async_main_functions
-                    for root in executable_function_nodes(handler)
-                    for node in ast.walk(root)
+                    for node in executable_ast_nodes(handler)
                     if isinstance(node, ast.Await)
                     and isinstance(node.value, ast.Call)
                     and isinstance(node.value.func, ast.Name)
@@ -4967,11 +4966,10 @@ def validate_generated_project(
 
                 root_health_handler_names = set()
                 for module_function in module_functions:
-                        for root in executable_function_nodes(module_function):
-                            for candidate in ast.walk(root):
-                                if not isinstance(candidate, ast.Call) or not isinstance(candidate.func, ast.Attribute):
-                                    continue
-                                route_name = candidate.func.attr
+                    for candidate in executable_ast_nodes(module_function):
+                        if not isinstance(candidate, ast.Call) or not isinstance(candidate.func, ast.Attribute):
+                            continue
+                        route_name = candidate.func.attr
                         if route_name == "add_get" and len(candidate.args) >= 2:
                             path_arg, handler_arg = candidate.args[0], candidate.args[1]
                         elif route_name == "add_route" and len(candidate.args) >= 3:
@@ -5086,7 +5084,7 @@ def validate_generated_project(
                         for child in ast.walk(node)
                     )
                     for handler in root_health_handlers
-                    for node in ast.walk(handler)
+                    for node in executable_ast_nodes(handler)
                 )
                 if stringified_bot_id:
                     errors.append(
@@ -5101,9 +5099,9 @@ def validate_generated_project(
 
                 health_server_functions = set()
                 for function in module_functions:
-                    function_nodes = executable_function_nodes(function)
+                    function_nodes = list(executable_ast_nodes(function))
                     calls = [
-                        node for root in function_nodes for node in ast.walk(root)
+                        node for node in function_nodes
                         if isinstance(node, ast.Call)
                     ]
                     has_public_tcp_site = any(
@@ -5159,8 +5157,7 @@ def validate_generated_project(
                         and contains_health_server_start(node)
                     )
                     for function in async_main_functions
-                    for root in executable_function_nodes(function)
-                    for node in ast.walk(root)
+                    for node in executable_ast_nodes(function)
                 )
 
                 def is_gateway_start_call(node):
@@ -5192,7 +5189,7 @@ def validate_generated_project(
                         and contains_gateway_start(node)
                     )
                     for function in async_main_functions
-                    for node in ast.walk(function)
+                    for node in executable_ast_nodes(function)
                 )
                 def is_guarded_main_entrypoint(statement):
                     if not isinstance(statement, ast.If):
