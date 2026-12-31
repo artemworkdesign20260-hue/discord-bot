@@ -149,10 +149,12 @@ class NeonTenantProjectProvisioner:
                 return matches
             pagination = body.get("pagination")
             next_cursor = pagination.get("cursor") if isinstance(pagination, Mapping) else None
-            if not isinstance(next_cursor, str) or not next_cursor or next_cursor in seen_cursors:
+            if not isinstance(next_cursor, str) or not next_cursor:
                 raise NeonProvisioningError(
                     "Neon project listing was incomplete; refusing to create a possibly duplicate project."
                 )
+            if next_cursor in seen_cursors and len(projects) < PROJECT_PAGE_SIZE:
+                return matches
             seen_cursors.add(next_cursor)
             cursor = next_cursor
 
@@ -167,6 +169,7 @@ class NeonTenantProjectProvisioner:
         expected_name: str,
         created: bool,
         operations: Any = None,
+        branch_info: Any = None,
     ) -> NeonTenantProject:
         project_id = project.get("id")
         actual_name = project.get("name")
@@ -182,7 +185,7 @@ class NeonTenantProjectProvisioner:
             raise NeonProvisioningIdentityError(
                 "Neon project identity does not match the requested tenant, organization, or region."
             )
-        branch = project.get("branch")
+        branch = branch_info if isinstance(branch_info, Mapping) else project.get("branch")
         branch_id = branch.get("id") if isinstance(branch, Mapping) else None
         operation_ids: list[str] = []
         if isinstance(operations, list):
@@ -254,6 +257,7 @@ class NeonTenantProjectProvisioner:
                 expected_name=project_name,
                 created=True,
                 operations=body.get("operations"),
+                branch_info=body.get("branch"),
             )
 
         if status in {408, 409, 423, 429} or status >= 500:
