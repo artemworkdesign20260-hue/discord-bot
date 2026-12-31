@@ -17,6 +17,7 @@ from urllib.parse import quote
 import aiohttp
 from google import genai
 from github_atomic_publish import publish_files_atomically, generated_project_branch
+from isolated_generated_project_qa import run_isolated_generated_project_qa, verify_isolated_qa_result
 from groq_retry import is_groq_tpm_limit_error, is_retryable_groq_error, parse_retry_delay_seconds, format_groq_response
 from project_generation import generate_discord_project
 from gemini_provider import generate_gemini_text
@@ -6562,6 +6563,31 @@ async def build_and_deploy_software_bot(
         )
         return False
 
+    # Static review is not runtime isolation. Do not request or reserve a
+    # Discord token, publish to GitHub, or deploy until the exact artifact has
+    # passed the dedicated isolated QA runner and cleanup has been confirmed.
+    try:
+        qa_result = await run_isolated_generated_project_qa(
+            files,
+            platform=generated_platform,
+        )
+        verify_isolated_qa_result(files, qa_result)
+    except Exception as error:
+        order.error_type = type(error).__name__
+        order.error_stage = "isolated_qa"
+        print(
+            f"[ISOLATED QA BLOCKED] {type(error).__name__}; "
+            "token reservation, GitHub publication, and Render deployment skipped."
+        )
+        await retry_discord_request(
+            thread.send,
+            "🔒 **Безпечний запуск тестового середовища ще не підключений.**\n\n"
+            "Статична перевірка коду пройдена, але ізольоване виконання та очищення "
+            "тимчасового середовища не підтверджені. Я зупинив замовлення до "
+            "отримання Discord-токена, публікації в GitHub і запуску в Render.",
+        )
+        return False
+
     # Collect the credential only after code generation and its prerequisites
     # succeed. This minimizes how long the raw token remains in process memory
     # and avoids asking for a secret when generation cannot proceed.
@@ -6602,6 +6628,9 @@ async def build_and_deploy_software_bot(
     await notify_order_progress(thread, "📦 **Публікую перевірені файли в GitHub...**")
 
     try:
+        # Recompute the digest immediately before publication. A successful QA
+        # result for different bytes must never authorize this GitHub commit.
+        verify_isolated_qa_result(files, qa_result)
         async with GITHUB_WRITE_LOCK:
             async with aiohttp.ClientSession(
                 timeout=aiohttp.ClientTimeout(total=120)
