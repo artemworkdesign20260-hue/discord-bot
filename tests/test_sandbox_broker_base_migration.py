@@ -55,6 +55,11 @@ class SandboxBrokerBaseMigrationTests(unittest.TestCase):
         self.assertIn("revision BIGINT NOT NULL DEFAULT 0", self.sql)
         self.assertIn("lease_deadline_at >= lease_expires_at", self.sql)
 
+    def test_execution_lease_cannot_survive_outside_running_state(self):
+        self.assertIn("state = 'RUNNING'\\n        OR (", self.sql)
+        self.assertIn("lease_owner IS NULL AND lease_token_hash IS NULL", self.sql)
+        self.assertIn("lease_expires_at IS NULL AND lease_deadline_at IS NULL", self.sql)
+
     def test_pass_requires_all_independent_proofs_and_cleanup(self):
         passed = self.sql.split("state <> 'PASSED'", 1)[1].split("),", 1)[0]
         for proof in (
