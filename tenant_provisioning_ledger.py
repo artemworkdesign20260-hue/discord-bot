@@ -504,3 +504,123 @@ async def release_tenant_lease(
         token,
     )
     return row is not None
+
+
+async def mark_tenant_render_deploy_intent(
+    connection: Any,
+    *,
+    order_id: int,
+    lease_token: uuid.UUID | str,
+) -> bool:
+    """Persist the single-use Render deploy intent before its POST."""
+    _positive_int(order_id, "order_id")
+    token = _lease_token(lease_token)
+    row = await connection.fetchrow(
+        f"""
+        UPDATE {TABLE}
+        SET render_deploy_attempted_at = clock_timestamp(),
+            updated_at = clock_timestamp()
+        WHERE order_id = $1
+          AND lease_token = $2
+          AND lease_expires_at > clock_timestamp()
+          AND status = 'credential_ready'
+          AND render_service_id IS NOT NULL
+          AND render_deploy_attempted_at IS NULL
+          AND render_deploy_id IS NULL
+        RETURNING order_id
+        """,
+        order_id,
+        token,
+    )
+    return row is not None
+
+
+async def persist_tenant_render_deploy_id(
+    connection: Any,
+    *,
+    order_id: int,
+    lease_token: uuid.UUID | str,
+    service_id: str,
+    deploy_id: str,
+    commit_sha: str,
+) -> bool:
+    """Bind one exact Render deploy to its service and full Git commit."""
+    _positive_int(order_id, "order_id")
+    token = _lease_token(lease_token)
+    if not isinstance(service_id, str) or not re.fullmatch(r"srv-[A-Za-z0-9-]{8,80}", service_id):
+        raise ValueError("render service ID is invalid.")
+    if not isinstance(deploy_id, str) or not re.fullmatch(r"dep-[A-Za-z0-9-]{8,100}", deploy_id):
+        raise ValueError("render deploy ID is invalid.")
+    if not isinstance(commit_sha, str) or not re.fullmatch(r"[0-9a-fA-F]{40}", commit_sha):
+        raise ValueError("commit_sha must be a full Git commit hash.")
+    row = await connection.fetchrow(
+        f"""
+        UPDATE {TABLE}
+        SET render_deploy_id = $4,
+            render_deploy_commit_sha = $5,
+            updated_at = clock_timestamp()
+        WHERE order_id = $1
+          AND lease_token = $2
+          AND lease_expires_at > clock_timestamp()
+          AND status = 'credential_ready'
+          AND render_service_id = $3
+          AND render_deploy_attempted_at IS NOT NULL
+          AND (render_deploy_id IS NULL OR render_deploy_id = $4)
+          AND (render_deploy_commit_sha IS NULL OR render_deploy_commit_sha = $5)
+        RETURNING order_id
+        """,
+        order_id,
+        token,
+        service_id,
+        deploy_id,
+        commit_sha,
+    )
+    return row is not None
+
+
+async def mark_tenant_ready(
+    connection: Any,
+    *,
+    order_id: int,
+    lease_token: uuid.UUID | str,
+    service_id: str,
+    deploy_id: str,
+    commit_sha: str,
+) -> bool:
+    """Mark tenant ready only after its exact persisted deploy is health-verified."""
+    _positive_int(order_id, "order_id")
+    token = _lease_token(lease_token)
+    if not isinstance(service_id, str) or not re.fullmatch(r"srv-[A-Za-z0-9-]{8,80}", service_id):
+        raise ValueError("render service ID is invalid.")
+    if not isinstance(deploy_id, str) or not re.fullmatch(r"dep-[A-Za-z0-9-]{8,100}", deploy_id):
+        raise ValueError("render deploy ID is invalid.")
+    if not isinstance(commit_sha, str) or not re.fullmatch(r"[0-9a-fA-F]{40}", commit_sha):
+        raise ValueError("commit_sha must be a full Git commit hash.")
+    row = await connection.fetchrow(
+        f"""
+        UPDATE {TABLE}
+        SET status = 'ready',
+            render_deployed_at = clock_timestamp(),
+            ready_at = clock_timestamp(),
+            lease_token = NULL,
+            lease_expires_at = NULL,
+            last_error_code = NULL,
+            updated_at = clock_timestamp()
+        WHERE order_id = $1
+          AND lease_token = $2
+          AND lease_expires_at > clock_timestamp()
+          AND status = 'credential_ready'
+          AND render_service_id = $3
+          AND render_deploy_id = $4
+          AND render_deploy_commit_sha = $5
+          AND render_deploy_attempted_at IS NOT NULL
+          AND render_deployed_at IS NULL
+        RETURNING order_id
+        """,
+        order_id,
+        token,
+        service_id,
+        deploy_id,
+        commit_sha,
+    )
+    return row is not None
