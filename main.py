@@ -5028,7 +5028,7 @@ def validate_generated_project(
                         and node.func.attr == "json_response"
                     )
                     for handler in root_health_handlers
-                    for node in ast.walk(handler)
+                    for node in executable_ast_nodes(handler)
                 )
                 if not has_json_response:
                     errors.append(
@@ -5123,7 +5123,7 @@ def validate_generated_project(
                         and isinstance(node.value, ast.Call)
                         and isinstance(node.value.func, ast.Attribute)
                         and node.value.func.attr == "start"
-                        for root in function_nodes for node in ast.walk(root)
+                        for node in function_nodes
                     )
                     if has_public_tcp_site and starts_site:
                         health_server_functions.add(function.name)
@@ -5141,7 +5141,7 @@ def validate_generated_project(
                         isinstance(child, ast.Call)
                         and isinstance(child.func, ast.Name)
                         and child.func.id in health_server_functions
-                        for child in ast.walk(node)
+                        for child in executable_ast_nodes(node)
                     )
 
                 starts_health_from_main = any(
