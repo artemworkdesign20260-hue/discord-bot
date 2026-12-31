@@ -277,6 +277,8 @@ class TenantProvisioningLedgerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("credential_operation_ids <> '[]'::jsonb", query)
         self.assertIn("render_service_id IS NOT NULL", query)
         self.assertIn("lease_expires_at > clock_timestamp()", query)
+        self.assertIn("lease_token = NULL", query)
+        self.assertIn("lease_expires_at = NULL", query)
         self.assertIn("credential_ready_at = clock_timestamp()", query)
         self.assertEqual(args, (ORDER_ID, token, "grox_runtime_814"))
 
