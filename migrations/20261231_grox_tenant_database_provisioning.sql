@@ -45,6 +45,7 @@ CREATE TABLE IF NOT EXISTS public.grox_tenant_database_provisioning (
     deleted_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    CHECK (tenant_key = neon_project_name),
     CHECK (
         (lease_token IS NULL AND lease_expires_at IS NULL)
         OR
