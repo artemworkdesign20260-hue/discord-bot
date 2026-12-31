@@ -128,7 +128,9 @@ class GeneratedTenantIsolationGuardTests(unittest.TestCase):
             / "neon_runtime_role_provisioner.py"
         )
         source = module_path.read_text(encoding="utf-8").lower()
-        self.assertIn("await create_role(role_name, temporary_password)", source)
+        self.assertIn("await create_role_with_lease(role_name, temporary_password)", source)
+        self.assertIn("await require_live_lease()", source)
+        self.assertIn("return await create_role(name, password)", source)
         self.assertNotIn("password {_literal(temporary_password)}", source)
         owner_source = (
             Path(__file__).resolve().parents[1] / "neon_owner_sql.py"
