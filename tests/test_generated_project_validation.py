@@ -1080,13 +1080,14 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         files = self.valid_files()
         files["main.py"] += (
             "\nasync def kick(interaction, member, guild, bot_member):\n"
-            "    def hidden_checks():\n"
-            "        if not interaction.user.guild_permissions.kick_members: return\n"
-            "        if not bot_member.guild_permissions.kick_members: return\n"
-            "        if member.top_role >= bot_member.top_role: return\n"
-            "        if member.top_role >= interaction.user.top_role: return\n"
-            "        if member.id in (interaction.user.id, bot.user.id, guild.owner_id): return\n"
-            "        if interaction.user.id != guild.owner_id: return\n"
+            "    if True:\n"
+            "        def hidden_checks():\n"
+            "            if not interaction.user.guild_permissions.kick_members: return\n"
+            "            if not bot_member.guild_permissions.kick_members: return\n"
+            "            if member.top_role >= bot_member.top_role: return\n"
+            "            if member.top_role >= interaction.user.top_role: return\n"
+            "            if member.id in (interaction.user.id, bot.user.id, guild.owner_id): return\n"
+            "            if interaction.user.id != guild.owner_id: return\n"
             "    await member.kick()\n"
         )
         errors = validate_generated_project(files, require_discord=True)
