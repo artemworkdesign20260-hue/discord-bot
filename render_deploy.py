@@ -6,7 +6,6 @@ from urllib.parse import urlsplit
 
 _ALLOWED_GENERATED_ENV = {
     "DISCORD_TOKEN",
-    "GROQ_API_KEY",
     "BOT2_MODE",
     "BOT2_MIN_GUILD_MEMBERS",
     "DATABASE_URL",
