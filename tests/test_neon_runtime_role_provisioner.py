@@ -68,6 +68,9 @@ class NeonRuntimeRoleProvisionerTests(IsolatedAsyncioTestCase):
         self.assertIn('CREATE ROLE "grox_runtime_921" NOLOGIN PASSWORD ', sql[0])
         self.assertIn("GRANT CONNECT ON DATABASE", sql[1])
         self.assertIn("GRANT USAGE ON SCHEMA", sql[2])
+        self.assertNotIn("CREATE ON SCHEMA", " ".join(sql))
+        self.assertNotIn("CREATEDB", " ".join(sql))
+        self.assertNotIn("CREATEROLE", " ".join(sql))
         self.assertIn("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES", sql[3])
         self.assertIn("GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES", sql[4])
         self.assertIn("ALTER DEFAULT PRIVILEGES FOR ROLE", sql[5])
@@ -129,6 +132,22 @@ class NeonRuntimeRoleProvisionerTests(IsolatedAsyncioTestCase):
             await self.provision(callbacks)
         sql = [call.args[0] for call in callbacks["execute_sql"].await_args_list]
         self.assertEqual(sql[-1], 'ALTER ROLE "grox_runtime_921" NOLOGIN')
+
+    async def test_ambiguous_login_command_failure_attempts_no_login_recovery(self):
+        callbacks = self.make_callbacks()
+        original_execute = callbacks["execute_sql"]
+
+        async def execute_with_ambiguous_login(sql):
+            await original_execute(sql)
+            if sql.endswith(" LOGIN"):
+                raise TimeoutError("simulated lost response")
+
+        callbacks["execute_sql"] = AsyncMock(side_effect=execute_with_ambiguous_login)
+        with self.assertRaises(NeonRuntimeRoleError):
+            await self.provision(callbacks)
+        sql = [call.args[0] for call in original_execute.await_args_list]
+        self.assertEqual(sql[-1], 'ALTER ROLE "grox_runtime_921" NOLOGIN')
+        callbacks["deliver_connection_uri"].assert_not_awaited()
 
     async def test_wrong_connection_identity_disables_login(self):
         callbacks = self.make_callbacks()
