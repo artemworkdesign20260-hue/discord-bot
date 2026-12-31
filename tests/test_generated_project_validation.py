@@ -199,14 +199,14 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_nested_helper_inside_main_cannot_spoof_health_or_gateway_start(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
-            "async def main():\\n"
-            "    await start_health_server()\\n"
-            "    await bot.start(os.getenv(\\"DISCORD_TOKEN\\"))",
-            "async def main():\\n"
-            "    async def hidden_startup():\\n"
-            "        await start_health_server()\\n"
-            "        await bot.start(os.getenv(\\"DISCORD_TOKEN\\"))\\n"
-            "    pass",
+            """async def main():
+    await start_health_server()
+    await bot.start(os.getenv("DISCORD_TOKEN"))""",
+            """async def main():
+    async def hidden_startup():
+        await start_health_server()
+        await bot.start(os.getenv("DISCORD_TOKEN"))
+    pass""",
         )
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any("await bot.start(token)" in error for error in errors))
@@ -215,22 +215,22 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_nested_helper_inside_health_handler_cannot_supply_response(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
-            'async def health_handler(request):\\n'
-            '    return web.json_response({\\n'
-            '        "status": "ok",\\n'
-            '        "discord_ready": discord_ready,\\n'
-            '        "bot_id": bot.user.id if bot.user else None,\\n'
-            '        "guild_count": len(bot.guilds),\\n'
-            '    })',
-            'async def health_handler(request):\\n'
-            '    def hidden_response():\\n'
-            '        return web.json_response({\\n'
-            '            "status": "ok",\\n'
-            '            "discord_ready": discord_ready,\\n'
-            '            "bot_id": bot.user.id if bot.user else None,\\n'
-            '            "guild_count": len(bot.guilds),\\n'
-            '        })\\n'
-            '    return web.Response(text="not ready")',
+            """async def health_handler(request):
+    return web.json_response({
+        "status": "ok",
+        "discord_ready": discord_ready,
+        "bot_id": bot.user.id if bot.user else None,
+        "guild_count": len(bot.guilds),
+    })""",
+            """async def health_handler(request):
+    def hidden_response():
+        return web.json_response({
+            "status": "ok",
+            "discord_ready": discord_ready,
+            "bot_id": bot.user.id if bot.user else None,
+            "guild_count": len(bot.guilds),
+        })
+    return web.Response(text="not ready")""",
         )
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any("Health endpoint не повертає" in error for error in errors))
@@ -239,18 +239,18 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_nested_helper_inside_health_server_cannot_spoof_tcp_site(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
-            "async def start_health_server():\\n"
-            "    app = web.Application()\\n"
-            '    app.router.add_get("/", health_handler)\\n'
-            "    runner = web.AppRunner(app)\\n"
-            "    await runner.setup()\\n"
-            '    site = web.TCPSite(runner, "0.0.0.0", PORT)\\n'
-            "    await site.start()",
-            "async def start_health_server():\\n"
-            "    async def hidden_start():\\n"
-            "        site = web.TCPSite(runner, \\"0.0.0.0\\", PORT)\\n"
-            "        await site.start()\\n"
-            "    pass",
+            """async def start_health_server():
+    app = web.Application()
+    app.router.add_get("/", health_handler)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "0.0.0.0", PORT)
+    await site.start()""",
+            """async def start_health_server():
+    async def hidden_start():
+        site = web.TCPSite(runner, "0.0.0.0", PORT)
+        await site.start()
+    pass""",
         )
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any("TCPSite" in error for error in errors))
