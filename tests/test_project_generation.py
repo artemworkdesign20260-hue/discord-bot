@@ -289,6 +289,36 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("DISCORD_TOKEN = None", files["main.py"])
 
 
+    async def test_inconsistent_groq_review_metadata_fails_closed(self):
+        invalid_reviews = [
+            {"approved": True, "issues": ["unfixed issue"]},
+            {"approved": True, "issues": "not a list"},
+            {"approved": False, "issues": []},
+            {"approved": False, "issues": [None]},
+        ]
+
+        async def code_request(prompt, max_output_tokens, return_metadata):
+            return {"content": "import discord\\n", "finish_reason": "stop"}
+
+        for review_result in invalid_reviews:
+            async def reviewer(**kwargs):
+                return review_result
+
+            with self.subTest(review=review_result):
+                with self.assertRaisesRegex(RuntimeError, "Groq reviewer"):
+                    await generate_discord_project(
+                        client_task="Створи Discord-бота.",
+                        groq_request=lambda *args, **kwargs: None,
+                        planning_request=_fake_plan,
+                        code_request=code_request,
+                        review_request=reviewer,
+                        validate_project=lambda files, **kwargs: [],
+                        bot2=False,
+                        special_requirements="",
+                        max_task_length=5000,
+                    )
+
+
     async def test_full_special_requirements_are_passed_to_gemini(self):
         captured = {}
 
