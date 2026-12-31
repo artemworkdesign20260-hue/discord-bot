@@ -28,6 +28,7 @@ ExecuteSql = Callable[[str], Awaitable[Any]]
 ResetPassword = Callable[..., Awaitable[Mapping[str, Any]]]
 WaitOperations = Callable[..., Awaitable[tuple[str, ...] | list[str]]]
 PersistOperations = Callable[..., Awaitable[bool]]
+InspectRole = Callable[..., Awaitable[Mapping[str, Any]]]
 GetConnectionUri = Callable[..., Awaitable[str]]
 VerifyConnection = Callable[[str], Awaitable[bool]]
 DeliverConnectionUri = Callable[[str], Awaitable[bool]]
@@ -77,6 +78,7 @@ async def provision_neon_runtime_role(
     database_owner_role: str,
     role_name: str,
     execute_sql: ExecuteSql,
+    inspect_role: InspectRole,
     reset_password: ResetPassword,
     wait_for_operations: WaitOperations,
     persist_operation_ids: PersistOperations,
@@ -100,7 +102,7 @@ async def provision_neon_runtime_role(
     owner = _identifier(database_owner_role, "database_owner_role")
     role = _identifier(role_name, "role_name")
     callbacks = (
-        execute_sql, reset_password, persist_operation_ids, wait_for_operations,
+        execute_sql, inspect_role, reset_password, persist_operation_ids, wait_for_operations,
         get_connection_uri, verify_connection, deliver_connection_uri,
     )
     if any(not callable(callback) for callback in callbacks):
@@ -111,11 +113,36 @@ async def provision_neon_runtime_role(
     completed = False
 
     try:
-        # A temporary password is used only because Neon password reset requires
-        # an existing password. The role remains NOLOGIN until reset has applied.
-        await execute_sql(
-            f"CREATE ROLE {role} NOLOGIN PASSWORD {_literal(temporary_password)}"
-        )
+        # Reconcile before any CREATE/ALTER. A pre-existing role can be the
+        # result of a worker crash after CREATE ROLE or an ambiguous SQL reply.
+        # It is reusable only when it is demonstrably an unprivileged role with
+        # no memberships; if it can log in, disable it before rotating secrets.
+        role_state = await inspect_role(role_name=role_name)
+        if not isinstance(role_state, Mapping):
+            raise NeonRuntimeRoleError("Runtime role inspection returned malformed state.")
+        exists = role_state.get("exists")
+        if exists not in {True, False}:
+            raise NeonRuntimeRoleError("Runtime role existence could not be established.")
+        if exists:
+            forbidden_flags = ("superuser", "create_db", "create_role", "bypass_rls")
+            if any(role_state.get(flag) is not False for flag in forbidden_flags):
+                raise NeonRuntimeRoleError("Existing runtime role has unsafe PostgreSQL privileges.")
+            memberships = role_state.get("memberships")
+            if not isinstance(memberships, (list, tuple)) or memberships:
+                raise NeonRuntimeRoleError("Existing runtime role has unreviewed role memberships.")
+            if role_state.get("can_login") is True:
+                await execute_sql(f"ALTER ROLE {role} NOLOGIN")
+            elif role_state.get("can_login") is not False:
+                raise NeonRuntimeRoleError("Existing runtime role login state is unknown.")
+        else:
+            # Temporary password is only to satisfy Neon password reset's
+            # existing-role requirement; this role remains NOLOGIN.
+            await execute_sql(
+                f"CREATE ROLE {role} NOLOGIN PASSWORD {_literal(temporary_password)}"
+            )
+
+        # Grants are idempotent. Reapplying them repairs an interrupted setup
+        # without granting CREATE, CREATEDB, CREATEROLE, or BYPASSRLS.
         await execute_sql(f"GRANT CONNECT ON DATABASE {db} TO {role}")
         await execute_sql(f"GRANT USAGE ON SCHEMA {schema} TO {role}")
         await execute_sql(
@@ -136,6 +163,9 @@ async def provision_neon_runtime_role(
         reset_result = await reset_password(
             project_id=project_id, branch_id=branch_id, role_name=role_name
         )
+        reset_role = reset_result.get("role") if isinstance(reset_result, Mapping) else None
+        if not isinstance(reset_role, Mapping) or reset_role.get("name") != role_name:
+            raise NeonRuntimeRoleError("Neon password reset returned an unexpected role identity.")
         operations = reset_result.get("operations") if isinstance(reset_result, Mapping) else None
         operation_ids: list[str] = []
         if not isinstance(operations, list):
