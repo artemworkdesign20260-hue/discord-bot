@@ -14,11 +14,14 @@ BEGIN
     END IF;
     SELECT required.column_name INTO required_column
     FROM unnest(ARRAY[
-        'job_id', 'state', 'lease_owner', 'lease_token_hash', 'revision',
+        'job_id', 'state', 'lease_owner', 'lease_token_hash',
+        'lease_expires_at', 'lease_deadline_at', 'revision', 'artifact_sha256',
         'outcome_candidate', 'result_status', 'cleanup_succeeded',
         'worker_isolation_confirmed', 'checks_passed', 'health_check_passed',
         'finished_at', 'cleanup_lease_owner', 'cleanup_lease_token_hash',
-        'cleanup_revision', 'cleanup_manual_review_required'
+        'cleanup_lease_expires_at', 'cleanup_lease_deadline_at',
+        'cleanup_revision', 'cleanup_manual_review_required',
+        'cleanup_last_error_code', 'last_error_code', 'updated_at'
     ]) AS required(column_name)
     WHERE NOT EXISTS (
         SELECT 1 FROM pg_catalog.pg_attribute attribute
@@ -38,11 +41,33 @@ BEGIN
         RAISE EXCEPTION 'broker supervisor and cleanup owner roles are required';
     END IF;
     IF EXISTS (
+        SELECT 1
+        FROM pg_catalog.pg_roles role
+        WHERE role.rolname = 'sandbox_broker_supervisor'
+          AND (role.rolsuper OR role.rolcreatedb OR role.rolcreaterole
+               OR role.rolbypassrls OR role.rolreplication)
+    ) THEN
+        RAISE EXCEPTION 'broker supervisor role has elevated attributes';
+    END IF;
+    IF EXISTS (
+        SELECT 1
+        FROM pg_catalog.pg_roles role
+        WHERE role.rolname = 'sandbox_broker_cleanup_owner'
+          AND (role.rolcanlogin OR role.rolsuper OR role.rolcreatedb
+               OR role.rolcreaterole OR role.rolbypassrls OR role.rolreplication)
+    ) THEN
+        RAISE EXCEPTION 'broker cleanup owner must remain NOLOGIN and unprivileged';
+    END IF;
+    IF EXISTS (
         SELECT 1 FROM pg_catalog.pg_class relation
         WHERE relation.oid = 'public.sandbox_broker_jobs'::regclass
-          AND relation.relrowsecurity
+          AND (relation.relrowsecurity
+               OR relation.relowner = (
+                   SELECT role.oid FROM pg_catalog.pg_roles role
+                   WHERE role.rolname = 'sandbox_broker_cleanup_owner'
+               ))
     ) THEN
-        RAISE EXCEPTION 'broker jobs RLS requires a separately reviewed lifecycle policy';
+        RAISE EXCEPTION 'broker jobs RLS or cleanup-owner table ownership is unsupported';
     END IF;
     IF EXISTS (
         SELECT 1 FROM pg_catalog.pg_auth_members membership
