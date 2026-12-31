@@ -174,7 +174,7 @@ class RenderTenantDeployTests(IsolatedAsyncioTestCase):
         with self.assertRaises(RenderTenantDeployError):
             await wait_for_tenant_deploy(
                 api_key="render-secret", service_id=SERVICE_ID, deploy_id=DEPLOY_ID,
-                request_json=request, health_url=HEALTH_URL, health_check=health,
+                request_json=request, health_check=health,
             )
         health.assert_not_awaited()
 
