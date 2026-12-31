@@ -91,9 +91,11 @@ def load_build_function(state, *, readiness=True, generation_error=None, qa_erro
         return {
             "status": "PASSED",
             "job_id": "qa-job-test",
+            "qa_profile": "discord-offline-v1",
             "artifact_sha256": artifact_sha256(files),
             "worker_isolation_confirmed": True,
             "checks_passed": True,
+            "health_check_passed": True,
             "cleanup_succeeded": True,
         }
 
