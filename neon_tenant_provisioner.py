@@ -459,9 +459,6 @@ class NeonRuntimeRoleApiAdapter:
     async def _request(
         self, method: str, path: str, *, params: Mapping[str, Any] | None = None,
     ) -> tuple[int, Mapping[str, Any]]:
-        from urllib.parse import quote
-
-        del quote  # path segments are validated and quoted by the public methods.
         try:
             status, body = await self._request_json(
                 method,
