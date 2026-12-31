@@ -52,6 +52,8 @@ class SandboxBrokerBaseMigrationTests(unittest.TestCase):
         self.assertIn("qa_profile = 'discord-offline-v1'", self.sql)
         self.assertIn("attempt_limit BETWEEN 1 AND 3", self.sql)
         self.assertIn("CHECK (attempt_count <= attempt_limit)", self.sql)
+        self.assertIn("deadline_seconds INTEGER NOT NULL DEFAULT 300", self.sql)
+        self.assertIn("CHECK (deadline_seconds BETWEEN 30 AND 900)", self.sql)
 
     def test_lease_is_all_or_nothing_and_fenced(self):
         self.assertIn("lease_token_hash CHAR(64)", self.sql)
