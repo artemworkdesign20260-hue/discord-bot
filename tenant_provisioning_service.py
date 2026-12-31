@@ -353,6 +353,17 @@ async def provision_tenant_neon_project(
                 before_create=record_create_intent if allow_create else None,
             )
             operation_ids = tuple(project.operation_ids) or tuple(persisted_operation_ids)
+            if not operation_ids and (
+                project.created or claim.get("create_attempted_at") is not None
+            ):
+                # A newly created project, or a project discovered after a
+                # previously recorded create intent, must have its original
+                # operation IDs durably tracked before it can be marked ready.
+                # A project-list match alone does not prove its initial branch
+                # and compute operations have completed.
+                raise NeonProvisioningError(
+                    "Neon project is visible but its create operations are not tracked; manual reconciliation is required."
+                )
             if project.operation_ids:
                 async with pool.acquire() as connection:
                     stored = await persist_tenant_operation_ids(
