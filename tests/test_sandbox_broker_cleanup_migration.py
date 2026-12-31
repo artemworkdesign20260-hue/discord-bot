@@ -128,7 +128,7 @@ class SandboxBrokerCleanupMigrationTests(unittest.TestCase):
 
     def test_supervisor_role_rejects_members_and_old_function_acl_is_cleared(self):
         preflight = self.sql.split("$preflight$", 2)[1]
-        self.assertIn("sandbox_broker_supervisor must not participate in role memberships", preflight)
+        self.assertIn("sandbox broker API, worker, and supervisor roles must not participate in role memberships", preflight)
         self.assertIn("membership.roleid", preflight)
         self.assertIn("$acl_hardening$", self.sql)
         self.assertIn("pg_catalog.aclexplode", self.sql)
@@ -143,9 +143,9 @@ class SandboxBrokerCleanupMigrationTests(unittest.TestCase):
 
     def test_supervisor_and_cleanup_owner_are_membership_isolated(self):
         preflight = self.sql.split("$preflight$", 2)[1]
-        self.assertIn("sandbox_broker_supervisor must not have elevated role attributes", preflight)
+        self.assertIn("sandbox broker API, worker, and supervisor roles must not have elevated attributes", preflight)
         self.assertIn("role.rolreplication", preflight)
-        self.assertIn("sandbox_broker_supervisor must not participate in role memberships", preflight)
+        self.assertIn("sandbox broker API, worker, and supervisor roles must not participate in role memberships", preflight)
         owner_check = self.sql.split("$owner_membership$", 2)[1]
         self.assertIn("membership.roleid", owner_check)
         self.assertIn("membership.member", owner_check)
