@@ -1,0 +1,182 @@
+"""Lease-fenced Render deployment stage for a provisioned tenant.
+
+This stage remains opt-in and is not called by main.py. It never deploys
+without a durable single-use ledger intent and never marks a tenant ready
+until the exact recorded deployment is live and its own /health endpoint passes.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, Awaitable, Callable
+
+from render_tenant_deploy import (
+    RenderTenantDeployError,
+    RenderTenantDeployReconciliationRequired,
+    trigger_tenant_deploy,
+    wait_for_tenant_deploy,
+)
+from tenant_provisioning_ledger import (
+    claim_tenant_lease,
+    ensure_tenant_record,
+    mark_tenant_reconciliation_required,
+    mark_tenant_ready,
+    mark_tenant_render_deploy_intent,
+    persist_tenant_render_deploy_id,
+    release_tenant_lease,
+)
+
+
+@dataclass(frozen=True)
+class TenantRenderDeployOutcome:
+    status: str
+    service_id: str | None = None
+    deploy_id: str | None = None
+    commit_sha: str | None = None
+    attempt_count: int | None = None
+
+
+async def deploy_tenant_render_service(
+    pool: Any,
+    *,
+    order_id: int,
+    tenant_project_name: str,
+    neon_org_id: str,
+    neon_region_id: str,
+    commit_sha: str,
+    render_api_key: str,
+    render_request_json: Callable[..., Awaitable[tuple[int, Any]]],
+    health_check: Callable[[str], Awaitable[bool]],
+) -> TenantRenderDeployOutcome:
+    """Trigger once, persist exact identity, wait for health, and mark ready."""
+    if pool is None:
+        raise ValueError("Grox control-plane database is unavailable.")
+    if not callable(render_request_json) or not callable(health_check):
+        raise TypeError("Render API and health-check callbacks must be callable.")
+
+    async with pool.acquire() as connection:
+        async with connection.transaction():
+            row = await ensure_tenant_record(
+                connection,
+                order_id=order_id,
+                tenant_project_name=tenant_project_name,
+                neon_org_id=neon_org_id,
+                neon_region_id=neon_region_id,
+            )
+            if row.get("status") == "ready":
+                return TenantRenderDeployOutcome(
+                    status="ready",
+                    service_id=row.get("render_service_id"),
+                    deploy_id=row.get("render_deploy_id"),
+                    commit_sha=row.get("render_deploy_commit_sha"),
+                )
+            if row.get("status") != "credential_ready":
+                return TenantRenderDeployOutcome(status=str(row.get("status", "not_ready")))
+            claim = await claim_tenant_lease(connection, order_id=order_id, lease_seconds=900)
+
+    if claim is None:
+        return TenantRenderDeployOutcome(status="busy")
+
+    lease_token = claim.get("lease_token")
+    attempt_count = claim.get("attempt_count")
+    service_id = claim.get("render_service_id")
+    deploy_id = claim.get("render_deploy_id")
+    stored_commit = claim.get("render_deploy_commit_sha")
+    intent_at = claim.get("render_deploy_attempted_at")
+    if not lease_token:
+        raise ValueError("Tenant Render deploy lease has no fencing token.")
+
+    ready = False
+    try:
+        if not isinstance(service_id, str) or not service_id:
+            raise RenderTenantDeployReconciliationRequired(
+                "Tenant has no verified Render service identity."
+            )
+        if intent_at is not None:
+            # A prior worker may have persisted the deploy ID and crashed
+            # before health verification. Resume read-only polling only.
+            if not isinstance(deploy_id, str) or stored_commit != commit_sha:
+                raise RenderTenantDeployReconciliationRequired(
+                    "A previous deploy intent has no matching persisted deploy identity."
+                )
+        else:
+            async def record_intent() -> bool:
+                async with pool.acquire() as connection:
+                    return await mark_tenant_render_deploy_intent(
+                        connection, order_id=order_id, lease_token=lease_token
+                    )
+
+            async def persist_id(*, deploy_id: str, service_id: str, commit_id: str) -> bool:
+                if service_id != claim.get("render_service_id") or commit_id != commit_sha:
+                    return False
+                async with pool.acquire() as connection:
+                    return await persist_tenant_render_deploy_id(
+                        connection,
+                        order_id=order_id,
+                        lease_token=lease_token,
+                        service_id=service_id,
+                        deploy_id=deploy_id,
+                        commit_sha=commit_id,
+                    )
+
+            deploy_id = await trigger_tenant_deploy(
+                api_key=render_api_key,
+                service_id=service_id,
+                commit_id=commit_sha,
+                request_json=render_request_json,
+                record_deploy_intent=record_intent,
+                persist_deploy_id=persist_id,
+            )
+
+        await wait_for_tenant_deploy(
+            api_key=render_api_key,
+            service_id=service_id,
+            deploy_id=deploy_id,
+            request_json=render_request_json,
+            health_check=health_check,
+        )
+        async with pool.acquire() as connection:
+            recorded = await mark_tenant_ready(
+                connection,
+                order_id=order_id,
+                lease_token=lease_token,
+                service_id=service_id,
+                deploy_id=deploy_id,
+                commit_sha=commit_sha,
+            )
+        if not recorded:
+            return TenantRenderDeployOutcome(
+                status="lease_lost",
+                service_id=service_id,
+                deploy_id=deploy_id,
+                commit_sha=commit_sha,
+                attempt_count=attempt_count,
+            )
+        ready = True
+        return TenantRenderDeployOutcome(
+            status="ready",
+            service_id=service_id,
+            deploy_id=deploy_id,
+            commit_sha=commit_sha,
+            attempt_count=attempt_count,
+        )
+    except RenderTenantDeployError:
+        async with pool.acquire() as connection:
+            recorded = await mark_tenant_reconciliation_required(
+                connection,
+                order_id=order_id,
+                lease_token=lease_token,
+                error_code="RENDER_DEPLOY_OUTCOME_UNKNOWN",
+            )
+        return TenantRenderDeployOutcome(
+            status="needs_reconciliation" if recorded else "lease_lost",
+            service_id=service_id,
+            deploy_id=deploy_id,
+            commit_sha=commit_sha,
+            attempt_count=attempt_count,
+        )
+    finally:
+        if not ready:
+            async with pool.acquire() as connection:
+                await release_tenant_lease(
+                    connection, order_id=order_id, lease_token=lease_token
+                )
