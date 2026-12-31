@@ -395,6 +395,8 @@ class TenantProvisioningServiceTests(unittest.IsolatedAsyncioTestCase):
         with (
             patch("tenant_provisioning_service.ensure_tenant_record", new=AsyncMock()),
             patch("tenant_provisioning_service.claim_tenant_lease", new=AsyncMock(return_value=claim)),
+            patch("tenant_provisioning_service.persist_tenant_operation_ids", new=AsyncMock(return_value=True)),
+            patch.object(provisioner, "wait_for_operations", new=AsyncMock(return_value=("finished",))),
             patch("tenant_provisioning_service.mark_tenant_project_created", new=AsyncMock(return_value=False)) as persist,
             patch("tenant_provisioning_service.release_tenant_lease", new=AsyncMock(return_value=True)),
         ):
@@ -431,6 +433,7 @@ class TenantProvisioningServiceTests(unittest.IsolatedAsyncioTestCase):
             patch("tenant_provisioning_service.mark_tenant_project_created", new=AsyncMock()) as persist_project,
             patch("tenant_provisioning_service.persist_tenant_operation_ids", new=AsyncMock()) as persist_ops,
             patch("tenant_provisioning_service.release_tenant_lease", new=AsyncMock(return_value=True)) as release,
+            patch.object(provisioner, "wait_for_operations", new=AsyncMock()) as wait_ops,
         ):
             outcome = await provision_tenant_neon_project(
                 pool, provisioner, order_id=ORDER_ID,
@@ -441,7 +444,7 @@ class TenantProvisioningServiceTests(unittest.IsolatedAsyncioTestCase):
         reconcile.assert_awaited_once()
         persist_project.assert_not_awaited()
         persist_ops.assert_not_awaited()
-        provisioner.wait_for_operations.assert_not_awaited()
+        wait_ops.assert_not_awaited()
         release.assert_awaited_once()
 
     async def test_newly_created_project_without_operation_ids_requires_reconciliation(self):
