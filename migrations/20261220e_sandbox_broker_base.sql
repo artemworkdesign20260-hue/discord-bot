@@ -120,7 +120,8 @@ CREATE TABLE IF NOT EXISTS public.sandbox_broker_jobs (
          AND lease_token_hash ~ '^[0-9a-f]{64}$'
          AND lease_expires_at IS NOT NULL
          AND lease_deadline_at IS NOT NULL
-         AND lease_deadline_at >= lease_expires_at)
+         AND lease_deadline_at >= lease_expires_at
+         AND lease_deadline_at <= deadline_at)
     ),
     CHECK (
         state = 'RUNNING'
