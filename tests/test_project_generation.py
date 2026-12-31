@@ -1,6 +1,6 @@
 import unittest
 
-from project_generation import generate_discord_project, _readme, _requirements
+from project_generation import generate_discord_project, _extract_python, _readme, _requirements
 
 
 async def _fake_plan(*args, **kwargs):
@@ -12,6 +12,41 @@ async def _fake_plan(*args, **kwargs):
     )
 
 class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
+    def test_extract_python_preserves_trailing_whitespace_for_truncated_chunks(self):
+        truncated = "import discord\\nasync def helper():\\n    "
+        extracted = _extract_python(truncated, preserve_trailing=True)
+        self.assertEqual(extracted, truncated)
+        self.assertTrue(extracted.endswith("\\n    "))
+
+    async def test_gemini_continuation_preserves_trailing_indentation(self):
+        responses = [
+            {
+                "content": "import discord\\nasync def helper():\\n    ",
+                "finish_reason": "length",
+            },
+            {"content": "return True\\n", "finish_reason": "stop"},
+        ]
+
+        async def fake_gemini(prompt, max_output_tokens, return_metadata):
+            return responses.pop(0)
+
+        async def fake_review(**kwargs):
+            return {"approved": True, "issues": []}
+
+        files = await generate_discord_project(
+            client_task="Створи Discord-бота.",
+            groq_request=lambda *args, **kwargs: None,
+            planning_request=_fake_plan,
+            code_request=fake_gemini,
+            review_request=fake_review,
+            validate_project=lambda files, bot2, require_discord: [],
+            bot2=False,
+            special_requirements="",
+            max_task_length=12000,
+        )
+
+        self.assertIn("async def helper():\\n    return True\\n", files["main.py"])
+
     def test_readme_does_not_disclose_the_client_task(self):
         task = "ПРИВАТНЕ_ТЕХНІЧНЕ_ЗАВДАННЯ_" * 100
         readme = _readme("discord.py==2.7.1\\n")
