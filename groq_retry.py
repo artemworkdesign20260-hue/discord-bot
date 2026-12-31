@@ -60,11 +60,18 @@ def is_retryable_groq_error(status: int, message: str) -> bool:
 
 
 def format_groq_response(content, finish_reason, usage, return_metadata):
-    """Preserve exact chunk boundaries for callers that assemble truncated output."""
+    """Validate provider completion state and preserve exact continuation boundaries."""
+    if finish_reason not in ("stop", "length"):
+        raise RuntimeError(
+            "Groq завершив генерацію з неприйнятною або невідомою причиною "
+            f"({finish_reason!r}); відповідь відхилено."
+        )
     if return_metadata:
         return {
             "content": content,
             "finish_reason": finish_reason,
             "usage": usage if isinstance(usage, dict) else {},
         }
+    if finish_reason == "length":
+        raise RuntimeError("Groq обрізав відповідь за лімітом токенів; результат відхилено.")
     return content.strip()
