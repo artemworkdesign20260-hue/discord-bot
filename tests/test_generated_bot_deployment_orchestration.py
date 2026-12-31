@@ -276,7 +276,7 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
 
         self.assertFalse(result)
         names = [event[0] for event in state["events"]]
-        self.assertEqual(names, ["generate", "request_token"])
+        self.assertEqual(names, ["generate", "isolated_qa", "request_token"])
         self.assertNotIn("deploy", names)
         self.assertNotIn("publish", names)
         self.assertNotIn("reserve_token", names)
