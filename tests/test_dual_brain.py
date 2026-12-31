@@ -37,6 +37,23 @@ class DualBrainReviewTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "не надав"):
             parse_review_response('{"approved": false, "issues": [" ", ""]}')
 
+    def test_rejects_approval_when_issues_field_is_missing(self):
+        with self.assertRaisesRegex(ValueError, "обов’язкове поле issues"):
+            parse_review_response('{"approved": true}')
+
+    def test_rejects_review_with_too_many_issues_instead_of_truncating(self):
+        import json
+
+        payload = {"approved": False, "issues": [f"issue {index}" for index in range(21)]}
+        with self.assertRaisesRegex(ValueError, "некоректний список issues"):
+            parse_review_response(json.dumps(payload))
+
+    def test_rejects_review_with_blank_issue_mixed_with_valid_issue(self):
+        with self.assertRaisesRegex(ValueError, "некоректний список issues"):
+            parse_review_response(
+                '{"approved": false, "issues": ["real issue", "  "]}'
+            )
+
 
 class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
     async def test_groq_reviewer_receives_the_technical_plan(self):
