@@ -87,11 +87,13 @@ async def provision_tenant_runtime_credentials(
                 neon_region_id=neon_region_id,
             )
             if (
-                ledger_row.get("status") == "needs_reconciliation"
-                and ledger_row.get("last_error_code") in {
-                    "CREDENTIAL_RESET_OUTCOME_UNKNOWN", "CREDENTIAL_RESET_INTENT_PENDING"
-                }
-            ) or ledger_row.get("credential_reset_attempted_at") is not None:
+                (
+                    ledger_row.get("status") == "needs_reconciliation"
+                    and ledger_row.get("last_error_code") in {
+                        "CREDENTIAL_RESET_OUTCOME_UNKNOWN", "CREDENTIAL_RESET_INTENT_PENDING"
+                    }
+                )
+                or ledger_row.get("credential_reset_attempted_at") is not None
             ):
                 return TenantCredentialProvisioningOutcome(
                     status="needs_reconciliation",
@@ -347,11 +349,13 @@ async def provision_tenant_neon_project(
             )
             terminal_status = ledger_row.get("status")
             if (
-                terminal_status == "needs_reconciliation"
-                and ledger_row.get("last_error_code") in {
-                    "CREDENTIAL_RESET_OUTCOME_UNKNOWN", "CREDENTIAL_RESET_INTENT_PENDING"
-                }
-            ) or ledger_row.get("credential_reset_attempted_at") is not None:
+                (
+                    terminal_status == "needs_reconciliation"
+                    and ledger_row.get("last_error_code") in {
+                        "CREDENTIAL_RESET_OUTCOME_UNKNOWN", "CREDENTIAL_RESET_INTENT_PENDING"
+                    }
+                )
+                or ledger_row.get("credential_reset_attempted_at") is not None
             ):
                 return TenantProjectProvisioningOutcome(
                     status="needs_reconciliation",
