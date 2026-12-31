@@ -208,6 +208,55 @@ class NeonTenantProjectProvisionerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sum(call["method"] == "POST" for call in fake.calls), 1)
         self.assertEqual(sum(call["method"] == "GET" for call in fake.calls), 1)
 
+    async def test_durable_create_intent_callback_runs_before_neon_post(self):
+        order = []
+
+        async def record_intent():
+            order.append("ledger")
+            return True
+
+        class OrderedFake(FakeNeonAPI):
+            async def __call__(self, method, url, *, headers, params, payload):
+                if method == "POST":
+                    order.append("neon_post")
+                return await super().__call__(
+                    method, url, headers=headers, params=params, payload=payload
+                )
+
+        fake = OrderedFake(
+            get_pages=[
+                (200, {"projects": [], "pagination": {"cursor": "before"}})
+            ],
+            post_result=(201, {"project": project_record(), "branch": {"id": "branch-main"}}),
+        )
+        result = await provisioner(fake).provision_project(
+            order_id=701,
+            tenant_project_name=derive_tenant_project_name(701, TENANT_SECRET),
+            allow_create=True,
+            before_create=record_intent,
+        )
+        self.assertTrue(result.created)
+        self.assertEqual(order, ["ledger", "neon_post"])
+
+    async def test_failed_durable_create_intent_never_sends_post(self):
+        async def reject_intent():
+            return False
+
+        fake = FakeNeonAPI(
+            get_pages=[
+                (200, {"projects": [], "pagination": {"cursor": "before"}})
+            ],
+            post_result=(201, {"project": project_record()}),
+        )
+        with self.assertRaises(NeonProvisioningReconciliationRequired):
+            await provisioner(fake).provision_project(
+                order_id=701,
+                tenant_project_name=derive_tenant_project_name(701, TENANT_SECRET),
+                allow_create=True,
+                before_create=reject_intent,
+            )
+        self.assertFalse(any(call["method"] == "POST" for call in fake.calls))
+
     async def test_project_creation_is_blocked_without_ledger_intent(self):
         fake = FakeNeonAPI(
             get_pages=[
