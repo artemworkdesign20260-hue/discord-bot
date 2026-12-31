@@ -90,6 +90,15 @@ class RenderTenantCredentialHandoffTests(IsolatedAsyncioTestCase):
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0][0], "GET")
 
+    async def test_unexpected_service_id_blocks_secret_write(self):
+        wrong_service = service_record()
+        wrong_service["id"] = "srv-87654321"
+        request, calls = self.make_request(service=wrong_service)
+        with self.assertRaises(RenderTenantCredentialError):
+            await self.deliver(request)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][0], "GET")
+
     async def test_rejects_wrong_role_database_or_non_neon_uri_before_api_call(self):
         request, calls = self.make_request()
         for value in (
