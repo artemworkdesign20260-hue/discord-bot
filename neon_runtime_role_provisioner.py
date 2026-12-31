@@ -85,7 +85,7 @@ async def provision_neon_runtime_role(
     get_connection_uri: GetConnectionUri,
     verify_connection: VerifyConnection,
     deliver_connection_uri: DeliverConnectionUri,
-    mark_reset_intent: Callable[..., Awaitable[bool]] | None = None,
+    mark_reset_intent: Callable[..., Awaitable[bool]],
 ) -> NeonRuntimeRole:
     """Create a NOLOGIN role, scope grants, rotate its password, verify, then deliver.
 
@@ -103,11 +103,10 @@ async def provision_neon_runtime_role(
     callbacks = (
         execute_sql, create_role, inspect_role, reset_password, persist_operation_ids,
         wait_for_operations, get_connection_uri, verify_connection, deliver_connection_uri,
+        mark_reset_intent,
     )
     if any(not callable(callback) for callback in callbacks):
         raise TypeError("All runtime role provisioning callbacks must be callable.")
-    if mark_reset_intent is not None and not callable(mark_reset_intent):
-        raise TypeError("mark_reset_intent must be callable when supplied.")
 
     temporary_password = secrets.token_urlsafe(36)
     reset_attempted = False
@@ -154,13 +153,12 @@ async def provision_neon_runtime_role(
             f"GRANT USAGE, SELECT ON SEQUENCES TO {role}"
         )
 
-        if mark_reset_intent is not None:
-            if await mark_reset_intent(
-                project_id=project_id, branch_id=branch_id, role_name=role_name
-            ) is not True:
-                raise NeonProvisioningReconciliationRequired(
-                    "Credential reset intent was not durably recorded; no reset request was sent."
-                )
+        if await mark_reset_intent(
+            project_id=project_id, branch_id=branch_id, role_name=role_name
+        ) is not True:
+            raise NeonProvisioningReconciliationRequired(
+                "Credential reset intent was not durably recorded; no reset request was sent."
+            )
         # From this point onward, an interrupted request must never be blindly
         # repeated. The ledger intent remains durable even if this task is killed.
         reset_attempted = True
