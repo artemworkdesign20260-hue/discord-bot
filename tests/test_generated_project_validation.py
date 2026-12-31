@@ -647,9 +647,9 @@ class GeneratedProjectValidationTests(unittest.TestCase):
 
     def test_rejects_sys_modules_access_that_can_bypass_import_guards(self):
         for source in (
-            "import sys\\nmodule = sys.modules['os']\\nmodule.system('echo unsafe')\\n",
-            "import sys as runtime\\nmodules = runtime.modules\\nmodule = modules['builtins']\\nmodule.exec('print(1)')\\n",
-            "from sys import modules as loaded\\nmodule = loaded['os']\\nmodule.popen('id')\\n",
+            "import sys\nmodule = sys.modules['os']\nmodule.system('echo unsafe')\n",
+            "import sys as runtime\nmodules = runtime.modules\nmodule = modules['builtins']\nmodule.exec('print(1)')\n",
+            "from sys import modules as loaded\nmodule = loaded['os']\nmodule.popen('id')\n",
         ):
             with self.subTest(source=source):
                 files = self.valid_files()
