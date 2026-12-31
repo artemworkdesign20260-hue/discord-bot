@@ -203,6 +203,7 @@ class RenderTenantDeployTests(IsolatedAsyncioTestCase):
             api_key="render-secret", service_id=SERVICE_ID, commit_id=COMMIT_ID,
             request_json=request, record_deploy_intent=AsyncMock(return_value=True),
             persist_deploy_id=AsyncMock(return_value=True),
+            now=lambda: datetime(2026, 12, 31, tzinfo=timezone.utc),
         )
         self.assertEqual(result, DEPLOY_ID)
         self.assertEqual([x[0] for x in calls], ["POST", "GET"])
@@ -235,6 +236,7 @@ class RenderTenantDeployTests(IsolatedAsyncioTestCase):
                 api_key="render-secret", service_id=SERVICE_ID, commit_id=COMMIT_ID,
                 request_json=request, record_deploy_intent=AsyncMock(return_value=True),
                 persist_deploy_id=AsyncMock(return_value=True),
+                now=lambda: datetime(2026, 12, 31, tzinfo=timezone.utc),
             )
 
     async def test_mismatched_commit_response_is_not_persisted(self):
