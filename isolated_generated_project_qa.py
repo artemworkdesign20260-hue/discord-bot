@@ -8,6 +8,8 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Mapping
 
+from sandbox_broker_protocol import QATerminalResult
+
 
 class IsolatedQAUnavailable(RuntimeError):
     """Raised when no independently isolated QA execution service is configured."""
@@ -52,21 +54,13 @@ async def run_isolated_generated_project_qa(
 
 
 def verify_isolated_qa_result(files: dict[str, str], result: Mapping) -> None:
-    """Accept only a complete PASSED proof for the exact artifact and clean worker."""
-    if not isinstance(result, Mapping):
-        raise ValueError("Isolated QA result is missing or malformed.")
+    """Accept only a strict, secret-free proof for the exact artifact and clean worker."""
+    try:
+        proof = QATerminalResult.from_mapping(result)
+    except (TypeError, ValueError) as error:
+        raise ValueError(f"Isolated QA proof is invalid: {error}") from error
     expected_digest = artifact_sha256(files)
-    if result.get("status") != "PASSED":
+    if proof.status != "PASSED":
         raise ValueError("Isolated QA did not return PASSED.")
-    if result.get("artifact_sha256") != expected_digest:
+    if proof.artifact_sha256 != expected_digest:
         raise ValueError("Isolated QA artifact digest does not match the project being published.")
-    if not isinstance(result.get("job_id"), str) or not result["job_id"].strip():
-        raise ValueError("Isolated QA job identity is missing.")
-    if result.get("qa_profile") != "discord-offline-v1":
-        raise ValueError("Isolated QA profile is missing or unsupported.")
-    for field in (
-        "worker_isolation_confirmed", "checks_passed",
-        "health_check_passed", "cleanup_succeeded",
-    ):
-        if result.get(field) is not True:
-            raise ValueError(f"Isolated QA proof is missing required confirmation: {field}.")
