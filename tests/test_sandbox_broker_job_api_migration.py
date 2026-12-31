@@ -45,6 +45,9 @@ class SandboxBrokerJobApiMigrationTests(unittest.TestCase):
         self.assertIn("idempotency key conflicts with a different QA submission", enqueue)
         self.assertIn("p_deadline_seconds NOT BETWEEN 30 AND 900", enqueue)
         self.assertIn("p_attempt_limit NOT BETWEEN 1 AND 3", enqueue)
+        self.assertIn("deadline_seconds <> p_deadline_seconds", enqueue)
+        self.assertIn("deadline_seconds, deadline_at, attempt_limit", enqueue)
+        self.assertIn("cannot add deadline_seconds while broker jobs already exist", self.sql)
         self.assertIn("artifact_ref", enqueue)
 
     def test_claim_is_atomic_and_excludes_expired_or_exhausted_jobs(self):
