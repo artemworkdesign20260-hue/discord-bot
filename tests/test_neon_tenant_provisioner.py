@@ -118,7 +118,7 @@ class NeonTenantProjectProvisionerTests(unittest.IsolatedAsyncioTestCase):
             ]
         )
         result = await provisioner(fake).provision_project(
-            order_id=701, tenant_key_secret=TENANT_SECRET
+            order_id=701, tenant_project_name=derive_tenant_project_name(701, TENANT_SECRET)
         )
         self.assertFalse(result.created)
         self.assertEqual(result.project_id, "project-701")
@@ -133,7 +133,7 @@ class NeonTenantProjectProvisionerTests(unittest.IsolatedAsyncioTestCase):
             post_error=TimeoutError("do not expose provider exception"),
         )
         result = await provisioner(fake).provision_project(
-            order_id=701, tenant_key_secret=TENANT_SECRET
+            order_id=701, tenant_project_name=derive_tenant_project_name(701, TENANT_SECRET)
         )
         self.assertFalse(result.created)
         self.assertEqual(
@@ -150,7 +150,7 @@ class NeonTenantProjectProvisionerTests(unittest.IsolatedAsyncioTestCase):
         )
         with self.assertRaises(NeonProvisioningReconciliationRequired):
             await provisioner(fake).provision_project(
-                order_id=701, tenant_key_secret=TENANT_SECRET
+                order_id=701, tenant_project_name=derive_tenant_project_name(701, TENANT_SECRET)
             )
         self.assertEqual(sum(call["method"] == "POST" for call in fake.calls), 1)
 
@@ -168,7 +168,7 @@ class NeonTenantProjectProvisionerTests(unittest.IsolatedAsyncioTestCase):
         )
         with self.assertRaises(NeonProvisioningIdentityError):
             await provisioner(fake).provision_project(
-                order_id=701, tenant_key_secret=TENANT_SECRET
+                order_id=701, tenant_project_name=derive_tenant_project_name(701, TENANT_SECRET)
             )
         self.assertFalse(any(call["method"] == "POST" for call in fake.calls))
 
@@ -186,7 +186,7 @@ class NeonTenantProjectProvisionerTests(unittest.IsolatedAsyncioTestCase):
         )
         with self.assertRaises(NeonProvisioningIdentityError):
             await provisioner(fake).provision_project(
-                order_id=701, tenant_key_secret=TENANT_SECRET
+                order_id=701, tenant_project_name=derive_tenant_project_name(701, TENANT_SECRET)
             )
 
     async def test_definitive_client_error_does_not_retry_or_reconcile(self):
@@ -198,7 +198,7 @@ class NeonTenantProjectProvisionerTests(unittest.IsolatedAsyncioTestCase):
         )
         with self.assertRaisesRegex(NeonProvisioningError, "HTTP 403"):
             await provisioner(fake).provision_project(
-                order_id=701, tenant_key_secret=TENANT_SECRET
+                order_id=701, tenant_project_name=derive_tenant_project_name(701, TENANT_SECRET)
             )
         self.assertEqual(sum(call["method"] == "POST" for call in fake.calls), 1)
         self.assertEqual(sum(call["method"] == "GET" for call in fake.calls), 1)
@@ -216,7 +216,7 @@ class NeonTenantProjectProvisionerTests(unittest.IsolatedAsyncioTestCase):
         )
         with self.assertRaisesRegex(NeonProvisioningError, "pagination repeated"):
             await provisioner(fake).provision_project(
-                order_id=701, tenant_key_secret=TENANT_SECRET
+                order_id=701, tenant_project_name=derive_tenant_project_name(701, TENANT_SECRET)
             )
         self.assertFalse(any(call["method"] == "POST" for call in fake.calls))
 
@@ -233,7 +233,7 @@ class NeonTenantProjectProvisionerTests(unittest.IsolatedAsyncioTestCase):
             post_result=(201, {"project": project_record(), "branch": {"id": "branch-main"}}),
         )
         result = await provisioner(fake).provision_project(
-            order_id=701, tenant_key_secret=TENANT_SECRET
+            order_id=701, tenant_project_name=derive_tenant_project_name(701, TENANT_SECRET)
         )
         self.assertTrue(result.created)
         self.assertEqual(sum(call["method"] == "GET" for call in fake.calls), 2)
