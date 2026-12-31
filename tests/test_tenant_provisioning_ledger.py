@@ -418,15 +418,18 @@ if __name__ == "__main__":
         token = uuid.uuid4()
         connection = FakeConnection([{"order_id": ORDER_ID}])
         self.assertTrue(await mark_tenant_render_deploy_intent(
-            connection, order_id=ORDER_ID, lease_token=token
+            connection, order_id=ORDER_ID, lease_token=token,
+            commit_sha="a" * 40,
         ))
         query, args = connection.calls[0]
         self.assertIn("render_deploy_attempted_at = clock_timestamp()", query)
+        self.assertIn("render_deploy_intended_commit_sha = $3", query)
+        self.assertIn("render_deploy_intended_commit_sha IS NULL", query)
         self.assertIn("status = 'credential_ready'", query)
         self.assertIn("render_service_id IS NOT NULL", query)
         self.assertIn("render_deploy_attempted_at IS NULL", query)
         self.assertIn("lease_expires_at > clock_timestamp()", query)
-        self.assertEqual(args, (ORDER_ID, token))
+        self.assertEqual(args, (ORDER_ID, token, "a" * 40))
 
     async def test_render_deploy_id_binds_exact_service_and_commit(self):
         token = uuid.uuid4()
@@ -440,6 +443,7 @@ if __name__ == "__main__":
         query, args = connection.calls[0]
         self.assertIn("render_service_id = $3", query)
         self.assertIn("render_deploy_attempted_at IS NOT NULL", query)
+        self.assertIn("render_deploy_intended_commit_sha = $5", query)
         self.assertIn("render_deploy_id IS NULL OR render_deploy_id = $4", query)
         self.assertIn("render_deploy_commit_sha IS NULL OR render_deploy_commit_sha = $5", query)
         self.assertEqual(args, (ORDER_ID, token, "srv-12345678", "dep-12345678", commit))
@@ -474,6 +478,7 @@ if __name__ == "__main__":
         self.assertIn("render_service_id = $3", query)
         self.assertIn("render_deploy_id = $4", query)
         self.assertIn("render_deploy_commit_sha = $5", query)
+        self.assertIn("render_deploy_intended_commit_sha = $5", query)
         self.assertIn("render_deploy_attempted_at IS NOT NULL", query)
         self.assertIn("render_deployed_at = clock_timestamp()", query)
         self.assertIn("ready_at = clock_timestamp()", query)
