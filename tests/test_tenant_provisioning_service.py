@@ -131,6 +131,7 @@ class TenantProvisioningServiceTests(unittest.IsolatedAsyncioTestCase):
     async def test_ready_ledger_row_returns_idempotently_without_new_lease(self):
         pool = FakePool()
         provisioner = make_provisioner()
+        provisioner.provision_project = AsyncMock()
         with (
             patch(
                 "tenant_provisioning_service.ensure_tenant_record",
