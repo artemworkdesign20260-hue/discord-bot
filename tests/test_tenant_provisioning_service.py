@@ -112,6 +112,8 @@ class TenantProvisioningServiceTests(unittest.IsolatedAsyncioTestCase):
                     "database_name": "neondb", "schema_name": "public",
                     "database_owner_role": "neondb_owner",
                     "deliver_connection_uri": deliver,
+                    "neon_api_key": "test-neon-key",
+                    "neon_request_json": AsyncMock(return_value=(200, {})),
                 },
             )
         self.assertEqual(outcome.status, "credential_ready")
@@ -124,6 +126,11 @@ class TenantProvisioningServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(callable(observed["execute_sql"]))
         self.assertTrue(callable(observed["create_role"]))
         self.assertTrue(callable(observed["inspect_role"]))
+        self.assertTrue(callable(observed["reset_password"]))
+        self.assertTrue(callable(observed["get_connection_uri"]))
+        self.assertTrue(callable(observed["wait_for_operations"]))
+        self.assertNotIn("neon_api_key", observed)
+        self.assertNotIn("neon_request_json", observed)
         self.assertEqual(observed["delivered_service_id"], "srv-12345678")
         persist_ops.assert_awaited_once()
         mark_ready.assert_awaited_once()
