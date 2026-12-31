@@ -170,6 +170,12 @@ ALTER TABLE public.sandbox_broker_jobs
     CHECK (cleanup_attempt_limit BETWEEN 1 AND 50);
 
 ALTER TABLE public.sandbox_broker_jobs
+    DROP CONSTRAINT IF EXISTS sandbox_broker_jobs_cleanup_attempts_bounded_check;
+ALTER TABLE public.sandbox_broker_jobs
+    ADD CONSTRAINT sandbox_broker_jobs_cleanup_attempts_bounded_check
+    CHECK (cleanup_attempt_count <= cleanup_attempt_limit);
+
+ALTER TABLE public.sandbox_broker_jobs
     DROP CONSTRAINT IF EXISTS sandbox_broker_jobs_cleanup_revision_check;
 ALTER TABLE public.sandbox_broker_jobs
     ADD CONSTRAINT sandbox_broker_jobs_cleanup_revision_check
