@@ -138,6 +138,11 @@ $owner_membership$;
 ALTER ROLE sandbox_broker_cleanup_owner
     NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 
+-- PostgreSQL requires the migration role to be able to SET ROLE to the new
+-- function owner when transferring ownership. Grant temporary membership,
+-- then revoke it after all three ALTER FUNCTION statements have completed.
+GRANT sandbox_broker_cleanup_owner TO CURRENT_USER;
+
 ALTER TABLE public.sandbox_broker_jobs
     ADD COLUMN IF NOT EXISTS cleanup_attempt_count INTEGER NOT NULL DEFAULT 0,
     ADD COLUMN IF NOT EXISTS cleanup_next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -525,5 +530,7 @@ BEGIN
     END LOOP;
 END;
 $acl_hardening$;
+
+REVOKE sandbox_broker_cleanup_owner FROM CURRENT_USER;
 
 COMMIT;
