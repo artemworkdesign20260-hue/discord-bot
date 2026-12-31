@@ -140,6 +140,15 @@ class SandboxBrokerCleanupMigrationTests(unittest.TestCase):
             self.sql.index("ALTER TABLE public.sandbox_broker_jobs"),
         )
 
+    def test_cleanup_owner_membership_is_temporary_for_function_ownership(self):
+        grant = self.sql.index("GRANT sandbox_broker_cleanup_owner TO CURRENT_USER")
+        first_owner_change = self.sql.index("OWNER TO sandbox_broker_cleanup_owner")
+        last_owner_change = self.sql.rindex("OWNER TO sandbox_broker_cleanup_owner")
+        revoke = self.sql.index("REVOKE sandbox_broker_cleanup_owner FROM CURRENT_USER")
+        self.assertLess(grant, first_owner_change)
+        self.assertLess(last_owner_change, revoke)
+        self.assertLess(revoke, self.sql.index("COMMIT;"))
+
     def test_cleanup_function_owner_rejects_role_members(self):
         self.assertIn("pg_catalog.pg_auth_members", self.sql)
         self.assertIn("membership.roleid", self.sql)
