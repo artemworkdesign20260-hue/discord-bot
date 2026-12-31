@@ -57,3 +57,14 @@ def is_retryable_groq_error(status: int, message: str) -> bool:
     if status == 413:
         return is_groq_tpm_limit_error(status, message)
     return is_retryable_groq_status(status)
+
+
+def format_groq_response(content, finish_reason, usage, return_metadata):
+    """Preserve exact chunk boundaries for callers that assemble truncated output."""
+    if return_metadata:
+        return {
+            "content": content,
+            "finish_reason": finish_reason,
+            "usage": usage if isinstance(usage, dict) else {},
+        }
+    return content.strip()
