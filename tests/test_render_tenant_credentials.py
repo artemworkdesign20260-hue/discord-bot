@@ -15,6 +15,7 @@ BRANCH = "tenant-branch-921"
 ROOT_DIR = "projects/tenant-921"
 ROLE_NAME = "grox_runtime_921"
 DATABASE_NAME = "neondb"
+EXPECTED_HOSTNAME = "ep-test.us-east-2.aws.neon.tech"
 DATABASE_URL = (
     "postgresql://grox_runtime_921:private-value@"
     "ep-test.us-east-2.aws.neon.tech/neondb?sslmode=require&channel_binding=require"
@@ -65,6 +66,7 @@ class RenderTenantCredentialHandoffTests(IsolatedAsyncioTestCase):
             "root_dir": ROOT_DIR,
             "role_name": ROLE_NAME,
             "database_name": DATABASE_NAME,
+            "expected_hostname": EXPECTED_HOSTNAME,
             "database_url": DATABASE_URL,
             "request_json": request_json,
             **overrides,
@@ -98,6 +100,13 @@ class RenderTenantCredentialHandoffTests(IsolatedAsyncioTestCase):
             await self.deliver(request)
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0][0], "GET")
+
+    async def test_wrong_tenant_neon_endpoint_host_is_rejected_before_api_call(self):
+        request, calls = self.make_request()
+        wrong_host = DATABASE_URL.replace(EXPECTED_HOSTNAME, "ep-other.us-east-2.aws.neon.tech")
+        with self.assertRaises(ValueError):
+            await self.deliver(request, database_url=wrong_host)
+        self.assertEqual(calls, [])
 
     async def test_rejects_wrong_role_database_or_non_neon_uri_before_api_call(self):
         request, calls = self.make_request()
