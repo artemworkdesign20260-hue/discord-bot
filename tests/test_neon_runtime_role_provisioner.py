@@ -198,6 +198,17 @@ class NeonRuntimeRoleProvisionerTests(IsolatedAsyncioTestCase):
         callbacks["deliver_connection_uri"].assert_not_awaited()
         callbacks["ensure_live_lease"].assert_awaited_once()
 
+    async def test_lease_loss_after_reset_intent_blocks_neon_reset_post(self):
+        callbacks = self.make_callbacks()
+        callbacks["ensure_live_lease"].side_effect = [True] * 7 + [False]
+        with self.assertRaises(NeonRuntimeRoleError):
+            await self.provision(callbacks)
+        callbacks["mark_reset_intent"].assert_awaited_once()
+        callbacks["reset_password"].assert_not_awaited()
+        callbacks["persist_operation_ids"].assert_not_awaited()
+        callbacks["get_connection_uri"].assert_not_awaited()
+        callbacks["deliver_connection_uri"].assert_not_awaited()
+
     async def test_persisted_reset_operations_resume_without_second_reset_post(self):
         callbacks = self.make_callbacks()
         callbacks["inspect_role"].return_value = {
