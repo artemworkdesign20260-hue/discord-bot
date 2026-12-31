@@ -190,6 +190,7 @@ class RenderPayloadTests(unittest.TestCase):
             "RENDER_API_KEY",
             "GROX_DATABASE_URL",
             "GROX_BUILDER_GROQ_API_KEY",
+            "GROQ_API_KEY",
             "BOT2_DATABASE_URL",
             "TELEGRAM_BOT_TOKEN",
             "TELEGRAM_API_ID",
