@@ -152,6 +152,42 @@ def load_build_function(state, *, readiness=True, generation_error=None, publish
 
 
 class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase):
+    def test_generated_project_publication_has_one_generation_gate(self):
+        root = Path(__file__).resolve().parents[1]
+        source_files = list(root.glob("*.py"))
+        publication_calls = []
+        for path in source_files:
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            for node in ast.walk(tree):
+                if (isinstance(node, ast.Call)
+                        and isinstance(node.func, ast.Name)
+                        and node.func.id == "publish_files_atomically"):
+                    publication_calls.append((path.name, node.lineno))
+
+        self.assertEqual(len(publication_calls), 1)
+        self.assertEqual(publication_calls[0][0], "main.py")
+
+        main_tree = ast.parse(
+            (root / "main.py").read_text(encoding="utf-8"), filename="main.py"
+        )
+        build = next(
+            node for node in main_tree.body
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "build_and_deploy_software_bot"
+        )
+        calls = [
+            node for node in ast.walk(build)
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+            and node.func.id in {"generate_software_project", "publish_files_atomically"}
+        ]
+        generate_lines = [node.lineno for node in calls
+                          if node.func.id == "generate_software_project"]
+        publish_lines = [node.lineno for node in calls
+                         if node.func.id == "publish_files_atomically"]
+        self.assertEqual(len(generate_lines), 1)
+        self.assertEqual(len(publish_lines), 1)
+        self.assertLess(generate_lines[0], publish_lines[0])
+
     def make_order(self):
         return SimpleNamespace(
             order_id=2001,
