@@ -28,6 +28,7 @@ class NeonRuntimeRole:
 ExecuteSql = Callable[[str], Awaitable[Any]]
 ResetPassword = Callable[..., Awaitable[Mapping[str, Any]]]
 WaitOperations = Callable[..., Awaitable[tuple[str, ...] | list[str]]]
+PersistOperations = Callable[..., Awaitable[bool]]
 GetConnectionUri = Callable[..., Awaitable[str]]
 VerifyConnection = Callable[[str], Awaitable[bool]]
 DeliverConnectionUri = Callable[[str], Awaitable[bool]]
@@ -77,6 +78,7 @@ async def provision_neon_runtime_role(
     execute_sql: ExecuteSql,
     reset_password: ResetPassword,
     wait_for_operations: WaitOperations,
+    persist_operation_ids: PersistOperations,
     get_connection_uri: GetConnectionUri,
     verify_connection: VerifyConnection,
     deliver_connection_uri: DeliverConnectionUri,
@@ -97,14 +99,14 @@ async def provision_neon_runtime_role(
     owner = _identifier(database_owner_role, "database_owner_role")
     role = _identifier(role_name, "role_name")
     callbacks = (
-        execute_sql, reset_password, wait_for_operations,
+        execute_sql, reset_password, persist_operation_ids, wait_for_operations,
         get_connection_uri, verify_connection, deliver_connection_uri,
     )
     if any(not callable(callback) for callback in callbacks):
         raise TypeError("All runtime role provisioning callbacks must be callable.")
 
     temporary_password = secrets.token_urlsafe(36)
-    login_enabled = False
+    login_may_be_enabled = False
     completed = False
 
     try:
@@ -146,6 +148,12 @@ async def provision_neon_runtime_role(
         if not operation_ids or len(operation_ids) > 20:
             raise NeonRuntimeRoleError("Neon password reset operations are incomplete.")
 
+        if await persist_operation_ids(
+            project_id=project_id, branch_id=branch_id, role_name=role_name,
+            operation_ids=tuple(operation_ids),
+        ) is not True:
+            raise NeonRuntimeRoleError("Credential operation IDs were not durably recorded.")
+
         statuses = await wait_for_operations(
             project_id=project_id, operation_ids=tuple(operation_ids)
         )
@@ -156,8 +164,8 @@ async def provision_neon_runtime_role(
         ):
             raise NeonRuntimeRoleError("Neon password reset did not reach a successful terminal state.")
 
+        login_may_be_enabled = True
         await execute_sql(f"ALTER ROLE {role} LOGIN")
-        login_enabled = True
 
         uri = await get_connection_uri(
             project_id=project_id,
@@ -189,7 +197,7 @@ async def provision_neon_runtime_role(
             "Runtime role provisioning failed; credentials were not returned."
         ) from None
     finally:
-        if login_enabled and not completed:
+        if login_may_be_enabled and not completed:
             try:
                 await asyncio.shield(execute_sql(f"ALTER ROLE {role} NOLOGIN"))
             except BaseException:
