@@ -102,6 +102,12 @@ class RenderTenantCredentialHandoffTests(IsolatedAsyncioTestCase):
                 await self.deliver(request, database_url=value)
         self.assertEqual(calls, [])
 
+    async def test_malformed_env_listing_fails_before_secret_update(self):
+        request, calls = self.make_request(env_pages=[["malformed-entry"]])
+        with self.assertRaises(RenderTenantCredentialError):
+            await self.deliver(request)
+        self.assertEqual([call[0] for call in calls], ["GET", "GET"])
+
     async def test_existing_different_database_url_is_not_overwritten(self):
         request, calls = self.make_request(
             env_pages=[[{"envVar": {"key": "DATABASE_URL", "value": "postgresql://other"}}]]
