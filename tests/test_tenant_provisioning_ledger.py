@@ -427,6 +427,15 @@ class TenantProvisioningLedgerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("lease_expires_at > clock_timestamp()", query)
         self.assertEqual(args, (ORDER_ID, token, "a" * 40))
 
+    async def test_render_deploy_intent_rejects_invalid_commit_before_database(self):
+        connection = FakeConnection()
+        with self.assertRaises(ValueError):
+            await mark_tenant_render_deploy_intent(
+                connection, order_id=ORDER_ID, lease_token=uuid.uuid4(),
+                commit_sha="main",
+            )
+        self.assertEqual(connection.calls, [])
+
     async def test_render_deploy_id_binds_exact_service_and_commit(self):
         token = uuid.uuid4()
         commit = "a" * 40
