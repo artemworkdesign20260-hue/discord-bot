@@ -3551,6 +3551,25 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         )
 
 
+    def test_bot2_rejects_checkpoint_processing_after_heartbeat_lease_loss(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "        if lease_lost.is_set():\\n"
+            "            raise RuntimeError('checkpoint lease lost')\\n",
+            "",
+            1,
+        ).replace(
+            "                if lease_lost.is_set():\\n"
+            "                    raise RuntimeError('checkpoint lease lost')\\n",
+            "",
+            1,
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(
+            any("періодичне поновлення lease" in error for error in errors),
+            msg=repr(errors),
+        )
+
     def test_bot2_rejects_heartbeat_started_before_checkpoint_claim(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
