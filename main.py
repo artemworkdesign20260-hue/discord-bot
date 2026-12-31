@@ -6222,19 +6222,39 @@ async def reconcile_render_service(
     root_dir: str,
 ) -> dict | None:
     """Find one exact Render service after an ambiguous create response; never create."""
-    async with session.get(
-        f"{api_url}/services",
-        headers=headers,
-        params={"name": service_name, "ownerId": owner_id, "limit": 100},
-    ) as response:
-        if response.status != 200:
-            raise RuntimeError(f"Render reconciliation list returned HTTP {response.status}.")
-        listed = await response.json()
+    # Render uses cursor-based pagination. A missing match on page one is
+    # not proof that the service was not created; scan a bounded number of
+    # pages and fail closed if the bound is reached.
+    page_limit = 100
+    max_pages = 5
+    all_entries = []
+    cursor = None
+    seen_cursors = set()
+    for page_number in range(max_pages):
+        params = {"name": service_name, "ownerId": owner_id, "limit": page_limit}
+        if cursor is not None:
+            params["cursor"] = cursor
+        async with session.get(
+            f"{api_url}/services",
+            headers=headers,
+            params=params,
+        ) as response:
+            if response.status != 200:
+                raise RuntimeError(f"Render reconciliation list returned HTTP {response.status}.")
+            listed = await response.json()
 
-    if not isinstance(listed, list):
-        raise RuntimeError("Render reconciliation list returned an unexpected payload.")
+        next_cursor = render_service_page_cursor(listed, page_limit=page_limit)
+        all_entries.extend(listed)
+        if next_cursor is None:
+            break
+        if next_cursor in seen_cursors or next_cursor == cursor:
+            raise RuntimeError("Render reconciliation pagination cursor repeated.")
+        seen_cursors.add(next_cursor)
+        cursor = next_cursor
+    else:
+        raise RuntimeError("Render reconciliation reached its bounded page limit; service identity remains unresolved.")
 
-    candidate = select_render_service_candidate(listed, service_name)
+    candidate = select_render_service_candidate(all_entries, service_name)
     if candidate is None:
         return None
 
