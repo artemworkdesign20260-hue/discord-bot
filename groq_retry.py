@@ -66,6 +66,10 @@ def format_groq_response(content, finish_reason, usage, return_metadata):
             "Groq завершив генерацію з неприйнятною або невідомою причиною "
             f"({finish_reason!r}); відповідь відхилено."
         )
+    if not isinstance(content, str) or not content.strip():
+        raise RuntimeError(
+            "Groq повернув порожній або некоректний вміст; відповідь відхилено."
+        )
     if return_metadata:
         return {
             "content": content,
