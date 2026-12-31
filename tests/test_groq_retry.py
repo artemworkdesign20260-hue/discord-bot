@@ -22,6 +22,14 @@ class GroqRetryHelpersTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "неприйнятною або невідомою"):
                     format_groq_response("partial", reason, {}, True)
 
+    def test_rejects_empty_or_non_string_content(self):
+        from groq_retry import format_groq_response
+
+        for content in ("", "   ", None, 123, {"text": "not a string"}):
+            with self.subTest(content=content):
+                with self.assertRaisesRegex(RuntimeError, "порожній або некоректний вміст"):
+                    format_groq_response(content, "stop", {}, True)
+
     def test_rejects_truncated_response_without_metadata_opt_in(self):
         from groq_retry import format_groq_response
 
