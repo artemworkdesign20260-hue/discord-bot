@@ -164,3 +164,8 @@ Required state transitions:
 ### Current retry API limitation
 
 sandbox_broker_schedule_cleanup_retry currently releases a live cleanup lease and schedules another attempt using only the lease token, revision, retry timestamp, and an error code. It does not require provider-resource identity, a provider operation ID, or an authenticated reconciliation receipt. Consequently, callers must not use it after an ambiguous provider-side delete request. Before any runtime adapter is enabled, replace or gate this path so that retry scheduling requires the durable reconciliation evidence above; add negative tests for timeout, lost response, stale supervisor, cross-tenant resource ID, mismatched attempt/digest, and a still-running provider operation. Until then, the broker remains schema/protocol groundwork and automated cleanup retries must remain disabled.
+
+
+## Provider evidence validator boundary
+
+The `provider_resource_evidence.py` module defines strict, secret-free schemas for immutable resource identity and provider destroy receipts. It rejects mismatches in provider, account scope, resource ID, create operation, job, tenant, attempt, and artifact digest; it also rejects unknown fields and timezone-naive observations. This is structural validation only: it does not authenticate a provider, prove a receipt was issued by a provider, or make the broker runtime safe to enable. Only a trusted provider adapter may populate the receipt after authenticated authoritative read-after-write verification. The broker SQL lifecycle is not yet wired to these records, and no automated cleanup retry may rely on this module alone.
