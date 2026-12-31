@@ -182,14 +182,16 @@ def render_service_page_cursor(listed, seen_cursors=()) -> str | None:
         return None
     seen = set(seen_cursors)
     last_cursor = None
+    page_cursors: set[str] = set()
     for item in listed:
         if not isinstance(item, dict):
             raise RuntimeError("Render service page contains a malformed entry.")
         cursor = item.get("cursor")
         if not isinstance(cursor, str) or not cursor.strip():
             raise RuntimeError("Render service page contains an invalid pagination cursor.")
-        if cursor in seen:
+        if cursor in seen or cursor in page_cursors:
             raise RuntimeError("Render service pagination repeated without progress.")
+        page_cursors.add(cursor)
         last_cursor = cursor
     return last_cursor
 
