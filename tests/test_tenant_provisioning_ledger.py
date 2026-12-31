@@ -376,6 +376,22 @@ class TenantProvisioningLedgerTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(connection.calls, [])
 
+    async def test_reconciliation_can_fence_uncertain_credential_stage(self):
+        token = uuid.uuid4()
+        connection = FakeConnection([{"order_id": ORDER_ID}])
+        self.assertTrue(await mark_tenant_reconciliation_required(
+            connection,
+            order_id=ORDER_ID,
+            lease_token=token,
+            error_code="CREDENTIAL_RESET_OUTCOME_UNKNOWN",
+        ))
+        query, args = connection.calls[0]
+        self.assertIn("status = 'needs_reconciliation'", query)
+        self.assertIn("lease_token = $2", query)
+        self.assertIn("lease_expires_at > clock_timestamp()", query)
+        self.assertIn("'project_created'", args[3])
+        self.assertEqual(args[2], "CREDENTIAL_RESET_OUTCOME_UNKNOWN")
+
 
 if __name__ == "__main__":
     unittest.main()
