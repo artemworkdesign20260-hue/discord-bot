@@ -372,6 +372,13 @@ async def provision_tenant_neon_project(
                 lease_token=lease_token,
             )
 
+    async def ensure_live_lease() -> bool:
+        async with pool.acquire() as connection:
+            return await renew_tenant_lease(
+                connection, order_id=order_id, lease_token=lease_token,
+                lease_seconds=900,
+            )
+
     lease_released = False
     try:
         try:
@@ -380,6 +387,7 @@ async def provision_tenant_neon_project(
                 tenant_project_name=tenant_project_name,
                 allow_create=allow_create,
                 before_create=record_create_intent if allow_create else None,
+                ensure_live_lease=ensure_live_lease if allow_create else None,
             )
             operation_ids = tuple(project.operation_ids) or tuple(persisted_operation_ids)
             if not operation_ids and (
