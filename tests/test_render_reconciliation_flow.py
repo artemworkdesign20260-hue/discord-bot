@@ -176,7 +176,7 @@ class RenderReconciliationFlowTests(unittest.TestCase):
         service = self.service()
         service["rootDir"] = "generated_projects/someone_else"
         session = FakeSession([
-            (200, [{"id": "srv_exact", "name": service["name"]}]),
+            (200, [{"cursor": "cursor-exact", "service": {"id": "srv_exact", "name": service["name"]}}]),
             (200, service),
         ])
 
