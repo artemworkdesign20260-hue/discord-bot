@@ -3,7 +3,7 @@ import unittest
 
 
 MIGRATION = pathlib.Path(
-    "migrations/20261231_sandbox_broker_base.sql"
+    "migrations/20261220e_sandbox_broker_base.sql"
 )
 
 
