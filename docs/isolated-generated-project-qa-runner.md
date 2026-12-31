@@ -86,6 +86,14 @@ Any failure before step 7 must stop publication and deployment. The exact artifa
 - A failed or unavailable QA service never calls token reservation, GitHub publication, or Render deployment.
 - A successful QA job publishes byte-for-byte the artifact whose digest was tested.
 
+## Broker base schema (implemented, not deployed)
+
+The repository now includes `migrations/20261231_sandbox_broker_base.sql` as the base schema for a separate QA broker database. It creates durable job identity, immutable artifact digest/reference, bounded attempt/deadline fields, supervisor lease/fencing metadata, terminal proof fields, and indexes for queued claims, expired leases, and deadlines. Its preflight requires the three broker service roles to be provisioned out-of-band and rejects elevated attributes or role memberships. It grants no direct table access to API, worker, or supervisor roles; a later migration must expose narrowly scoped broker functions. The worker is explicitly not a database client.
+
+This is schema groundwork only. It does not provide enqueue/claim/heartbeat/finalize APIs, a supervisor process, artifact storage, container creation, network isolation, or an executable worker. It is not deployed and must not be applied to the production Grox Neon project. The existing cleanup-claim migration can now validate against the base table shape when both are applied in order to a dedicated broker database with the required roles.
+
+
+
 ## Current implementation boundary
 
 The isolated runner itself remains unimplemented. The Grox orchestrator now calls a fail-closed QA contract before requesting a Discord token and verifies the returned proof against a deterministic SHA-256 digest again immediately before GitHub publication. The contract accepts only a PASSED result for the exact artifact with explicit worker-isolation, required-checks, and cleanup confirmations. Because no remote runner adapter is configured, the current implementation intentionally blocks generated-project publication and deployment. Existing sandbox-broker SQL migration files alone do not prove that an isolated execution service, worker image, runtime policy, or publication integration exists. The cleanup-claim migration requires a separately provisioned `public.sandbox_broker_jobs` base table and the `sandbox_broker_api`, `sandbox_broker_worker`, and `sandbox_broker_supervisor` roles; those prerequisites are not created by the current repository migrations. Its preflight now fails before schema mutation if they are absent. Do not apply it to the production Grox database, and do not enable a production publication gate until the broker base schema, worker, and controls have been independently tested.
