@@ -64,12 +64,17 @@ class TenantProvisioningServiceTests(unittest.IsolatedAsyncioTestCase):
         operation_id = "12345678-1234-4234-8234-123456789abc"
         observed = {}
 
+        async def deliver(uri, *, service_id):
+            observed["delivered_service_id"] = service_id
+            return True
+
         async def fake_role_provisioner(**kwargs):
             observed.update(kwargs)
             self.assertTrue(await kwargs["persist_operation_ids"](
                 project_id="project-921", branch_id="br-main",
                 role_name="grox_runtime_921", operation_ids=(operation_id,),
             ))
+            self.assertTrue(await kwargs["deliver_connection_uri"]("postgresql://secret"))
             return NeonRuntimeRole(
                 role_name="grox_runtime_921", branch_id="br-main",
                 database_name="neondb",
@@ -87,13 +92,14 @@ class TenantProvisioningServiceTests(unittest.IsolatedAsyncioTestCase):
                 pool, order_id=ORDER_ID, tenant_project_name=TENANT_NAME,
                 neon_org_id=ORG_ID, neon_region_id=REGION_ID,
                 runtime_role_name="grox_runtime_921",
-                runtime_role_kwargs={"database_name": "neondb", "schema_name": "public"},
+                runtime_role_kwargs={"database_name": "neondb", "schema_name": "public", "deliver_connection_uri": deliver},
             )
         self.assertEqual(outcome.status, "credential_ready")
         self.assertEqual(observed["project_id"], "project-921")
         self.assertEqual(observed["branch_id"], "br-main")
         self.assertEqual(observed["role_name"], "grox_runtime_921")
         self.assertEqual(observed["database_name"], "neondb")
+        self.assertEqual(observed["delivered_service_id"], "srv-12345678")
         persist_ops.assert_awaited_once()
         mark_ready.assert_awaited_once()
         release.assert_awaited_once()
