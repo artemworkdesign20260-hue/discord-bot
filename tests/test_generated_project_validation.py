@@ -1076,6 +1076,22 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any("Команда /kick не має повного захисту" in error for error in errors))
 
+    def test_nested_helper_inside_kick_cannot_supply_missing_guards(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\\nasync def kick(interaction, member, guild, bot_member):\\n"
+            "    def hidden_checks():\\n"
+            "        if not interaction.user.guild_permissions.kick_members: return\\n"
+            "        if not bot_member.guild_permissions.kick_members: return\\n"
+            "        if member.top_role >= bot_member.top_role: return\\n"
+            "        if member.top_role >= interaction.user.top_role: return\\n"
+            "        if member.id in (interaction.user.id, bot.user.id, guild.owner_id): return\\n"
+            "        if interaction.user.id != guild.owner_id: return\\n"
+            "    await member.kick()\\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("Команда /kick не має повного захисту" in error for error in errors))
+
     def test_rejects_clear_without_old_message_specific_fallback(self):
         files = self.valid_files()
         files["main.py"] += (
