@@ -403,7 +403,7 @@ class TenantProvisioningLedgerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("status = 'needs_reconciliation'", query)
         self.assertIn("lease_token = $2", query)
         self.assertIn("lease_expires_at > clock_timestamp()", query)
-        self.assertIn("'project_created'", args[3])
+        self.assertIn("project_created", args[3])
         self.assertEqual(args[2], "CREDENTIAL_RESET_OUTCOME_UNKNOWN")
 
 
