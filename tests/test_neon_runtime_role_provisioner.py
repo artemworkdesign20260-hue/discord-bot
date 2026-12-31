@@ -21,6 +21,7 @@ URI = (
 class NeonRuntimeRoleProvisionerTests(IsolatedAsyncioTestCase):
     def make_callbacks(self):
         execute_sql = AsyncMock()
+        create_role = AsyncMock()
         inspect_role = AsyncMock(return_value={
             "exists": False, "can_login": False, "superuser": False,
             "create_db": False, "create_role": False, "bypass_rls": False,
@@ -37,6 +38,7 @@ class NeonRuntimeRoleProvisionerTests(IsolatedAsyncioTestCase):
         deliver_connection_uri = AsyncMock(return_value=True)
         callbacks = {
             "execute_sql": execute_sql,
+            "create_role": create_role,
             "inspect_role": inspect_role,
             "reset_password": reset_password,
             "persist_operation_ids": persist_operation_ids,
@@ -71,17 +73,21 @@ class NeonRuntimeRoleProvisionerTests(IsolatedAsyncioTestCase):
         self.assertFalse(hasattr(result, "connection_uri"))
 
         sql = [call.args[0] for call in callbacks["execute_sql"].await_args_list]
-        self.assertIn('CREATE ROLE "grox_runtime_921" NOLOGIN PASSWORD ', sql[0])
-        self.assertIn("GRANT CONNECT ON DATABASE", sql[1])
-        self.assertIn("GRANT USAGE ON SCHEMA", sql[2])
+        callbacks["create_role"].assert_awaited_once()
+        created_role, temporary_password = callbacks["create_role"].await_args.args
+        self.assertEqual(created_role, ROLE_NAME)
+        self.assertGreaterEqual(len(temporary_password), 32)
+        self.assertNotIn(temporary_password, " ".join(sql))
+        self.assertIn("GRANT CONNECT ON DATABASE", sql[0])
+        self.assertIn("GRANT USAGE ON SCHEMA", sql[1])
         self.assertNotIn("CREATE ON SCHEMA", " ".join(sql))
         self.assertNotIn("CREATEDB", " ".join(sql))
         self.assertNotIn("CREATEROLE", " ".join(sql))
-        self.assertIn("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES", sql[3])
-        self.assertIn("GRANT USAGE, SELECT ON ALL SEQUENCES", sql[4])
+        self.assertIn("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES", sql[2])
+        self.assertIn("GRANT USAGE, SELECT ON ALL SEQUENCES", sql[3])
+        self.assertIn("ALTER DEFAULT PRIVILEGES FOR ROLE", sql[4])
         self.assertIn("ALTER DEFAULT PRIVILEGES FOR ROLE", sql[5])
-        self.assertIn("ALTER DEFAULT PRIVILEGES FOR ROLE", sql[6])
-        self.assertEqual(sql[7], 'ALTER ROLE "grox_runtime_921" LOGIN')
+        self.assertEqual(sql[6], 'ALTER ROLE "grox_runtime_921" LOGIN')
 
         callbacks["persist_operation_ids"].assert_awaited_once_with(
             project_id=PROJECT_ID, branch_id=BRANCH_ID, role_name=ROLE_NAME,
@@ -143,6 +149,7 @@ class NeonRuntimeRoleProvisionerTests(IsolatedAsyncioTestCase):
         with self.assertRaises(NeonRuntimeRoleError):
             await self.provision(callbacks)
         callbacks["execute_sql"].assert_not_awaited()
+        callbacks["create_role"].assert_not_awaited()
         callbacks["reset_password"].assert_not_awaited()
 
     async def test_unexpected_neon_reset_role_identity_fails_before_login(self):
