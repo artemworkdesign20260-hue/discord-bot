@@ -162,8 +162,8 @@ class GeneratedTenantIsolationGuardTests(unittest.TestCase):
             "status <> 'requested' or create_attempted_at is null",
             "status <> 'credential_ready' or (render_service_id is not null and credential_ready_at is not null)",
             "status not in ('credential_ready', 'ready') or (credential_ready_at is not null and credential_operation_ids <> '[]'::jsonb)",
-            "runtime_role_name is null or runtime_role_name ~",
-            "render_service_id is null or render_service_id ~",
+            "runtime_role_name is null or (runtime_role_name ~",
+            "render_service_id is null or (render_service_id ~",
             "grant select, insert, update",
         ):
             with self.subTest(required=required):
