@@ -6248,7 +6248,7 @@ async def reconcile_render_service(
         if next_cursor is None:
             exhausted = True
             break
-        seen_cursors.add(next_cursor)
+        seen_cursors.update(item["cursor"] for item in page)
         cursor = next_cursor
 
     if not exhausted:
