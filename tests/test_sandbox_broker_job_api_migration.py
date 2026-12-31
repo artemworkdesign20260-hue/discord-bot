@@ -85,6 +85,37 @@ class SandboxBrokerJobApiMigrationTests(unittest.TestCase):
         self.assertIn("sandbox_broker_job_api_owner must not participate in role memberships", self.sql)
         self.assertIn("REVOKE sandbox_broker_job_api_owner FROM CURRENT_USER", self.sql)
 
+    def test_function_owner_and_execute_acl_are_narrowly_scoped(self):
+        self.assertIn("ALTER ROLE sandbox_broker_job_api_owner", self.sql)
+        self.assertIn("NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS", self.sql)
+        self.assertIn("GRANT SELECT, INSERT, UPDATE ON public.sandbox_broker_jobs", self.sql)
+        self.assertNotIn("GRANT DELETE ON public.sandbox_broker_jobs", self.sql)
+        self.assertIn("ALTER FUNCTION public.sandbox_broker_enqueue_job(TEXT, TEXT, TEXT, INTEGER, INTEGER)", self.sql)
+        self.assertIn("ALTER FUNCTION public.sandbox_broker_claim_job(TEXT, TEXT, INTEGER)", self.sql)
+        self.assertIn("ALTER FUNCTION public.sandbox_broker_heartbeat_job(TEXT, TEXT, TEXT, BIGINT, INTEGER)", self.sql)
+        self.assertIn("FROM PUBLIC, sandbox_broker_worker, sandbox_broker_supervisor", self.sql)
+        self.assertIn("FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker", self.sql)
+        self.assertIn("REVOKE CREATE ON SCHEMA public FROM sandbox_broker_job_api_owner", self.sql)
+
+    def test_rls_is_fail_closed_until_function_policy_is_reviewed(self):
+        self.assertIn("relation.relrowsecurity", self.sql)
+        self.assertIn("broker jobs RLS requires a separately reviewed function policy", self.sql)
+
+    def test_only_enqueue_claim_and_heartbeat_are_exposed(self):
+        for function in (
+            "sandbox_broker_enqueue_job",
+            "sandbox_broker_claim_job",
+            "sandbox_broker_heartbeat_job",
+        ):
+            self.assertIn(f"FUNCTION public.{function}", self.sql)
+        for not_yet_implemented in (
+            "sandbox_broker_complete_job",
+            "sandbox_broker_fail_job",
+            "sandbox_broker_release_job",
+            "sandbox_broker_finalize_job",
+        ):
+            self.assertNotIn(f"FUNCTION public.{not_yet_implemented}", self.sql)
+
     def test_no_production_or_secret_fields_are_introduced(self):
         for forbidden in (
             "discord_token", "render_api_key", "github_token",
