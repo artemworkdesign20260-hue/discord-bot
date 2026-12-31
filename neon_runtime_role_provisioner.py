@@ -85,6 +85,7 @@ async def provision_neon_runtime_role(
     get_connection_uri: GetConnectionUri,
     verify_connection: VerifyConnection,
     deliver_connection_uri: DeliverConnectionUri,
+    mark_reset_intent: Callable[..., Awaitable[bool]] | None = None,
 ) -> NeonRuntimeRole:
     """Create a NOLOGIN role, scope grants, rotate its password, verify, then deliver.
 
@@ -105,8 +106,11 @@ async def provision_neon_runtime_role(
     )
     if any(not callable(callback) for callback in callbacks):
         raise TypeError("All runtime role provisioning callbacks must be callable.")
+    if mark_reset_intent is not None and not callable(mark_reset_intent):
+        raise TypeError("mark_reset_intent must be callable when supplied.")
 
     temporary_password = secrets.token_urlsafe(36)
+    reset_attempted = False
     login_may_be_enabled = False
     completed = False
 
@@ -150,6 +154,16 @@ async def provision_neon_runtime_role(
             f"GRANT USAGE, SELECT ON SEQUENCES TO {role}"
         )
 
+        if mark_reset_intent is not None:
+            if await mark_reset_intent(
+                project_id=project_id, branch_id=branch_id, role_name=role_name
+            ) is not True:
+                raise NeonProvisioningReconciliationRequired(
+                    "Credential reset intent was not durably recorded; no reset request was sent."
+                )
+        # From this point onward, an interrupted request must never be blindly
+        # repeated. The ledger intent remains durable even if this task is killed.
+        reset_attempted = True
         reset_result = await reset_password(
             project_id=project_id, branch_id=branch_id, role_name=role_name
         )
@@ -210,8 +224,16 @@ async def provision_neon_runtime_role(
         # Preserve the explicit "do not retry blindly" signal for the ledger.
         raise
     except NeonRuntimeRoleError:
+        if reset_attempted:
+            raise NeonProvisioningReconciliationRequired(
+                "Credential reset was attempted; inspect the persisted operation state before retrying."
+            ) from None
         raise
     except Exception:
+        if reset_attempted:
+            raise NeonProvisioningReconciliationRequired(
+                "Credential reset was attempted; inspect the persisted operation state before retrying."
+            ) from None
         raise NeonRuntimeRoleError(
             "Runtime role provisioning failed; credentials were not returned."
         ) from None
