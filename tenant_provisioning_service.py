@@ -117,12 +117,23 @@ async def provision_tenant_runtime_credentials(
             )
 
     kwargs = dict(runtime_role_kwargs)
+    delivery_callback = kwargs.get("deliver_connection_uri")
+    if not callable(delivery_callback):
+        raise TypeError("runtime_role_kwargs must include a tenant-scoped Render delivery callback.")
+
+    async def deliver_to_ledger_service(uri: str) -> bool:
+        # Bind the secret handoff to the Render service ID recorded in the
+        # same tenant ledger row; callers cannot accidentally select another
+        # service through an unrelated mutable setting.
+        return await delivery_callback(uri, service_id=render_service_id)
+
     # These values are authoritative ledger/control-plane state.
     kwargs.update(
         project_id=project_id,
         branch_id=branch_id,
         role_name=runtime_role_name,
         persist_operation_ids=persist_operation_ids,
+        deliver_connection_uri=deliver_to_ledger_service,
     )
     lease_released = False
     try:
