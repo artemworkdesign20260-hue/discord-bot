@@ -5382,7 +5382,7 @@ def validate_generated_project(
 
         for clear_handler in function_map.get("clear", []):
             executable_nodes = executable_handler_nodes(clear_handler)
-            clear_source = executable_handler_source(executable_nodes, include_string_literals=True)
+            clear_source = executable_handler_source(executable_nodes)
             performs_purge = any(
                 isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Attribute)
@@ -5397,7 +5397,20 @@ def validate_generated_project(
                             "та право Manage Messages."
                         )
                         break
-                if "bulk=True" in clear_source and "50034" not in clear_source:
+                has_old_message_error_fallback = any(
+                    isinstance(node, ast.ExceptHandler)
+                    and any(
+                        isinstance(child, ast.Constant)
+                        and str(child.value) == "50034"
+                        for child in ast.walk(node)
+                    )
+                    and any(
+                        isinstance(child, ast.Attribute) and child.attr == "code"
+                        for child in ast.walk(node)
+                    )
+                    for root in executable_nodes for node in ast.walk(root)
+                )
+                if "bulk=True" in clear_source and not has_old_message_error_fallback:
                     errors.append(
                         "Команда /clear має повторювати видалення по одному "
                         "лише для Discord error 50034 (повідомлення старші за 14 днів)."
