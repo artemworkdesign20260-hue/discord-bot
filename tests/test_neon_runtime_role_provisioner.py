@@ -176,6 +176,17 @@ class NeonRuntimeRoleProvisionerTests(IsolatedAsyncioTestCase):
         callbacks["reset_password"].assert_not_awaited()
         callbacks["persist_operation_ids"].assert_not_awaited()
 
+    async def test_lease_expiring_after_role_creation_blocks_followup_grants(self):
+        callbacks = self.make_callbacks()
+        callbacks["ensure_live_lease"].side_effect = [True, False]
+        with self.assertRaises(NeonRuntimeRoleError):
+            await self.provision(callbacks)
+        callbacks["create_role"].assert_awaited_once()
+        callbacks["execute_sql"].assert_not_awaited()
+        callbacks["reset_password"].assert_not_awaited()
+        callbacks["get_connection_uri"].assert_not_awaited()
+        callbacks["deliver_connection_uri"].assert_not_awaited()
+
     async def test_lost_lease_prevents_login_and_secret_delivery(self):
         callbacks = self.make_callbacks()
         callbacks["ensure_live_lease"].return_value = False
