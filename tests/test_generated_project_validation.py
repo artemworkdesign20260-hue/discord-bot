@@ -660,7 +660,10 @@ class GeneratedProjectValidationTests(unittest.TestCase):
                 files = self.valid_files()
                 files["helpers.py"] = source
                 self.assertTrue(any(
-                    "sys.modules" in error or "sys.__dict__" in error
+                    "sys.modules" in error
+                    or "sys.__dict__" in error
+                    or "namespace sys" in error
+                    or "__getattribute__" in error
                     for error in validate_generated_project(files, require_discord=True)
                 ))
 
