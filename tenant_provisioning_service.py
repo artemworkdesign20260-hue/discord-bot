@@ -7,6 +7,7 @@ a database transaction open across a Neon HTTP request.
 from __future__ import annotations
 
 import asyncio
+import json
 from dataclasses import dataclass
 from typing import Any
 
@@ -79,7 +80,15 @@ async def provision_tenant_neon_project(
     attempt_count = claim.get("attempt_count")
     allow_create = claim.get("create_attempted_at") is None
     persisted_operation_ids = claim.get("neon_operation_ids") or []
-    if not isinstance(persisted_operation_ids, (list, tuple)):
+    # asyncpg's default json/jsonb codec returns text unless a custom codec is installed.
+    if isinstance(persisted_operation_ids, str):
+        try:
+            persisted_operation_ids = json.loads(persisted_operation_ids)
+        except (TypeError, ValueError):
+            raise TenantLedgerError("Stored Neon operation IDs are malformed.") from None
+    if not isinstance(persisted_operation_ids, (list, tuple)) or any(
+        not isinstance(item, str) for item in persisted_operation_ids
+    ):
         raise TenantLedgerError("Stored Neon operation IDs are malformed.")
 
     async def record_create_intent() -> bool:
