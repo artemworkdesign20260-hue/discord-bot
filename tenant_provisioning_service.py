@@ -21,6 +21,7 @@ from neon_runtime_role_provisioner import (
 
 from neon_tenant_provisioner import (
     NeonProvisioningError,
+    NeonProvisioningReconciliationRequired,
     NeonTenantProject,
     NeonTenantProjectProvisioner,
     NeonRuntimeRoleApiAdapter,
@@ -84,6 +85,15 @@ async def provision_tenant_runtime_credentials(
                 neon_org_id=neon_org_id,
                 neon_region_id=neon_region_id,
             )
+            if (
+                ledger_row.get("status") == "needs_reconciliation"
+                and ledger_row.get("last_error_code") == "CREDENTIAL_RESET_OUTCOME_UNKNOWN"
+            ):
+                return TenantCredentialProvisioningOutcome(
+                    status="needs_reconciliation",
+                    role_name=ledger_row.get("runtime_role_name"),
+                    branch_id=ledger_row.get("neon_branch_id"),
+                )
             if ledger_row.get("status") in {"credential_ready", "ready"}:
                 return TenantCredentialProvisioningOutcome(
                     status=ledger_row["status"],
@@ -217,6 +227,27 @@ async def provision_tenant_runtime_credentials(
             kwargs["inspect_role"] = owner_sql.inspect_role
             try:
                 result = await provision_neon_runtime_role(**kwargs)
+            except NeonProvisioningReconciliationRequired:
+                # A reset POST may have succeeded even though its response was
+                # lost. Fence the row into manual reconciliation before lease
+                # release so a later worker cannot issue another reset blindly.
+                async with pool.acquire() as connection:
+                    recorded = await mark_tenant_reconciliation_required(
+                        connection,
+                        order_id=order_id,
+                        lease_token=lease_token,
+                        error_code="CREDENTIAL_RESET_OUTCOME_UNKNOWN",
+                    )
+                if not recorded:
+                    return TenantCredentialProvisioningOutcome(
+                        status="lease_lost", attempt_count=attempt_count
+                    )
+                return TenantCredentialProvisioningOutcome(
+                    status="needs_reconciliation",
+                    role_name=runtime_role_name,
+                    branch_id=branch_id,
+                    attempt_count=attempt_count,
+                )
             except NeonRuntimeRoleError:
                 raise
         if not isinstance(result, NeonRuntimeRole) or result.role_name != runtime_role_name or result.branch_id != branch_id:
