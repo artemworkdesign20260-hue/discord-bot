@@ -63,7 +63,7 @@ class TenantRenderDeployServiceTests(unittest.IsolatedAsyncioTestCase):
             result = await service.deploy_tenant_render_service(
                 self.pool, order_id=ORDER_ID, tenant_project_name=TENANT,
                 neon_org_id="org-test-123", neon_region_id="aws-us-east-2",
-                commit_sha=COMMIT, render_api_key="render-key",
+                commit_sha=COMMIT, expected_bot_id="12345678901234567", render_api_key="render-key",
                 render_request_json=AsyncMock(), health_check=AsyncMock(return_value=True),
             )
         self.assertEqual(result.status, "ready")
@@ -91,7 +91,7 @@ class TenantRenderDeployServiceTests(unittest.IsolatedAsyncioTestCase):
             result = await service.deploy_tenant_render_service(
                 self.pool, order_id=ORDER_ID, tenant_project_name=TENANT,
                 neon_org_id="org-test-123", neon_region_id="aws-us-east-2",
-                commit_sha=COMMIT, render_api_key="render-key",
+                commit_sha=COMMIT, expected_bot_id="12345678901234567", render_api_key="render-key",
                 render_request_json=AsyncMock(), health_check=AsyncMock(return_value=True),
             )
         self.assertEqual(result.status, "ready")
@@ -112,7 +112,7 @@ class TenantRenderDeployServiceTests(unittest.IsolatedAsyncioTestCase):
             result = await service.deploy_tenant_render_service(
                 self.pool, order_id=ORDER_ID, tenant_project_name=TENANT,
                 neon_org_id="org-test-123", neon_region_id="aws-us-east-2",
-                commit_sha=COMMIT, render_api_key="render-key",
+                commit_sha=COMMIT, expected_bot_id="12345678901234567", render_api_key="render-key",
                 render_request_json=AsyncMock(), health_check=AsyncMock(return_value=True),
             )
         self.assertEqual(result.status, "needs_reconciliation")
@@ -136,7 +136,7 @@ class TenantRenderDeployServiceTests(unittest.IsolatedAsyncioTestCase):
             result = await service.deploy_tenant_render_service(
                 self.pool, order_id=ORDER_ID, tenant_project_name=TENANT,
                 neon_org_id="org-test-123", neon_region_id="aws-us-east-2",
-                commit_sha=COMMIT, render_api_key="render-key",
+                commit_sha=COMMIT, expected_bot_id="12345678901234567", render_api_key="render-key",
                 render_request_json=AsyncMock(), health_check=AsyncMock(return_value=True),
             )
         self.assertEqual(result.status, "needs_reconciliation")
@@ -151,7 +151,7 @@ class TenantRenderDeployServiceTests(unittest.IsolatedAsyncioTestCase):
             result = await service.deploy_tenant_render_service(
                 self.pool, order_id=ORDER_ID, tenant_project_name=TENANT,
                 neon_org_id="org-test-123", neon_region_id="aws-us-east-2",
-                commit_sha=COMMIT, render_api_key="render-key",
+                commit_sha=COMMIT, expected_bot_id="12345678901234567", render_api_key="render-key",
                 render_request_json=AsyncMock(), health_check=AsyncMock(return_value=True),
             )
         self.assertEqual(result.status, "project_created")
