@@ -5278,17 +5278,38 @@ def validate_generated_project(
                     if isinstance(class_node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                         function_map.setdefault(class_node.name, []).append(class_node)
 
+        def executable_handler_nodes(handler):
+            # Ignore nested helpers: their dead code must not satisfy command guards.
+            nodes = []
+            pending = list(reversed(handler.body))
+            while pending:
+                node = pending.pop()
+                if isinstance(
+                    node,
+                    (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda),
+                ):
+                    continue
+                nodes.append(node)
+                pending.extend(reversed(list(ast.iter_child_nodes(node))))
+            return nodes
+
+        def executable_handler_source(nodes):
+            return "\\n".join(
+                ast.get_source_segment(main_code, node) or "" for node in nodes
+            )
+
         for command_name, action_name, permission_name in (
             ("kick", "kick", "kick_members"),
             ("ban", "ban", "ban_members"),
         ):
             for handler in function_map.get(command_name, []):
-                handler_source = ast.get_source_segment(main_code, handler) or ""
+                executable_nodes = executable_handler_nodes(handler)
+                handler_source = executable_handler_source(executable_nodes)
                 performs_action = any(
                     isinstance(node, ast.Call)
                     and isinstance(node.func, ast.Attribute)
                     and node.func.attr == action_name
-                    for node in ast.walk(handler)
+                    for root in executable_nodes for node in ast.walk(root)
                 )
                 if not performs_action:
                     continue
@@ -5316,12 +5337,13 @@ def validate_generated_project(
                     )
 
         for clear_handler in function_map.get("clear", []):
-            clear_source = ast.get_source_segment(main_code, clear_handler) or ""
+            executable_nodes = executable_handler_nodes(clear_handler)
+            clear_source = executable_handler_source(executable_nodes)
             performs_purge = any(
                 isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Attribute)
                 and node.func.attr == "purge"
-                for node in ast.walk(clear_handler)
+                for root in executable_nodes for node in ast.walk(root)
             )
             if performs_purge:
                 for guard in ("count < 1", "count > 100", "manage_messages"):
@@ -5338,12 +5360,13 @@ def validate_generated_project(
                     )
 
         for unban_handler in function_map.get("unban", []):
-            unban_source = ast.get_source_segment(main_code, unban_handler) or ""
+            executable_nodes = executable_handler_nodes(unban_handler)
+            unban_source = executable_handler_source(executable_nodes)
             performs_unban = any(
                 isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Attribute)
                 and node.func.attr == "unban"
-                for node in ast.walk(unban_handler)
+                for root in executable_nodes for node in ast.walk(root)
             )
             if performs_unban and not (
                 "fetch_ban" in unban_source or ".bans(" in unban_source
