@@ -3830,11 +3830,59 @@ def validate_generated_project(
             # sys.modules exposes already-loaded modules without an import
             # statement, bypassing the importlib/subprocess and dangerous
             # os/builtins checks below. Generated bots do not need this API.
-            if isinstance(node, ast.Attribute) and node.attr == "modules":
-                if isinstance(node.value, ast.Name) and node.value.id in sys_aliases:
-                    errors.append(
-                        f"У {filename} заборонено доступатися до sys.modules."
+            if (
+                isinstance(node, ast.Attribute)
+                and node.attr in {"modules", "__dict__"}
+                and isinstance(node.value, ast.Name)
+                and node.value.id in sys_aliases
+            ):
+                errors.append(
+                    f"У {filename} заборонено доступатися до sys.{node.attr}."
+                )
+            if (
+                isinstance(node, ast.Call)
+                and (
+                    (
+                        isinstance(node.func, ast.Name)
+                        and node.func.id in dynamic_getattr_aliases
                     )
+                    or (
+                        isinstance(node.func, ast.Attribute)
+                        and node.func.attr == "getattr"
+                        and isinstance(node.func.value, ast.Name)
+                        and node.func.value.id in builtins_aliases
+                    )
+                )
+                and len(node.args) >= 2
+                and isinstance(node.args[0], ast.Name)
+                and node.args[0].id in sys_aliases
+                and static_string_value(node.args[1]) in {"modules", "__dict__"}
+            ):
+                errors.append(
+                    f"У {filename} заборонено динамічно отримувати sys.modules або sys.__dict__."
+                )
+            if (
+                isinstance(node, ast.Call)
+                and (
+                    (
+                        isinstance(node.func, ast.Attribute)
+                        and node.func.attr == "attrgetter"
+                        and isinstance(node.func.value, ast.Name)
+                        and node.func.value.id in operator_aliases
+                    )
+                    or (
+                        isinstance(node.func, ast.Name)
+                        and node.func.id in attrgetter_aliases
+                    )
+                )
+                and any(
+                    static_string_value(argument) in {"modules", "__dict__"}
+                    for argument in node.args
+                )
+            ):
+                errors.append(
+                    f"У {filename} заборонено отримувати sys.modules або sys.__dict__ через attrgetter()."
+                )
             if isinstance(node, ast.ImportFrom) and node.module == "sys":
                 if any(alias.name == "modules" for alias in node.names):
                     errors.append(
