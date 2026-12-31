@@ -282,6 +282,84 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         self.assertTrue(any("asyncio.run(main())" in error for error in errors))
 
 
+    def test_nested_helper_cannot_supply_on_ready_state_updates(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            """@bot.event
+async def on_ready():
+    global discord_ready, commands_synced
+    for guild in bot.guilds:
+        await sync_guild_commands(guild)
+    commands_synced = True
+    discord_ready = True""",
+            """@bot.event
+async def on_ready():
+    async def hidden_ready():
+        global discord_ready, commands_synced
+        for guild in bot.guilds:
+            await sync_guild_commands(guild)
+        commands_synced = True
+        discord_ready = True
+    pass""",
+        )
+        self.assertIn("async def hidden_ready():", files["main.py"])
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("on_ready() має бути async" in error for error in errors))
+        self.assertTrue(any("on_ready() має синхронізувати slash-команди" in error for error in errors))
+
+    def test_nested_helper_cannot_supply_disconnect_flag_reset(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            """@bot.event
+async def on_disconnect():
+    global discord_ready
+    discord_ready = False""",
+            """@bot.event
+async def on_disconnect():
+    def hidden_disconnect():
+        global discord_ready
+        discord_ready = False
+    pass""",
+        )
+        self.assertIn("def hidden_disconnect():", files["main.py"])
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("on_disconnect() має бути async" in error for error in errors))
+
+    def test_nested_helper_cannot_supply_resume_state_restore(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            """@bot.event
+async def on_resumed():
+    global discord_ready
+    discord_ready = commands_synced""",
+            """@bot.event
+async def on_resumed():
+    def hidden_resume():
+        global discord_ready
+        discord_ready = commands_synced
+    pass""",
+        )
+        self.assertIn("def hidden_resume():", files["main.py"])
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("on_resumed() має відновлювати" in error for error in errors))
+
+    def test_nested_helper_cannot_supply_guild_command_sync(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            """async def sync_guild_commands(guild):
+    bot.tree.copy_global_to(guild=guild)
+    synced = await bot.tree.sync(guild=guild)
+    return len(synced)""",
+            """async def sync_guild_commands(guild):
+    async def hidden_sync():
+        bot.tree.copy_global_to(guild=guild)
+        await bot.tree.sync(guild=guild)
+    pass""",
+        )
+        self.assertIn("async def hidden_sync():", files["main.py"])
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("копіювати глобальні slash-команди" in error for error in errors))
+
     def test_bot2_rejects_sqlite_as_the_only_production_storage(self):
         errors = validate_generated_project(
             self.bot2_files("sqlite3"),
