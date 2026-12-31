@@ -9748,6 +9748,44 @@ def validate_generated_project(
                 ):
                     processor_stops_heartbeat = True
                     break
+        # A heartbeat can signal lease loss after a transient database error
+        # even while the old lease has not expired yet. The processor must
+        # observe that signal inside its write transaction before inserting
+        # a lead; the fenced SQL remains the final race-safe protection.
+        processor_aborts_after_lease_loss = False
+        if checkpoint_processor is not None and processor_lead_insert_line is not None:
+            for transaction_node in processor_nodes_for_heartbeat:
+                if not isinstance(transaction_node, (ast.With, ast.AsyncWith)):
+                    continue
+                if not any(
+                    isinstance(item.context_expr, ast.Call)
+                    and isinstance(item.context_expr.func, ast.Attribute)
+                    and item.context_expr.func.attr == "transaction"
+                    for item in transaction_node.items
+                ):
+                    continue
+                for guard_node in reachable_executable_nodes(transaction_node):
+                    if not (
+                        isinstance(guard_node, ast.If)
+                        and isinstance(guard_node.test, ast.Call)
+                        and isinstance(guard_node.test.func, ast.Attribute)
+                        and guard_node.test.func.attr == "is_set"
+                        and isinstance(guard_node.test.func.value, ast.Name)
+                        and guard_node.test.func.value.id == "lease_lost"
+                    ):
+                        continue
+                    guard_body_nodes = reachable_executable_nodes(
+                        ast.AsyncFunctionDef(body=guard_node.body)
+                    )
+                    if (
+                        guard_node.lineno < processor_lead_insert_line
+                        and any(isinstance(child, ast.Raise) for child in guard_body_nodes)
+                    ):
+                        processor_aborts_after_lease_loss = True
+                        break
+                if processor_aborts_after_lease_loss:
+                    break
+
         if checkpoint_processor_exists and not (
             heartbeat_function is not None
             and heartbeat_has_loop
