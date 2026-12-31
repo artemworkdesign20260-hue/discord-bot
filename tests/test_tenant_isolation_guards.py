@@ -110,6 +110,7 @@ class GeneratedTenantIsolationGuardTests(unittest.TestCase):
             "neon_project_id text unique",
             "neon_branch_id text",
             "runtime_role_name text",
+            "credential_operation_ids jsonb",
             "lease_token uuid",
             "lease_expires_at timestamptz",
             "create_attempted_at timestamptz",
@@ -120,6 +121,22 @@ class GeneratedTenantIsolationGuardTests(unittest.TestCase):
             table_definition,
             r"\b(password|api_key|connection_string|database_url)\b",
         )
+
+    def test_runtime_role_provisioner_uses_no_login_and_least_privilege_grants(self):
+        module_path = (
+            Path(__file__).resolve().parents[1]
+            / "neon_runtime_role_provisioner.py"
+        )
+        source = module_path.read_text(encoding="utf-8").lower()
+        self.assertIn("create role {role} no login", source)
+        self.assertIn("grant connect on database", source)
+        self.assertIn("grant usage on schema", source)
+        self.assertIn("grant select, insert, update, delete on all tables", source)
+        self.assertIn("alter default privileges for role", source)
+        self.assertNotIn("neon_superuser", source)
+        self.assertNotIn("createdb", source)
+        self.assertNotIn("createrole", source)
+        self.assertNotIn("bypassrls", source)
 
     def test_tenant_provisioning_ledger_has_recovery_and_state_constraints(self):
         migration_path = (
