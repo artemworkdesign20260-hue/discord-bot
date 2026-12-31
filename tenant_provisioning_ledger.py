@@ -1,0 +1,298 @@
+"""Atomic, lease-fenced persistence for per-order Neon tenant provisioning.
+
+These helpers use only the Grox control-plane database. They persist resource
+identifiers and lifecycle metadata, never API keys, passwords, or connection URIs.
+"""
+from __future__ import annotations
+
+import re
+import uuid
+from typing import Any, Mapping
+
+from neon_tenant_provisioner import validate_tenant_project_name
+
+
+TABLE = "public.grox_tenant_database_provisioning"
+PROVISIONABLE_STATES = (
+    "requested",
+    "creating",
+    "project_created",
+    "credential_ready",
+    "retryable_error",
+    "needs_reconciliation",
+)
+
+
+class TenantLedgerError(RuntimeError):
+    """Safe ledger error without database payloads or credentials."""
+
+
+def _positive_int(value: int, field: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ValueError(f"{field} must be a positive integer.")
+    return value
+
+
+def _lease_token(value: uuid.UUID | str) -> uuid.UUID:
+    try:
+        token = value if isinstance(value, uuid.UUID) else uuid.UUID(str(value))
+    except (ValueError, TypeError, AttributeError):
+        raise ValueError("lease_token must be a UUID.") from None
+    if token.int == 0:
+        raise ValueError("lease_token must not be the nil UUID.")
+    return token
+
+
+def _row_dict(row: Any) -> dict[str, Any]:
+    if row is None:
+        raise TenantLedgerError("Tenant provisioning ledger row was not found.")
+    try:
+        return dict(row)
+    except (TypeError, ValueError):
+        raise TenantLedgerError("Tenant provisioning ledger returned an invalid row.") from None
+
+
+async def ensure_tenant_record(
+    connection: Any,
+    *,
+    order_id: int,
+    tenant_project_name: str,
+    neon_org_id: str,
+    neon_region_id: str,
+) -> dict[str, Any]:
+    """Insert once per order; reject any later identity/configuration drift."""
+    _positive_int(order_id, "order_id")
+    validate_tenant_project_name(order_id, tenant_project_name)
+    if not isinstance(neon_org_id, str) or not re.fullmatch(r"[a-z0-9-]{1,60}", neon_org_id):
+        raise ValueError("neon_org_id is invalid.")
+    if not isinstance(neon_region_id, str) or not re.fullmatch(r"[a-z0-9-]{1,64}", neon_region_id):
+        raise ValueError("neon_region_id is invalid.")
+
+    row = await connection.fetchrow(
+        f"""
+        INSERT INTO {TABLE} (
+            order_id, tenant_key, neon_org_id, neon_project_name, neon_region_id
+        )
+        VALUES ($1, $2, $3, $2, $4)
+        ON CONFLICT (order_id) DO NOTHING
+        RETURNING *
+        """,
+        order_id,
+        tenant_project_name,
+        neon_org_id,
+        neon_region_id,
+    )
+    if row is None:
+        row = await connection.fetchrow(
+            f"SELECT * FROM {TABLE} WHERE order_id = $1",
+            order_id,
+        )
+    result = _row_dict(row)
+    expected = {
+        "order_id": order_id,
+        "tenant_key": tenant_project_name,
+        "neon_project_name": tenant_project_name,
+        "neon_org_id": neon_org_id,
+        "neon_region_id": neon_region_id,
+    }
+    for field, value in expected.items():
+        if result.get(field) != value:
+            raise TenantLedgerError(
+                f"Stored tenant provisioning identity mismatch for {field}."
+            )
+    return result
+
+
+async def claim_tenant_lease(
+    connection: Any,
+    *,
+    order_id: int,
+    lease_seconds: int = 300,
+) -> dict[str, Any] | None:
+    """Atomically claim an unleased/expired row and increment its attempt count."""
+    _positive_int(order_id, "order_id")
+    if (
+        isinstance(lease_seconds, bool)
+        or not isinstance(lease_seconds, int)
+        or not 30 <= lease_seconds <= 900
+    ):
+        raise ValueError("lease_seconds must be between 30 and 900.")
+    token = uuid.uuid4()
+    row = await connection.fetchrow(
+        f"""
+        UPDATE {TABLE}
+        SET lease_token = $2,
+            lease_expires_at = clock_timestamp() + make_interval(secs => $3),
+            attempt_count = attempt_count + 1,
+            updated_at = clock_timestamp()
+        WHERE order_id = $1
+          AND status = ANY($4::text[])
+          AND (lease_token IS NULL OR lease_expires_at <= clock_timestamp())
+        RETURNING *
+        """,
+        order_id,
+        token,
+        lease_seconds,
+        list(PROVISIONABLE_STATES),
+    )
+    return dict(row) if row is not None else None
+
+
+async def renew_tenant_lease(
+    connection: Any,
+    *,
+    order_id: int,
+    lease_token: uuid.UUID | str,
+    lease_seconds: int = 300,
+) -> bool:
+    _positive_int(order_id, "order_id")
+    token = _lease_token(lease_token)
+    if (
+        isinstance(lease_seconds, bool)
+        or not isinstance(lease_seconds, int)
+        or not 30 <= lease_seconds <= 900
+    ):
+        raise ValueError("lease_seconds must be between 30 and 900.")
+    row = await connection.fetchrow(
+        f"""
+        UPDATE {TABLE}
+        SET lease_expires_at = clock_timestamp() + make_interval(secs => $3),
+            updated_at = clock_timestamp()
+        WHERE order_id = $1
+          AND lease_token = $2
+          AND lease_expires_at > clock_timestamp()
+          AND status = ANY($4::text[])
+        RETURNING order_id
+        """,
+        order_id,
+        token,
+        lease_seconds,
+        list(PROVISIONABLE_STATES),
+    )
+    return row is not None
+
+
+async def mark_tenant_create_intent(
+    connection: Any,
+    *,
+    order_id: int,
+    lease_token: uuid.UUID | str,
+) -> bool:
+    """Durably fence the one allowed POST before sending it to Neon."""
+    _positive_int(order_id, "order_id")
+    token = _lease_token(lease_token)
+    row = await connection.fetchrow(
+        f"""
+        UPDATE {TABLE}
+        SET status = 'creating',
+            create_attempted_at = clock_timestamp(),
+            last_error_code = NULL,
+            updated_at = clock_timestamp()
+        WHERE order_id = $1
+          AND lease_token = $2
+          AND lease_expires_at > clock_timestamp()
+          AND status = 'requested'
+          AND create_attempted_at IS NULL
+        RETURNING order_id
+        """,
+        order_id,
+        token,
+    )
+    return row is not None
+
+
+async def mark_tenant_project_created(
+    connection: Any,
+    *,
+    order_id: int,
+    lease_token: uuid.UUID | str,
+    project_id: str,
+    branch_id: str | None,
+) -> bool:
+    """Persist verified resource IDs only while the caller owns a live lease."""
+    _positive_int(order_id, "order_id")
+    token = _lease_token(lease_token)
+    if not isinstance(project_id, str) or not re.fullmatch(r"[a-z0-9-]{1,60}", project_id):
+        raise ValueError("project_id is invalid.")
+    if branch_id is not None and (
+        not isinstance(branch_id, str) or not re.fullmatch(r"[a-z0-9-]{1,60}", branch_id)
+    ):
+        raise ValueError("branch_id is invalid.")
+    row = await connection.fetchrow(
+        f"""
+        UPDATE {TABLE}
+        SET status = 'project_created',
+            neon_project_id = $3,
+            neon_branch_id = COALESCE($4, neon_branch_id),
+            project_created_at = COALESCE(project_created_at, clock_timestamp()),
+            last_error_code = NULL,
+            updated_at = clock_timestamp()
+        WHERE order_id = $1
+          AND lease_token = $2
+          AND lease_expires_at > clock_timestamp()
+          AND status = ANY($5::text[])
+        RETURNING order_id
+        """,
+        order_id,
+        token,
+        project_id,
+        branch_id,
+        ["creating", "needs_reconciliation", "retryable_error", "project_created"],
+    )
+    return row is not None
+
+
+async def mark_tenant_reconciliation_required(
+    connection: Any,
+    *,
+    order_id: int,
+    lease_token: uuid.UUID | str,
+    error_code: str = "NEON_OUTCOME_UNKNOWN",
+) -> bool:
+    _positive_int(order_id, "order_id")
+    token = _lease_token(lease_token)
+    if not isinstance(error_code, str) or not re.fullmatch(r"[A-Z0-9_]{1,64}", error_code):
+        raise ValueError("error_code is invalid.")
+    row = await connection.fetchrow(
+        f"""
+        UPDATE {TABLE}
+        SET status = 'needs_reconciliation',
+            last_error_code = $3,
+            updated_at = clock_timestamp()
+        WHERE order_id = $1
+          AND lease_token = $2
+          AND lease_expires_at > clock_timestamp()
+          AND status = ANY($4::text[])
+        RETURNING order_id
+        """,
+        order_id,
+        token,
+        error_code,
+        ["creating", "needs_reconciliation", "retryable_error"],
+    )
+    return row is not None
+
+
+async def release_tenant_lease(
+    connection: Any,
+    *,
+    order_id: int,
+    lease_token: uuid.UUID | str,
+) -> bool:
+    """Release only the exact fencing token; stale workers cannot release a new lease."""
+    _positive_int(order_id, "order_id")
+    token = _lease_token(lease_token)
+    row = await connection.fetchrow(
+        f"""
+        UPDATE {TABLE}
+        SET lease_token = NULL,
+            lease_expires_at = NULL,
+            updated_at = clock_timestamp()
+        WHERE order_id = $1
+          AND lease_token = $2
+        RETURNING order_id
+        """,
+        order_id,
+        token,
+    )
+    return row is not None
