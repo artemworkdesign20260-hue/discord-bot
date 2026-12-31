@@ -100,6 +100,17 @@ class SandboxBrokerCleanupMigrationTests(unittest.TestCase):
         self.assertEqual(statements[0], "BEGIN;")
         self.assertEqual(statements[-1], "COMMIT;")
 
+
+    def test_preflight_rejects_rls_until_cleanup_policy_is_reviewed(self):
+        preflight = self.sql.split("$preflight$", 2)[1]
+        self.assertIn("pg_catalog.pg_class", preflight)
+        self.assertIn("relation.relrowsecurity", preflight)
+        self.assertIn("sandbox_broker_jobs has row-level security enabled", preflight)
+        self.assertLess(
+            self.sql.index("DO $preflight$"),
+            self.sql.index("ALTER TABLE public.sandbox_broker_jobs"),
+        )
+
     def test_cleanup_function_owner_rejects_role_members(self):
         self.assertIn("pg_catalog.pg_auth_members", self.sql)
         self.assertIn("membership.roleid", self.sql)
