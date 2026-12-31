@@ -32,6 +32,7 @@ class NeonRuntimeRoleProvisionerTests(IsolatedAsyncioTestCase):
             "operations": [{"id": OPERATION_ID}],
         })
         persist_operation_ids = AsyncMock(return_value=True)
+        mark_reset_intent = AsyncMock(return_value=True)
         wait_for_operations = AsyncMock(return_value=("finished",))
         get_connection_uri = AsyncMock(return_value=URI)
         verify_connection = AsyncMock(return_value=True)
@@ -42,6 +43,7 @@ class NeonRuntimeRoleProvisionerTests(IsolatedAsyncioTestCase):
             "inspect_role": inspect_role,
             "reset_password": reset_password,
             "persist_operation_ids": persist_operation_ids,
+            "mark_reset_intent": mark_reset_intent,
             "wait_for_operations": wait_for_operations,
             "get_connection_uri": get_connection_uri,
             "verify_connection": verify_connection,
@@ -171,6 +173,17 @@ class NeonRuntimeRoleProvisionerTests(IsolatedAsyncioTestCase):
         callbacks["execute_sql"].assert_not_awaited()
         callbacks["reset_password"].assert_not_awaited()
         callbacks["persist_operation_ids"].assert_not_awaited()
+
+    async def test_reset_post_is_blocked_when_durable_intent_cannot_be_recorded(self):
+        callbacks = self.make_callbacks()
+        callbacks["mark_reset_intent"].return_value = False
+        with self.assertRaises(NeonRuntimeRoleError):
+            await self.provision(callbacks)
+        callbacks["reset_password"].assert_not_awaited()
+        callbacks["persist_operation_ids"].assert_not_awaited()
+        callbacks["wait_for_operations"].assert_not_awaited()
+        callbacks["get_connection_uri"].assert_not_awaited()
+        callbacks["deliver_connection_uri"].assert_not_awaited()
 
     async def test_invalid_operation_id_fails_closed_before_login(self):
         callbacks = self.make_callbacks()
