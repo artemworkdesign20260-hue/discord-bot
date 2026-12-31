@@ -5264,56 +5264,58 @@ def validate_generated_project(
                 "через asyncio.Lock та async with навколо generate_chat_reply()."
             )
 
-    # Add semantic safety checks for generated moderation commands. These
-    # checks are intentionally conditional: bots without moderation features
-    # are not forced to implement unrelated commands.
+    # Inspect only real module-level handlers and direct class methods.
+    # ast.walk() also returns nested helpers; allowing those to overwrite a
+    # command handler by name could hide an unsafe /kick, /ban, /clear or /unban.
     main_tree = python_trees.get("main.py")
     if main_tree is not None:
-        function_map = {
-            node.name: node for node in ast.walk(main_tree)
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-        }
+        function_map = {}
+        for module_node in main_tree.body:
+            if isinstance(module_node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                function_map.setdefault(module_node.name, []).append(module_node)
+            elif isinstance(module_node, ast.ClassDef):
+                for class_node in module_node.body:
+                    if isinstance(class_node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        function_map.setdefault(class_node.name, []).append(class_node)
+
         for command_name, action_name, permission_name in (
             ("kick", "kick", "kick_members"),
             ("ban", "ban", "ban_members"),
         ):
-            handler = function_map.get(command_name)
-            if handler is None:
-                continue
-            handler_source = ast.get_source_segment(main_code, handler) or ""
-            performs_action = any(
-                isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Attribute)
-                and node.func.attr == action_name
-                for node in ast.walk(handler)
-            )
-            if not performs_action:
-                continue
-            required_guards = {
-                "actor permission": f"interaction.user.guild_permissions.{permission_name}",
-                "bot permission": f"bot_member.guild_permissions.{permission_name}",
-                "bot role hierarchy": "member.top_role >= bot_member.top_role",
-                "actor role hierarchy": "member.top_role >= interaction.user.top_role",
-                "self/owner/bot protection": "member.id in (",
-            }
-            missing = [
-                label for label, token in required_guards.items()
-                if token not in handler_source
-            ]
-            if (
-                "guild.owner_id" not in handler_source
-                or "bot.user.id" not in handler_source
-                or "interaction.user.id" not in handler_source
-            ):
-                missing.append("owner/bot protection")
-            if missing:
-                errors.append(
-                    f"Команда /{command_name} не має повного захисту: "
-                    + ", ".join(sorted(set(missing))) + "."
+            for handler in function_map.get(command_name, []):
+                handler_source = ast.get_source_segment(main_code, handler) or ""
+                performs_action = any(
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == action_name
+                    for node in ast.walk(handler)
                 )
+                if not performs_action:
+                    continue
+                required_guards = {
+                    "actor permission": f"interaction.user.guild_permissions.{permission_name}",
+                    "bot permission": f"bot_member.guild_permissions.{permission_name}",
+                    "bot role hierarchy": "member.top_role >= bot_member.top_role",
+                    "actor role hierarchy": "member.top_role >= interaction.user.top_role",
+                    "self/owner/bot protection": "member.id in (",
+                }
+                missing = [
+                    label for label, token in required_guards.items()
+                    if token not in handler_source
+                ]
+                if (
+                    "guild.owner_id" not in handler_source
+                    or "bot.user.id" not in handler_source
+                    or "interaction.user.id" not in handler_source
+                ):
+                    missing.append("owner/bot protection")
+                if missing:
+                    errors.append(
+                        f"Команда /{command_name} не має повного захисту: "
+                        + ", ".join(sorted(set(missing))) + "."
+                    )
 
-        clear_handler = function_map.get("clear")
-        if clear_handler is not None:
+        for clear_handler in function_map.get("clear", []):
             clear_source = ast.get_source_segment(main_code, clear_handler) or ""
             performs_purge = any(
                 isinstance(node, ast.Call)
@@ -5335,8 +5337,7 @@ def validate_generated_project(
                         "лише для Discord error 50034 (повідомлення старші за 14 днів)."
                     )
 
-        unban_handler = function_map.get("unban")
-        if unban_handler is not None:
+        for unban_handler in function_map.get("unban", []):
             unban_source = ast.get_source_segment(main_code, unban_handler) or ""
             performs_unban = any(
                 isinstance(node, ast.Call)
