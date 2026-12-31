@@ -484,12 +484,15 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
         async def fake_gemini(prompt, max_output_tokens, return_metadata):
             return responses.pop(0)
 
+        async def reviewer(**kwargs):
+            return {"approved": True, "issues": []}
+
         files = await generate_discord_project(
             client_task="Створи Discord-бота з продовженням посеред рядка.",
             groq_request=lambda *args, **kwargs: None,
             planning_request=_fake_plan,
             code_request=fake_gemini,
-            review_request=lambda **kwargs: {"approved": True, "issues": []},
+            review_request=reviewer,
             validate_project=lambda files, **kwargs: [],
             bot2=False,
             special_requirements="",
