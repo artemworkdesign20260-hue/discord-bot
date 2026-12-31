@@ -149,6 +149,21 @@ class TenantProvisioningLedgerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("status = ANY($5::text[])", query)
         self.assertEqual(args[0:4], (ORDER_ID, token, "project-814", "branch-main"))
 
+    async def test_project_persistence_refuses_to_overwrite_another_project_identity(self):
+        connection = FakeConnection([None])
+        self.assertFalse(
+            await mark_tenant_project_created(
+                connection,
+                order_id=ORDER_ID,
+                lease_token=uuid.uuid4(),
+                project_id="different-project-id",
+                branch_id="different-branch",
+            )
+        )
+        query = connection.calls[0][0]
+        self.assertIn("neon_project_id IS NULL OR neon_project_id = $3", query)
+        self.assertIn("neon_branch_id IS NULL", query)
+
     async def test_stale_worker_cannot_persist_project_result(self):
         connection = FakeConnection([None])
         self.assertFalse(
