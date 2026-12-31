@@ -80,6 +80,7 @@ class GenerationPipelineTests(unittest.IsolatedAsyncioTestCase):
             '{"approved": true, "issues": []}',
             '{"approved": true, "issues": []}',
             '{"approved": true, "issues": []}',
+            '{"approved": true, "issues": []}',
         ])
         self.assertEqual(
             events,
