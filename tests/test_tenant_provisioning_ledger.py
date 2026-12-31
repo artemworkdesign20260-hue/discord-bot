@@ -277,6 +277,7 @@ class TenantProvisioningLedgerTests(unittest.IsolatedAsyncioTestCase):
         query, args = connection.calls[0]
         self.assertIn("status = 'credential_ready'", query)
         self.assertIn("credential_operation_ids <> '[]'::jsonb", query)
+        self.assertIn("credential_reset_attempted_at IS NOT NULL", query)
         self.assertIn("render_service_id IS NOT NULL", query)
         self.assertIn("lease_expires_at > clock_timestamp()", query)
         self.assertIn("lease_token = NULL", query)
