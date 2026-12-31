@@ -8,6 +8,7 @@ from tenant_provisioning_ledger import (
     ensure_tenant_record,
     mark_tenant_create_intent,
     mark_tenant_project_created,
+    mark_tenant_credential_ready,
     persist_tenant_operation_ids,
     persist_tenant_credential_operation_ids,
     mark_tenant_reconciliation_required,
@@ -238,6 +239,29 @@ class TenantProvisioningLedgerTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(connection.calls, [])
 
+
+    async def test_credential_ready_requires_persisted_operations_and_live_lease(self):
+        token = uuid.uuid4()
+        connection = FakeConnection([{"order_id": ORDER_ID}])
+        self.assertTrue(await mark_tenant_credential_ready(
+            connection, order_id=ORDER_ID, lease_token=token,
+            runtime_role_name="grox_runtime_814",
+        ))
+        query, args = connection.calls[0]
+        self.assertIn("status = 'credential_ready'", query)
+        self.assertIn("credential_operation_ids <> '[]'::jsonb", query)
+        self.assertIn("lease_expires_at > clock_timestamp()", query)
+        self.assertIn("credential_ready_at = clock_timestamp()", query)
+        self.assertEqual(args, (ORDER_ID, token, "grox_runtime_814"))
+
+    async def test_credential_ready_rejects_invalid_role_name_before_database_call(self):
+        connection = FakeConnection()
+        with self.assertRaises(ValueError):
+            await mark_tenant_credential_ready(
+                connection, order_id=ORDER_ID, lease_token=uuid.uuid4(),
+                runtime_role_name='x"; DROP ROLE neondb_owner;--',
+            )
+        self.assertEqual(connection.calls, [])
 
     async def test_operation_ids_are_validated_persisted_and_lease_fenced(self):
         token = uuid.uuid4()
