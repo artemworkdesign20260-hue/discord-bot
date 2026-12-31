@@ -202,7 +202,6 @@ async def trigger_tenant_deploy(
     timestamp = (now or (lambda: datetime.now(timezone.utc)))()
     if timestamp.tzinfo is None:
         raise ValueError("Deploy reconciliation timestamp must be timezone-aware.")
-    created_after = timestamp.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
     headers = {
         "Authorization": f"Bearer {api_key}",
         "Accept": "application/json",
