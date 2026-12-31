@@ -10,7 +10,7 @@ import re
 import secrets
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Mapping
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 
 class NeonRuntimeRoleError(RuntimeError):
@@ -58,9 +58,11 @@ def _connection_uri_matches(uri: str, role_name: str, database_name: str) -> boo
         return (
             parsed.scheme in {"postgres", "postgresql"}
             and bool(parsed.hostname)
+            and parsed.hostname.endswith(".neon.tech")
             and unquote(parsed.username or "") == role_name
             and bool(parsed.password)
-            and parsed.path.lstrip("/") == database_name
+            and unquote(parsed.path.lstrip("/")) == database_name
+            and parse_qs(parsed.query).get("sslmode") == ["require"]
         )
     except (ValueError, UnicodeError):
         return False
@@ -120,7 +122,7 @@ async def provision_neon_runtime_role(
             f"GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA {schema} TO {role}"
         )
         await execute_sql(
-            f"GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA {schema} TO {role}"
+            f"GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA {schema} TO {role}"
         )
         await execute_sql(
             f"ALTER DEFAULT PRIVILEGES FOR ROLE {owner} IN SCHEMA {schema} "
@@ -128,7 +130,7 @@ async def provision_neon_runtime_role(
         )
         await execute_sql(
             f"ALTER DEFAULT PRIVILEGES FOR ROLE {owner} IN SCHEMA {schema} "
-            f"GRANT USAGE, SELECT, UPDATE ON SEQUENCES TO {role}"
+            f"GRANT USAGE, SELECT ON SEQUENCES TO {role}"
         )
 
         reset_result = await reset_password(
