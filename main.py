@@ -6603,7 +6603,7 @@ async def build_and_deploy_software_bot(
                     files,
                     f"Grox: publish complete project for order #{order.order_id}",
                     create_branch_if_missing=True,
-                    base_branch=GITHUB_BRANCH,
+                    orphan_new_branch=True,
                 )
     except Exception as error:
         order.error_type = type(error).__name__
