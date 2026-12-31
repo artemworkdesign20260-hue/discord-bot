@@ -1,4 +1,54 @@
 -- Durable supervisor cleanup claims. Apply only to the dedicated broker DB.
+-- Requires the broker base schema and service roles to have been provisioned first.
+-- This migration does not call providers, finalize jobs, or release quota.
+
+DO $preflight$
+DECLARE
+    missing_column TEXT;
+BEGIN
+    IF to_regclass('public.sandbox_broker_jobs') IS NULL THEN
+        RAISE EXCEPTION
+            'sandbox broker base table is missing; provision the dedicated broker schema first';
+    END IF;
+
+    SELECT required.column_name
+    INTO missing_column
+    FROM unnest(ARRAY[
+        'job_id', 'tenant_id', 'outcome_candidate', 'revision', 'state', 'updated_at'
+    ]) AS required(column_name)
+    WHERE NOT EXISTS (
+        SELECT 1
+        FROM pg_catalog.pg_attribute attribute
+        WHERE attribute.attrelid = 'public.sandbox_broker_jobs'::regclass
+          AND attribute.attname = required.column_name
+          AND attribute.attnum > 0
+          AND NOT attribute.attisdropped
+    )
+    LIMIT 1;
+
+    IF missing_column IS NOT NULL THEN
+        RAISE EXCEPTION
+            'sandbox_broker_jobs is missing required base column: %',
+            missing_column;
+    END IF;
+
+    IF EXISTS (
+        SELECT 1
+        FROM unnest(ARRAY[
+            'sandbox_broker_api', 'sandbox_broker_worker', 'sandbox_broker_supervisor'
+        ]) AS required(role_name)
+        WHERE NOT EXISTS (
+            SELECT 1 FROM pg_catalog.pg_roles role
+            WHERE role.rolname = required.role_name
+        )
+    ) THEN
+        RAISE EXCEPTION
+            'sandbox broker API, worker, and supervisor roles must exist before this migration';
+    END IF;
+END;
+$preflight$;
+
+-- Durable supervisor cleanup claims. Apply only to the dedicated broker DB.
 -- This migration does not call providers, finalize jobs, or release quota.
 
 DO $roles$
@@ -183,6 +233,7 @@ GRANT EXECUTE ON FUNCTION public.sandbox_broker_claim_cleanup(TEXT, TEXT, INTEGE
 
 
 -- Extend only the caller's live cleanup lease, never beyond its fixed
+-- Extend only the caller's live cleanup lease, never beyond its fixed
 -- per-attempt deadline. Heartbeats do not change the fencing revision.
 CREATE OR REPLACE FUNCTION public.sandbox_broker_heartbeat_cleanup(
     p_job_id TEXT,
@@ -197,201 +248,9 @@ SECURITY DEFINER
 SET search_path = pg_catalog
 AS $heartbeat_cleanup$
 BEGIN
-    IF COALESCE(p_job_id, '') !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}
--- one-time token and current cleanup revision. This schedules another attempt;
--- it does not mark the provider resource absent or release tenant quota.
-CREATE OR REPLACE FUNCTION public.sandbox_broker_schedule_cleanup_retry(
-    p_job_id TEXT,
-    p_supervisor_id TEXT,
-    p_lease_token_hash TEXT,
-    p_expected_cleanup_revision BIGINT,
-    p_retry_at TIMESTAMPTZ,
-    p_error_code TEXT
-)
-RETURNS BOOLEAN
-LANGUAGE plpgsql
-SECURITY DEFINER
-SET search_path = pg_catalog
-AS $schedule_cleanup_retry$
-BEGIN
     IF COALESCE(p_job_id, '') !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
        OR COALESCE(p_supervisor_id, '') !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
        OR COALESCE(p_lease_token_hash, '') !~ '^[0-9a-f]{64}$'
-       OR p_expected_cleanup_revision IS NULL
-       OR p_expected_cleanup_revision < 1
-       OR p_retry_at IS NULL
-       OR p_retry_at <= now()
-       OR p_retry_at > now() + interval '15 minutes'
-       OR COALESCE(p_error_code, '') !~ '^[A-Z][A-Z0-9_]{0,63}$' THEN
-        RAISE EXCEPTION 'cleanup retry arguments are invalid'
-            USING ERRCODE = '22023';
-    END IF;
-
-    UPDATE public.sandbox_broker_jobs
-    SET cleanup_next_attempt_at = p_retry_at,
-        cleanup_manual_review_required =
-            (cleanup_attempt_count >= cleanup_attempt_limit),
-        cleanup_lease_owner = NULL,
-        cleanup_lease_token_hash = NULL,
-        cleanup_lease_expires_at = NULL,
-        cleanup_lease_deadline_at = NULL,
-        cleanup_last_error_code = p_error_code,
-        cleanup_revision = cleanup_revision + 1,
-        updated_at = now()
-    WHERE job_id = p_job_id
-      AND state = 'CLEANUP_PENDING'
-      AND cleanup_lease_owner = p_supervisor_id
-      AND cleanup_lease_token_hash = p_lease_token_hash
-      AND cleanup_revision = p_expected_cleanup_revision
-      AND cleanup_lease_expires_at > now();
-
-    RETURN FOUND;
-END;
-$schedule_cleanup_retry$;
-
-GRANT CREATE ON SCHEMA public TO sandbox_broker_cleanup_owner;
-ALTER FUNCTION public.sandbox_broker_schedule_cleanup_retry(
-    TEXT, TEXT, TEXT, BIGINT, TIMESTAMPTZ, TEXT
-) OWNER TO sandbox_broker_cleanup_owner;
-REVOKE CREATE ON SCHEMA public FROM sandbox_broker_cleanup_owner;
-
-REVOKE ALL ON FUNCTION public.sandbox_broker_schedule_cleanup_retry(
-    TEXT, TEXT, TEXT, BIGINT, TIMESTAMPTZ, TEXT
-) FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker;
-GRANT EXECUTE ON FUNCTION public.sandbox_broker_schedule_cleanup_retry(
-    TEXT, TEXT, TEXT, BIGINT, TIMESTAMPTZ, TEXT
-) TO sandbox_broker_supervisor;
-
-       OR COALESCE(p_supervisor_id, '') !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}
--- one-time token and current cleanup revision. This schedules another attempt;
--- it does not mark the provider resource absent or release tenant quota.
-CREATE OR REPLACE FUNCTION public.sandbox_broker_schedule_cleanup_retry(
-    p_job_id TEXT,
-    p_supervisor_id TEXT,
-    p_lease_token_hash TEXT,
-    p_expected_cleanup_revision BIGINT,
-    p_retry_at TIMESTAMPTZ,
-    p_error_code TEXT
-)
-RETURNS BOOLEAN
-LANGUAGE plpgsql
-SECURITY DEFINER
-SET search_path = pg_catalog
-AS $schedule_cleanup_retry$
-BEGIN
-    IF COALESCE(p_job_id, '') !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
-       OR COALESCE(p_supervisor_id, '') !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
-       OR COALESCE(p_lease_token_hash, '') !~ '^[0-9a-f]{64}$'
-       OR p_expected_cleanup_revision IS NULL
-       OR p_expected_cleanup_revision < 1
-       OR p_retry_at IS NULL
-       OR p_retry_at <= now()
-       OR p_retry_at > now() + interval '15 minutes'
-       OR COALESCE(p_error_code, '') !~ '^[A-Z][A-Z0-9_]{0,63}$' THEN
-        RAISE EXCEPTION 'cleanup retry arguments are invalid'
-            USING ERRCODE = '22023';
-    END IF;
-
-    UPDATE public.sandbox_broker_jobs
-    SET cleanup_next_attempt_at = p_retry_at,
-        cleanup_manual_review_required =
-            (cleanup_attempt_count >= cleanup_attempt_limit),
-        cleanup_lease_owner = NULL,
-        cleanup_lease_token_hash = NULL,
-        cleanup_lease_expires_at = NULL,
-        cleanup_lease_deadline_at = NULL,
-        cleanup_last_error_code = p_error_code,
-        cleanup_revision = cleanup_revision + 1,
-        updated_at = now()
-    WHERE job_id = p_job_id
-      AND state = 'CLEANUP_PENDING'
-      AND cleanup_lease_owner = p_supervisor_id
-      AND cleanup_lease_token_hash = p_lease_token_hash
-      AND cleanup_revision = p_expected_cleanup_revision
-      AND cleanup_lease_expires_at > now();
-
-    RETURN FOUND;
-END;
-$schedule_cleanup_retry$;
-
-GRANT CREATE ON SCHEMA public TO sandbox_broker_cleanup_owner;
-ALTER FUNCTION public.sandbox_broker_schedule_cleanup_retry(
-    TEXT, TEXT, TEXT, BIGINT, TIMESTAMPTZ, TEXT
-) OWNER TO sandbox_broker_cleanup_owner;
-REVOKE CREATE ON SCHEMA public FROM sandbox_broker_cleanup_owner;
-
-REVOKE ALL ON FUNCTION public.sandbox_broker_schedule_cleanup_retry(
-    TEXT, TEXT, TEXT, BIGINT, TIMESTAMPTZ, TEXT
-) FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker;
-GRANT EXECUTE ON FUNCTION public.sandbox_broker_schedule_cleanup_retry(
-    TEXT, TEXT, TEXT, BIGINT, TIMESTAMPTZ, TEXT
-) TO sandbox_broker_supervisor;
-
-       OR COALESCE(p_lease_token_hash, '') !~ '^[0-9a-f]{64}
--- one-time token and current cleanup revision. This schedules another attempt;
--- it does not mark the provider resource absent or release tenant quota.
-CREATE OR REPLACE FUNCTION public.sandbox_broker_schedule_cleanup_retry(
-    p_job_id TEXT,
-    p_supervisor_id TEXT,
-    p_lease_token_hash TEXT,
-    p_expected_cleanup_revision BIGINT,
-    p_retry_at TIMESTAMPTZ,
-    p_error_code TEXT
-)
-RETURNS BOOLEAN
-LANGUAGE plpgsql
-SECURITY DEFINER
-SET search_path = pg_catalog
-AS $schedule_cleanup_retry$
-BEGIN
-    IF COALESCE(p_job_id, '') !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
-       OR COALESCE(p_supervisor_id, '') !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
-       OR COALESCE(p_lease_token_hash, '') !~ '^[0-9a-f]{64}$'
-       OR p_expected_cleanup_revision IS NULL
-       OR p_expected_cleanup_revision < 1
-       OR p_retry_at IS NULL
-       OR p_retry_at <= now()
-       OR p_retry_at > now() + interval '15 minutes'
-       OR COALESCE(p_error_code, '') !~ '^[A-Z][A-Z0-9_]{0,63}$' THEN
-        RAISE EXCEPTION 'cleanup retry arguments are invalid'
-            USING ERRCODE = '22023';
-    END IF;
-
-    UPDATE public.sandbox_broker_jobs
-    SET cleanup_next_attempt_at = p_retry_at,
-        cleanup_manual_review_required =
-            (cleanup_attempt_count >= cleanup_attempt_limit),
-        cleanup_lease_owner = NULL,
-        cleanup_lease_token_hash = NULL,
-        cleanup_lease_expires_at = NULL,
-        cleanup_lease_deadline_at = NULL,
-        cleanup_last_error_code = p_error_code,
-        cleanup_revision = cleanup_revision + 1,
-        updated_at = now()
-    WHERE job_id = p_job_id
-      AND state = 'CLEANUP_PENDING'
-      AND cleanup_lease_owner = p_supervisor_id
-      AND cleanup_lease_token_hash = p_lease_token_hash
-      AND cleanup_revision = p_expected_cleanup_revision
-      AND cleanup_lease_expires_at > now();
-
-    RETURN FOUND;
-END;
-$schedule_cleanup_retry$;
-
-GRANT CREATE ON SCHEMA public TO sandbox_broker_cleanup_owner;
-ALTER FUNCTION public.sandbox_broker_schedule_cleanup_retry(
-    TEXT, TEXT, TEXT, BIGINT, TIMESTAMPTZ, TEXT
-) OWNER TO sandbox_broker_cleanup_owner;
-REVOKE CREATE ON SCHEMA public FROM sandbox_broker_cleanup_owner;
-
-REVOKE ALL ON FUNCTION public.sandbox_broker_schedule_cleanup_retry(
-    TEXT, TEXT, TEXT, BIGINT, TIMESTAMPTZ, TEXT
-) FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker;
-GRANT EXECUTE ON FUNCTION public.sandbox_broker_schedule_cleanup_retry(
-    TEXT, TEXT, TEXT, BIGINT, TIMESTAMPTZ, TEXT
-) TO sandbox_broker_supervisor;
-
        OR p_expected_cleanup_revision IS NULL
        OR p_expected_cleanup_revision < 1
        OR p_lease_seconds IS NULL
