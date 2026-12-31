@@ -16,7 +16,7 @@ from urllib.parse import quote
 import aiohttp
 from google import genai
 from github_atomic_publish import publish_files_atomically, generated_project_branch
-from groq_retry import is_groq_tpm_limit_error, is_retryable_groq_error, parse_retry_delay_seconds
+from groq_retry import is_groq_tpm_limit_error, is_retryable_groq_error, parse_retry_delay_seconds, format_groq_response
 from project_generation import generate_discord_project
 from gemini_provider import generate_gemini_text
 from dual_brain import review_generated_project
@@ -1547,13 +1547,9 @@ async def _groq_request_unlocked(
                                 "неповний результат відхилено."
                             )
 
-                    if return_metadata:
-                        return {
-                            "content": content.strip(),
-                            "finish_reason": finish_reason,
-                            "usage": usage if isinstance(usage, dict) else {},
-                        }
-                    return content.strip()
+                    return format_groq_response(
+                        content, finish_reason, usage, return_metadata
+                    )
 
         except Exception as error:
             last_error = error
