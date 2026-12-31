@@ -1,0 +1,225 @@
+import unittest
+import uuid
+
+from tenant_provisioning_ledger import (
+    PROVISIONABLE_STATES,
+    TenantLedgerError,
+    claim_tenant_lease,
+    ensure_tenant_record,
+    mark_tenant_create_intent,
+    mark_tenant_project_created,
+    mark_tenant_reconciliation_required,
+    release_tenant_lease,
+    renew_tenant_lease,
+)
+
+
+ORDER_ID = 814
+TENANT_NAME = "grox-order-814-abcdef012345"
+ORG_ID = "org-test-123"
+REGION_ID = "aws-us-east-2"
+
+
+class FakeConnection:
+    def __init__(self, rows=None):
+        self.rows = list(rows or [])
+        self.calls = []
+
+    async def fetchrow(self, query, *args):
+        self.calls.append((query, args))
+        if self.rows:
+            return self.rows.pop(0)
+        return None
+
+
+class TenantProvisioningLedgerTests(unittest.IsolatedAsyncioTestCase):
+    async def test_ensure_record_inserts_identity_without_secret_fields(self):
+        expected = {
+            "order_id": ORDER_ID,
+            "tenant_key": TENANT_NAME,
+            "neon_project_name": TENANT_NAME,
+            "neon_org_id": ORG_ID,
+            "neon_region_id": REGION_ID,
+            "status": "requested",
+        }
+        connection = FakeConnection([expected])
+        result = await ensure_tenant_record(
+            connection,
+            order_id=ORDER_ID,
+            tenant_project_name=TENANT_NAME,
+            neon_org_id=ORG_ID,
+            neon_region_id=REGION_ID,
+        )
+        self.assertEqual(result, expected)
+        query, args = connection.calls[0]
+        self.assertIn("ON CONFLICT (order_id) DO NOTHING", query)
+        self.assertEqual(args, (ORDER_ID, TENANT_NAME, ORG_ID, REGION_ID))
+        self.assertNotRegex(query.lower(), r"\b(password|api_key|connection_string|database_url)\b")
+
+    async def test_ensure_record_reads_existing_row_and_rejects_identity_drift(self):
+        stored = {
+            "order_id": ORDER_ID,
+            "tenant_key": TENANT_NAME,
+            "neon_project_name": TENANT_NAME,
+            "neon_org_id": "org-another",
+            "neon_region_id": REGION_ID,
+        }
+        connection = FakeConnection([None, stored])
+        with self.assertRaisesRegex(TenantLedgerError, "identity mismatch"):
+            await ensure_tenant_record(
+                connection,
+                order_id=ORDER_ID,
+                tenant_project_name=TENANT_NAME,
+                neon_org_id=ORG_ID,
+                neon_region_id=REGION_ID,
+            )
+        self.assertEqual(len(connection.calls), 2)
+        self.assertIn("SELECT *", connection.calls[1][0])
+
+    async def test_claim_uses_atomic_expiry_fence_and_bounded_lease(self):
+        claimed = {"order_id": ORDER_ID, "lease_token": uuid.uuid4(), "attempt_count": 1}
+        connection = FakeConnection([claimed])
+        result = await claim_tenant_lease(connection, order_id=ORDER_ID, lease_seconds=180)
+        self.assertEqual(result, claimed)
+        query, args = connection.calls[0]
+        self.assertIn("lease_expires_at <= clock_timestamp()", query)
+        self.assertIn("lease_token IS NULL", query)
+        self.assertIn("attempt_count = attempt_count + 1", query)
+        self.assertEqual(args[0], ORDER_ID)
+        self.assertIsInstance(args[1], uuid.UUID)
+        self.assertEqual(args[2], 180)
+        self.assertEqual(args[3], list(PROVISIONABLE_STATES))
+
+    async def test_claim_returns_none_when_another_worker_owns_lease(self):
+        connection = FakeConnection([None])
+        result = await claim_tenant_lease(connection, order_id=ORDER_ID)
+        self.assertIsNone(result)
+        query = connection.calls[0][0]
+        self.assertIn("lease_token IS NULL OR lease_expires_at <= clock_timestamp()", query)
+
+    async def test_claim_rejects_unbounded_lease_duration(self):
+        connection = FakeConnection()
+        for value in (True, 29, 901, 1.5):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                await claim_tenant_lease(
+                    connection, order_id=ORDER_ID, lease_seconds=value
+                )
+        self.assertEqual(connection.calls, [])
+
+    async def test_create_intent_is_single_use_and_persisted_before_post(self):
+        connection = FakeConnection([{"order_id": ORDER_ID}])
+        token = uuid.uuid4()
+        self.assertTrue(
+            await mark_tenant_create_intent(
+                connection, order_id=ORDER_ID, lease_token=token
+            )
+        )
+        query, args = connection.calls[0]
+        self.assertIn("status = 'creating'", query)
+        self.assertIn("create_attempted_at = clock_timestamp()", query)
+        self.assertIn("status = 'requested'", query)
+        self.assertIn("create_attempted_at IS NULL", query)
+        self.assertIn("lease_expires_at > clock_timestamp()", query)
+        self.assertEqual(args, (ORDER_ID, token))
+
+    async def test_second_create_intent_is_rejected_by_conditional_update(self):
+        connection = FakeConnection([None])
+        self.assertFalse(
+            await mark_tenant_create_intent(
+                connection, order_id=ORDER_ID, lease_token=uuid.uuid4()
+            )
+        )
+
+    async def test_project_result_is_fenced_by_live_lease(self):
+        connection = FakeConnection([{"order_id": ORDER_ID}])
+        token = uuid.uuid4()
+        self.assertTrue(
+            await mark_tenant_project_created(
+                connection,
+                order_id=ORDER_ID,
+                lease_token=token,
+                project_id="project-814",
+                branch_id="branch-main",
+            )
+        )
+        query, args = connection.calls[0]
+        self.assertIn("lease_token = $2", query)
+        self.assertIn("lease_expires_at > clock_timestamp()", query)
+        self.assertIn("status = ANY($5::text[])", query)
+        self.assertEqual(args[0:4], (ORDER_ID, token, "project-814", "branch-main"))
+
+    async def test_stale_worker_cannot_persist_project_result(self):
+        connection = FakeConnection([None])
+        self.assertFalse(
+            await mark_tenant_project_created(
+                connection,
+                order_id=ORDER_ID,
+                lease_token=uuid.uuid4(),
+                project_id="project-814",
+                branch_id=None,
+            )
+        )
+
+    async def test_reconciliation_state_is_persisted_with_safe_error_code(self):
+        connection = FakeConnection([{"order_id": ORDER_ID}])
+        token = uuid.uuid4()
+        self.assertTrue(
+            await mark_tenant_reconciliation_required(
+                connection,
+                order_id=ORDER_ID,
+                lease_token=token,
+                error_code="NEON_TIMEOUT",
+            )
+        )
+        query, args = connection.calls[0]
+        self.assertIn("status = 'needs_reconciliation'", query)
+        self.assertIn("lease_token = $2", query)
+        self.assertEqual(args[2], "NEON_TIMEOUT")
+        with self.assertRaises(ValueError):
+            await mark_tenant_reconciliation_required(
+                connection,
+                order_id=ORDER_ID,
+                lease_token=token,
+                error_code="password=secret",
+            )
+
+    async def test_renew_and_release_require_exact_lease_token(self):
+        token = uuid.uuid4()
+        connection = FakeConnection([{"order_id": ORDER_ID}, {"order_id": ORDER_ID}])
+        self.assertTrue(
+            await renew_tenant_lease(
+                connection, order_id=ORDER_ID, lease_token=token, lease_seconds=240
+            )
+        )
+        self.assertTrue(
+            await release_tenant_lease(
+                connection, order_id=ORDER_ID, lease_token=token
+            )
+        )
+        renew_query, renew_args = connection.calls[0]
+        release_query, release_args = connection.calls[1]
+        self.assertIn("lease_token = $2", renew_query)
+        self.assertIn("lease_expires_at > clock_timestamp()", renew_query)
+        self.assertIn("lease_token = $2", release_query)
+        self.assertEqual(renew_args[1], token)
+        self.assertEqual(release_args, (ORDER_ID, token))
+
+    async def test_invalid_identity_and_lease_tokens_fail_before_database_calls(self):
+        connection = FakeConnection()
+        with self.assertRaises(ValueError):
+            await ensure_tenant_record(
+                connection,
+                order_id=ORDER_ID,
+                tenant_project_name="wrong-order-name",
+                neon_org_id=ORG_ID,
+                neon_region_id=REGION_ID,
+            )
+        with self.assertRaises(ValueError):
+            await mark_tenant_create_intent(
+                connection, order_id=ORDER_ID, lease_token="not-a-uuid"
+            )
+        self.assertEqual(connection.calls, [])
+
+
+if __name__ == "__main__":
+    unittest.main()
