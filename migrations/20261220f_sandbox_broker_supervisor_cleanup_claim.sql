@@ -57,6 +57,7 @@ BEGIN
               OR role.rolcreatedb
               OR role.rolcreaterole
               OR role.rolbypassrls
+              OR role.rolreplication
           )
     ) THEN
         RAISE EXCEPTION
@@ -414,7 +415,8 @@ BEGIN
       AND cleanup_lease_owner = p_supervisor_id
       AND cleanup_lease_token_hash = p_lease_token_hash
       AND cleanup_revision = p_expected_cleanup_revision
-      AND cleanup_lease_expires_at > clock_timestamp();
+      AND cleanup_lease_expires_at > clock_timestamp()
+      AND cleanup_lease_deadline_at > clock_timestamp();
 
     RETURN FOUND;
 END;
