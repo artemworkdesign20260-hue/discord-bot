@@ -27,12 +27,20 @@ class SandboxBrokerOutcomeFinalizeMigrationTests(unittest.TestCase):
 
     def test_preflight_requires_base_cleanup_columns_roles_and_no_rls(self):
         preflight = self.sql.split("DO $preflight$", 1)[1].split("$preflight$;", 1)[0]
-        for column in ("outcome_candidate", "cleanup_lease_token_hash", "cleanup_revision", "cleanup_manual_review_required"):
+        for column in (
+            "outcome_candidate", "cleanup_lease_token_hash", "cleanup_revision",
+            "cleanup_manual_review_required", "artifact_sha256", "lease_expires_at",
+            "lease_deadline_at", "cleanup_lease_expires_at",
+            "cleanup_lease_deadline_at", "cleanup_last_error_code",
+            "last_error_code", "updated_at",
+        ):
             self.assertIn(column, preflight)
         self.assertIn("sandbox_broker_supervisor", preflight)
         self.assertIn("sandbox_broker_cleanup_owner", preflight)
         self.assertIn("relrowsecurity", preflight)
         self.assertIn("pg_auth_members", preflight)
+        self.assertIn("rolcanlogin", preflight)
+        self.assertIn("relowner", preflight)
 
     def test_record_outcome_is_fenced_and_moves_only_running_to_cleanup(self):
         body = self.function_body("record_outcome")
