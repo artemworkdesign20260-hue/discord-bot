@@ -170,6 +170,7 @@ DECLARE
     isolation_ok BOOLEAN;
     checks_ok BOOLEAN;
     health_ok BOOLEAN;
+    expected_artifact_sha256 CHAR(64);
 BEGIN
     IF COALESCE(p_job_id, '') !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{2,127}$'
        OR COALESCE(p_supervisor_id, '') !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
@@ -181,7 +182,8 @@ BEGIN
             USING ERRCODE = '22023';
     END IF;
 
-    SELECT outcome_candidate INTO candidate
+    SELECT outcome_candidate, artifact_sha256
+    INTO candidate, expected_artifact_sha256
     FROM public.sandbox_broker_jobs
     WHERE job_id = p_job_id
       AND state = 'CLEANUP_PENDING'
@@ -210,8 +212,76 @@ BEGIN
           AND candidate -> 'checks_passed' IS DISTINCT FROM 'false'::jsonb)
       OR (candidate -> 'health_check_passed' IS DISTINCT FROM 'true'::jsonb
           AND candidate -> 'health_check_passed' IS DISTINCT FROM 'false'::jsonb)
-      OR candidate ->> 'artifact_sha256' IS NULL
+      OR candidate ->> 'artifact_sha256' IS DISTINCT FROM expected_artifact_sha256
       OR candidate ->> 'artifact_sha256' !~ '^[0-9a-f]{64}
+    END IF;
+
+    IF p_cleanup_succeeded THEN
+        UPDATE public.sandbox_broker_jobs
+        SET state = candidate_status,
+            result_status = candidate_status,
+            cleanup_succeeded = TRUE,
+            worker_isolation_confirmed = isolation_ok,
+            checks_passed = checks_ok,
+            health_check_passed = health_ok,
+            finished_at = clock_timestamp(),
+            cleanup_lease_owner = NULL,
+            cleanup_lease_token_hash = NULL,
+            cleanup_lease_expires_at = NULL,
+            cleanup_lease_deadline_at = NULL,
+            cleanup_revision = cleanup_revision + 1,
+            cleanup_last_error_code = NULL,
+            updated_at = clock_timestamp()
+        WHERE job_id = p_job_id;
+    ELSE
+        -- A failed destroy is not a terminal QA result and must be quarantined.
+        -- Preserve the candidate for operator reconciliation; never mark PASSED.
+        UPDATE public.sandbox_broker_jobs
+        SET state = 'NEEDS_RECONCILIATION',
+            cleanup_succeeded = FALSE,
+            worker_isolation_confirmed = isolation_ok,
+            checks_passed = checks_ok,
+            health_check_passed = health_ok,
+            cleanup_manual_review_required = TRUE,
+            cleanup_lease_owner = NULL,
+            cleanup_lease_token_hash = NULL,
+            cleanup_lease_expires_at = NULL,
+            cleanup_lease_deadline_at = NULL,
+            cleanup_revision = cleanup_revision + 1,
+            cleanup_last_error_code = COALESCE(p_error_code, 'CLEANUP_UNCONFIRMED'),
+            last_error_code = COALESCE(p_error_code, 'CLEANUP_UNCONFIRMED'),
+            updated_at = clock_timestamp()
+        WHERE job_id = p_job_id;
+    END IF;
+    RETURN TRUE;
+END;
+$finish_cleanup$;
+
+GRANT CREATE ON SCHEMA public TO sandbox_broker_cleanup_owner;
+ALTER FUNCTION public.sandbox_broker_record_outcome(
+    TEXT, TEXT, TEXT, BIGINT, TEXT, TEXT, BOOLEAN, BOOLEAN, BOOLEAN
+) OWNER TO sandbox_broker_cleanup_owner;
+ALTER FUNCTION public.sandbox_broker_finish_cleanup(
+    TEXT, TEXT, TEXT, BIGINT, BOOLEAN, TEXT
+) OWNER TO sandbox_broker_cleanup_owner;
+REVOKE CREATE ON SCHEMA public FROM sandbox_broker_cleanup_owner;
+
+REVOKE ALL ON FUNCTION public.sandbox_broker_record_outcome(
+    TEXT, TEXT, TEXT, BIGINT, TEXT, TEXT, BOOLEAN, BOOLEAN, BOOLEAN
+) FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker;
+GRANT EXECUTE ON FUNCTION public.sandbox_broker_record_outcome(
+    TEXT, TEXT, TEXT, BIGINT, TEXT, TEXT, BOOLEAN, BOOLEAN, BOOLEAN
+) TO sandbox_broker_supervisor;
+
+REVOKE ALL ON FUNCTION public.sandbox_broker_finish_cleanup(
+    TEXT, TEXT, TEXT, BIGINT, BOOLEAN, TEXT
+) FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker;
+GRANT EXECUTE ON FUNCTION public.sandbox_broker_finish_cleanup(
+    TEXT, TEXT, TEXT, BIGINT, BOOLEAN, TEXT
+) TO sandbox_broker_supervisor;
+
+REVOKE sandbox_broker_cleanup_owner FROM CURRENT_USER;
+COMMIT; THEN
         RAISE EXCEPTION 'stored broker outcome candidate is malformed';
     END IF;
 
