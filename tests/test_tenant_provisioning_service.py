@@ -62,7 +62,7 @@ class TenantProvisioningServiceTests(unittest.IsolatedAsyncioTestCase):
                 org_id=ORG_ID,
                 region_id=REGION_ID,
                 branch_id="branch-main",
-                operation_ids=("operation-1",),
+                operation_ids=("12345678-1234-4234-8234-123456789abc",),
                 created=True,
             )
 
