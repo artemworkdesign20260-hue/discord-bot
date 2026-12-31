@@ -34,7 +34,7 @@ class DualBrainReviewTests(unittest.TestCase):
             parse_review_response('{"approved": false, "issues": []}')
 
     def test_rejects_negative_review_with_only_blank_issues(self):
-        with self.assertRaisesRegex(ValueError, "не надав"):
+        with self.assertRaisesRegex(ValueError, "некоректний список issues"):
             parse_review_response('{"approved": false, "issues": [" ", ""]}')
 
     def test_rejects_approval_when_issues_field_is_missing(self):
@@ -114,7 +114,7 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
             client_task="Create a Discord bot.",
             files={
                 "main.py": "from helper import run\\n",
-                "helper.py": "def run():\\n    return True\\n",
+                "helper.py": "def run():\n    return True\n",
                 "nested/worker.py": "def work():\\n    return False\\n",
                 "requirements.txt": "discord.py==2.7.1\\n",
                 "README.md": "Documentation only.",
@@ -136,7 +136,7 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
         from dual_brain import _project_structure_context
 
         context = _project_structure_context({
-            "main.py": "from helper import run\\n\\ndef start():\\n    return run()\\n",
+            "main.py": "from helper import run\n\ndef start():\n    return run()\n",
             "helper.py": "def run():\\n    return True\\n",
         })
         self.assertIn("main.py", context)
