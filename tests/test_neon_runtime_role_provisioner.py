@@ -72,7 +72,7 @@ class NeonRuntimeRoleProvisionerTests(IsolatedAsyncioTestCase):
         self.assertNotIn("CREATEDB", " ".join(sql))
         self.assertNotIn("CREATEROLE", " ".join(sql))
         self.assertIn("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES", sql[3])
-        self.assertIn("GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES", sql[4])
+        self.assertIn("GRANT USAGE, SELECT ON ALL SEQUENCES", sql[4])
         self.assertIn("ALTER DEFAULT PRIVILEGES FOR ROLE", sql[5])
         self.assertIn("ALTER DEFAULT PRIVILEGES FOR ROLE", sql[6])
         self.assertEqual(sql[7], 'ALTER ROLE "grox_runtime_921" LOGIN')
@@ -148,6 +148,20 @@ class NeonRuntimeRoleProvisionerTests(IsolatedAsyncioTestCase):
         sql = [call.args[0] for call in original_execute.await_args_list]
         self.assertEqual(sql[-1], 'ALTER ROLE "grox_runtime_921" NOLOGIN')
         callbacks["deliver_connection_uri"].assert_not_awaited()
+
+    async def test_non_neon_host_and_missing_ssl_are_rejected(self):
+        for uri in (
+            "postgresql://grox_runtime_921:secret@attacker.example/neondb?sslmode=require",
+            "postgresql://grox_runtime_921:secret@ep-example.us-east-2.aws.neon.tech/neondb",
+        ):
+            callbacks = self.make_callbacks()
+            callbacks["get_connection_uri"].return_value = uri
+            with self.subTest(uri=uri), self.assertRaises(NeonRuntimeRoleError):
+                await self.provision(callbacks)
+            sql = [call.args[0] for call in callbacks["execute_sql"].await_args_list]
+            self.assertEqual(sql[-1], 'ALTER ROLE "grox_runtime_921" NOLOGIN')
+            callbacks["verify_connection"].assert_not_awaited()
+            callbacks["deliver_connection_uri"].assert_not_awaited()
 
     async def test_wrong_connection_identity_disables_login(self):
         callbacks = self.make_callbacks()
