@@ -476,7 +476,7 @@ async def mark_tenant_reconciliation_required(
         order_id,
         token,
         error_code,
-        ["creating", "needs_reconciliation", "retryable_error"],
+        ["creating", "project_created", "needs_reconciliation", "retryable_error"],
     )
     return row is not None
 
