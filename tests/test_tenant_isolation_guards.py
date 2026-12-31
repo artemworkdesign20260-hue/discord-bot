@@ -128,7 +128,14 @@ class GeneratedTenantIsolationGuardTests(unittest.TestCase):
             / "neon_runtime_role_provisioner.py"
         )
         source = module_path.read_text(encoding="utf-8").lower()
-        self.assertIn("create role {role} nologin", source)
+        self.assertIn("await create_role(role_name, temporary_password)", source)
+        self.assertNotIn("password {_literal(temporary_password)}", source)
+        owner_source = (
+            Path(__file__).resolve().parents[1] / "neon_owner_sql.py"
+        ).read_text(encoding="utf-8").lower()
+        self.assertIn("create role", owner_source)
+        self.assertIn("current_setting('grox.bootstrap.password')", owner_source)
+        self.assertIn("set_config('grox.bootstrap.password', $1, true)", owner_source)
         self.assertIn("grant connect on database", source)
         self.assertIn("grant usage on schema", source)
         self.assertIn("grant select, insert, update, delete on all tables", source)
