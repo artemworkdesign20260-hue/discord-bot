@@ -184,6 +184,25 @@ class RenderPayloadTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             build_render_service_payload(**args)
 
+    def test_rejects_control_plane_and_unrelated_platform_secrets(self):
+        forbidden_keys = (
+            "GITHUB_TOKEN",
+            "RENDER_API_KEY",
+            "GROX_DATABASE_URL",
+            "GROX_BUILDER_GROQ_API_KEY",
+            "BOT2_DATABASE_URL",
+            "TELEGRAM_BOT_TOKEN",
+            "TELEGRAM_API_ID",
+            "TELEGRAM_API_HASH",
+            "VERCEL_TOKEN",
+        )
+        for key in forbidden_keys:
+            with self.subTest(key=key):
+                args = self.valid_args()
+                args["extra_env"][key] = "must-not-reach-generated-service"
+                with self.assertRaises(ValueError):
+                    build_render_service_payload(**args)
+
     def test_requires_discord_token(self):
         args = self.valid_args()
         args["extra_env"] = {}
