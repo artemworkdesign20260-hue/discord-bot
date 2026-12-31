@@ -208,6 +208,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         await bot.start(os.getenv("DISCORD_TOKEN"))
     pass""",
         )
+        self.assertIn("async def hidden_startup():", files["main.py"])
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any("await bot.start(token)" in error for error in errors))
         self.assertTrue(any("await start_health_server()" in error for error in errors))
@@ -232,6 +233,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         })
     return web.Response(text="not ready")""",
         )
+        self.assertIn("def hidden_response():", files["main.py"])
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any("Health endpoint не повертає" in error for error in errors))
         self.assertTrue(any("Health handler має повертати" in error for error in errors))
@@ -252,6 +254,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         await site.start()
     pass""",
         )
+        self.assertIn("async def hidden_start():", files["main.py"])
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any("TCPSite" in error for error in errors))
 
