@@ -285,7 +285,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         if database_driver == "asyncpg":
             files["main.py"] = files["main.py"].replace(
                 "async def main():\n",
-                "async def main():\n    global pool\\n    pool = await connect_database()\n    await recover_incomplete_checkpoints()\n    recovery_task = asyncio.create_task(recover_checkpoint_loop())\n",
+                "async def main():\n    global pool\n    pool = await connect_database()\n    await recover_incomplete_checkpoints()\n    recovery_task = asyncio.create_task(recover_checkpoint_loop())\n",
             )
             files["main.py"] = files["main.py"].replace(
                 '    await bot.start(os.getenv("DISCORD_TOKEN"))',
@@ -580,11 +580,11 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         self.assertFalse(any(message in error for error in errors), msg=repr(errors))
 
         files["main.py"] = files["main.py"].replace(
-            "async def main():\\n"
-            "    global pool\\n"
-            "    pool = await connect_database()\\n",
-            "async def main():\\n"
-            "    await connect_database()\\n",
+            "async def main():\n"
+            "    global pool\n"
+            "    pool = await connect_database()\n",
+            "async def main():\n"
+            "    await connect_database()\n",
             1,
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
