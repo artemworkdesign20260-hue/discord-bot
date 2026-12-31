@@ -1,0 +1,93 @@
+import copy
+import unittest
+
+from provider_resource_evidence import (
+    ProviderDestroyReceipt,
+    ProviderResourceIdentity,
+    receipt_confirms_absence,
+)
+
+
+class ProviderResourceEvidenceTests(unittest.TestCase):
+    def setUp(self):
+        self.identity = ProviderResourceIdentity.from_mapping({
+            "provider": "render",
+            "account_scope": "account-prod-us",
+            "resource_id": "srv-abc123",
+            "create_operation_id": "create-op-123",
+            "job_id": "qa-job-123",
+            "tenant_id": "tenant-123",
+            "attempt_number": 2,
+            "artifact_sha256": "a" * 64,
+        })
+        self.receipt = {
+            **self.identity.to_mapping(),
+            "destroy_operation_id": "destroy-op-123",
+            "observed_state": "ABSENT",
+            "observed_at": "2026-12-31T12:00:00+00:00",
+            "adapter_verification_id": "verify-123",
+        }
+
+    def test_exact_identity_and_absence_receipt_round_trip(self):
+        parsed = ProviderDestroyReceipt.from_mapping(self.receipt, expected=self.identity)
+        self.assertEqual(parsed.to_mapping(), self.receipt)
+        self.assertTrue(receipt_confirms_absence(parsed))
+
+    def test_rejects_cross_tenant_or_cross_job_receipt(self):
+        for field, value in (("tenant_id", "other-tenant"), ("job_id", "other-job")):
+            with self.subTest(field=field):
+                item = dict(self.receipt, **{field: value})
+                with self.assertRaisesRegex(ValueError, "does not match"):
+                    ProviderDestroyReceipt.from_mapping(item, expected=self.identity)
+
+    def test_rejects_wrong_attempt_or_artifact(self):
+        for field, value in (("attempt_number", 1), ("artifact_sha256", "b" * 64)):
+            with self.subTest(field=field):
+                item = dict(self.receipt, **{field: value})
+                with self.assertRaisesRegex(ValueError, "does not match"):
+                    ProviderDestroyReceipt.from_mapping(item, expected=self.identity)
+
+    def test_rejects_wrong_provider_account_or_resource(self):
+        for field, value in (
+            ("provider", "other-provider"),
+            ("account_scope", "other-account"),
+            ("resource_id", "other-resource"),
+            ("create_operation_id", "other-create-op"),
+        ):
+            with self.subTest(field=field):
+                item = dict(self.receipt, **{field: value})
+                with self.assertRaisesRegex(ValueError, "does not match"):
+                    ProviderDestroyReceipt.from_mapping(item, expected=self.identity)
+
+    def test_unknown_or_secret_fields_are_rejected(self):
+        item = dict(self.receipt, api_token="must-not-appear")
+        with self.assertRaisesRegex(ValueError, "unsupported fields"):
+            ProviderDestroyReceipt.from_mapping(item, expected=self.identity)
+
+    def test_unknown_and_non_absent_states_do_not_confirm_absence(self):
+        for state in ("PRESENT", "DELETING", "UNKNOWN"):
+            item = dict(self.receipt, observed_state=state)
+            parsed = ProviderDestroyReceipt.from_mapping(item, expected=self.identity)
+            self.assertFalse(receipt_confirms_absence(parsed))
+        item = dict(self.receipt, observed_state="GONE")
+        with self.assertRaisesRegex(ValueError, "observed state"):
+            ProviderDestroyReceipt.from_mapping(item, expected=self.identity)
+
+    def test_timestamp_must_be_timezone_aware(self):
+        item = dict(self.receipt, observed_at="2026-12-31T12:00:00")
+        with self.assertRaisesRegex(ValueError, "timezone"):
+            ProviderDestroyReceipt.from_mapping(item, expected=self.identity)
+
+    def test_identity_rejects_boolean_attempt_and_non_digest(self):
+        value = self.identity.to_mapping()
+        value["attempt_number"] = True
+        with self.assertRaisesRegex(ValueError, "attempt number"):
+            ProviderResourceIdentity.from_mapping(value)
+        value = self.identity.to_mapping()
+        value["artifact_sha256"] = "not-a-digest"
+        with self.assertRaisesRegex(ValueError, "artifact digest"):
+            ProviderResourceIdentity.from_mapping(value)
+
+
+if __name__ == "__main__":
+    unittest.main()
