@@ -10,18 +10,30 @@ BEGIN
         RAISE EXCEPTION 'sandbox_broker_jobs base table is required';
     END IF;
     IF EXISTS (
+        SELECT 1
+        FROM unnest(ARRAY[
+            'sandbox_broker_api', 'sandbox_broker_worker', 'sandbox_broker_supervisor'
+        ]) AS required(role_name)
+        WHERE NOT EXISTS (
+            SELECT 1 FROM pg_catalog.pg_roles role
+            WHERE role.rolname = required.role_name
+        )
+    ) THEN
+        RAISE EXCEPTION 'broker API, worker, and supervisor roles must exist before this migration';
+    END IF;
+    IF EXISTS (
         SELECT 1 FROM pg_catalog.pg_roles
-        WHERE rolname IN ('sandbox_broker_api', 'sandbox_broker_supervisor')
+        WHERE rolname IN ('sandbox_broker_api', 'sandbox_broker_worker', 'sandbox_broker_supervisor')
           AND (rolsuper OR rolcreatedb OR rolcreaterole OR rolbypassrls OR rolreplication)
     ) THEN
-        RAISE EXCEPTION 'broker API and supervisor roles must be unprivileged';
+        RAISE EXCEPTION 'broker API, worker, and supervisor roles must be unprivileged';
     END IF;
     IF EXISTS (
         SELECT 1 FROM pg_catalog.pg_auth_members membership
         JOIN pg_catalog.pg_roles role ON role.oid IN (membership.roleid, membership.member)
-        WHERE role.rolname IN ('sandbox_broker_api', 'sandbox_broker_supervisor')
+        WHERE role.rolname IN ('sandbox_broker_api', 'sandbox_broker_worker', 'sandbox_broker_supervisor')
     ) THEN
-        RAISE EXCEPTION 'broker API and supervisor roles must not participate in role memberships';
+        RAISE EXCEPTION 'broker API, worker, and supervisor roles must not participate in role memberships';
     END IF;
     IF EXISTS (
         SELECT 1 FROM pg_catalog.pg_class relation
