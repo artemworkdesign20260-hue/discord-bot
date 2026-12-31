@@ -191,6 +191,16 @@ class GeneratedTenantIsolationGuardTests(unittest.TestCase):
             "credential_ready_at is not null and credential_operation_ids <> '[]'::jsonb",
             "runtime_role_name is null or (length(runtime_role_name)",
             "render_service_id is null or (length(render_service_id)",
+            "render_deploy_id is null or (length(render_deploy_id)",
+            "render_deploy_commit_sha is null or render_deploy_commit_sha ~",
+            "(render_deploy_id is null) = (render_deploy_commit_sha is null)",
+            "render_deployed_at is null or (",
+            "render_deploy_attempted_at is not null",
+            "render_deploy_id is not null",
+            "render_deploy_commit_sha is not null",
+            "status <> 'ready'",
+            "render_deployed_at is not null",
+            "ready_at is not null",
             "grant select, insert, update",
         ):
             with self.subTest(required=required):
