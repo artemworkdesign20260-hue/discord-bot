@@ -48,8 +48,21 @@ BEGIN
             'sandbox broker API, worker, and supervisor roles must exist before this migration';
     END IF;
 
-    -- A role that is a member of the supervisor role could inherit its
-    -- EXECUTE grants. Keep the privileged execution role membership-free.
+    IF EXISTS (
+        SELECT 1
+        FROM pg_catalog.pg_roles role
+        WHERE role.rolname = 'sandbox_broker_supervisor'
+          AND (
+              role.rolsuper
+              OR role.rolcreatedb
+              OR role.rolcreaterole
+              OR role.rolbypassrls
+          )
+    ) THEN
+        RAISE EXCEPTION
+            'sandbox_broker_supervisor must not have elevated role attributes';
+    END IF;
+
     IF EXISTS (
         SELECT 1
         FROM pg_catalog.pg_auth_members membership
@@ -58,9 +71,14 @@ BEGIN
             FROM pg_catalog.pg_roles role
             WHERE role.rolname = 'sandbox_broker_supervisor'
         )
+        OR membership.member = (
+            SELECT role.oid
+            FROM pg_catalog.pg_roles role
+            WHERE role.rolname = 'sandbox_broker_supervisor'
+        )
     ) THEN
         RAISE EXCEPTION
-            'sandbox_broker_supervisor must have no role members';
+            'sandbox_broker_supervisor must not participate in role memberships';
     END IF;
 
     -- The SECURITY DEFINER owner is deliberately NOBYPASSRLS and is not
@@ -101,6 +119,11 @@ BEGIN
         SELECT 1
         FROM pg_catalog.pg_auth_members membership
         WHERE membership.roleid = (
+            SELECT role.oid
+            FROM pg_catalog.pg_roles role
+            WHERE role.rolname = 'sandbox_broker_cleanup_owner'
+        )
+        OR membership.member = (
             SELECT role.oid
             FROM pg_catalog.pg_roles role
             WHERE role.rolname = 'sandbox_broker_cleanup_owner'
@@ -216,25 +239,25 @@ BEGIN
             cleanup_last_error_code, 'ATTEMPTS_EXHAUSTED'
         ),
         cleanup_revision = cleanup_revision + 1,
-        updated_at = now()
+        updated_at = clock_timestamp()
     WHERE state = 'CLEANUP_PENDING'
       AND cleanup_attempt_count >= cleanup_attempt_limit
       AND cleanup_manual_review_required = FALSE
       AND (
           cleanup_lease_expires_at IS NULL
-          OR cleanup_lease_expires_at <= now()
+          OR cleanup_lease_expires_at <= clock_timestamp()
       );
 
     SELECT job_id
     INTO selected_job
     FROM public.sandbox_broker_jobs
     WHERE state = 'CLEANUP_PENDING'
-      AND cleanup_next_attempt_at <= now()
+      AND cleanup_next_attempt_at <= clock_timestamp()
       AND cleanup_manual_review_required = FALSE
       AND cleanup_attempt_count < cleanup_attempt_limit
       AND (
           cleanup_lease_expires_at IS NULL
-          OR cleanup_lease_expires_at <= now()
+          OR cleanup_lease_expires_at <= clock_timestamp()
       )
     ORDER BY cleanup_next_attempt_at ASC, job_id ASC
     LIMIT 1
@@ -248,11 +271,11 @@ BEGIN
     SET cleanup_attempt_count = cleanup_attempt_count + 1,
         cleanup_lease_owner = p_supervisor_id,
         cleanup_lease_token_hash = p_lease_token_hash,
-        cleanup_lease_expires_at = now() + make_interval(secs => p_lease_seconds),
-        cleanup_lease_deadline_at = now() + interval '10 minutes',
-        cleanup_last_attempt_at = now(),
+        cleanup_lease_expires_at = clock_timestamp() + make_interval(secs => p_lease_seconds),
+        cleanup_lease_deadline_at = clock_timestamp() + interval '10 minutes',
+        cleanup_last_attempt_at = clock_timestamp(),
         cleanup_revision = cleanup_revision + 1,
-        updated_at = now()
+        updated_at = clock_timestamp()
     WHERE job_id = selected_job.job_id
       AND state = 'CLEANUP_PENDING'
     RETURNING jsonb_build_object(
@@ -310,17 +333,17 @@ BEGIN
 
     UPDATE public.sandbox_broker_jobs
     SET cleanup_lease_expires_at = LEAST(
-            now() + make_interval(secs => p_lease_seconds),
+            clock_timestamp() + make_interval(secs => p_lease_seconds),
             cleanup_lease_deadline_at
         ),
-        updated_at = now()
+        updated_at = clock_timestamp()
     WHERE job_id = p_job_id
       AND state = 'CLEANUP_PENDING'
       AND cleanup_lease_owner = p_supervisor_id
       AND cleanup_lease_token_hash = p_lease_token_hash
       AND cleanup_revision = p_expected_cleanup_revision
-      AND cleanup_lease_expires_at > now()
-      AND cleanup_lease_deadline_at > now();
+      AND cleanup_lease_expires_at > clock_timestamp()
+      AND cleanup_lease_deadline_at > clock_timestamp();
 
     RETURN FOUND;
 END;
@@ -363,8 +386,8 @@ BEGIN
        OR p_expected_cleanup_revision IS NULL
        OR p_expected_cleanup_revision < 1
        OR p_retry_at IS NULL
-       OR p_retry_at <= now()
-       OR p_retry_at > now() + interval '15 minutes'
+       OR p_retry_at <= clock_timestamp()
+       OR p_retry_at > clock_timestamp() + interval '15 minutes'
        OR COALESCE(p_error_code, '') !~ '^[A-Z][A-Z0-9_]{0,63}$' THEN
         RAISE EXCEPTION 'cleanup retry arguments are invalid'
             USING ERRCODE = '22023';
@@ -380,13 +403,13 @@ BEGIN
         cleanup_lease_deadline_at = NULL,
         cleanup_last_error_code = p_error_code,
         cleanup_revision = cleanup_revision + 1,
-        updated_at = now()
+        updated_at = clock_timestamp()
     WHERE job_id = p_job_id
       AND state = 'CLEANUP_PENDING'
       AND cleanup_lease_owner = p_supervisor_id
       AND cleanup_lease_token_hash = p_lease_token_hash
       AND cleanup_revision = p_expected_cleanup_revision
-      AND cleanup_lease_expires_at > now();
+      AND cleanup_lease_expires_at > clock_timestamp();
 
     RETURN FOUND;
 END;
