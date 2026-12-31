@@ -68,6 +68,12 @@ class IsolatedGeneratedProjectQATests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "health_check_passed"):
             verify_isolated_qa_result(self.files, proof)
 
+    def test_rejects_unexpected_or_secret_fields_in_qa_proof(self):
+        proof = self.valid_proof()
+        proof["discord_token"] = "must-not-be-returned"
+        with self.assertRaisesRegex(ValueError, "unsupported fields"):
+            verify_isolated_qa_result(self.files, proof)
+
     def test_rejects_unsupported_qa_profile(self):
         proof = self.valid_proof()
         proof["qa_profile"] = "discord-live"
