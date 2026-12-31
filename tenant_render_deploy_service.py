@@ -133,6 +133,7 @@ async def deploy_tenant_render_service(
             deploy_id=deploy_id,
             request_json=render_request_json,
             health_check=health_check,
+            timeout_seconds=720,
         )
         async with pool.acquire() as connection:
             recorded = await mark_tenant_ready(
