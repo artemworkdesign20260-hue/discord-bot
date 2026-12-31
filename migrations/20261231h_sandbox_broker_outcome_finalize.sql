@@ -215,6 +215,7 @@ BEGIN
       OR candidate ->> 'artifact_sha256' IS DISTINCT FROM expected_artifact_sha256
       OR candidate ->> 'artifact_sha256' !~ '^[0-9a-f]{64}$' THEN
         RAISE EXCEPTION 'stored broker outcome candidate is malformed';
+    END IF;
 
     IF p_cleanup_succeeded THEN
         UPDATE public.sandbox_broker_jobs
