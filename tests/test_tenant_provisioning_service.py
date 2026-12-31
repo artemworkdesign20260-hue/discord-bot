@@ -577,5 +577,59 @@ class TenantProvisioningServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(outcome.status, "project_created")
 
 
+    async def test_malformed_credential_operation_ids_are_quarantined_and_lease_released(self):
+        pool = FakePool()
+        claim = {
+            "lease_token": uuid.uuid4(), "attempt_count": 7,
+            "neon_project_id": "project-921", "neon_branch_id": "br-main",
+            "render_service_id": "srv-12345678",
+            "credential_reset_attempted_at": object(),
+            "credential_operation_ids": [{"unexpected": "object"}],
+        }
+        with (
+            patch("tenant_provisioning_service.ensure_tenant_record", new=AsyncMock(return_value={"status": "project_created"})),
+            patch("tenant_provisioning_service.claim_tenant_lease", new=AsyncMock(return_value=claim)),
+            patch("tenant_provisioning_service.mark_tenant_reconciliation_required", new=AsyncMock(return_value=True)) as reconcile,
+            patch("tenant_provisioning_service.release_tenant_lease", new=AsyncMock(return_value=True)) as release,
+            patch("tenant_provisioning_service.provision_neon_runtime_role", new=AsyncMock()) as provision,
+        ):
+            outcome = await provision_tenant_runtime_credentials(
+                pool, order_id=ORDER_ID, tenant_project_name=TENANT_NAME,
+                neon_org_id=ORG_ID, neon_region_id=REGION_ID,
+                runtime_role_name="grox_runtime_921", runtime_role_kwargs={},
+            )
+        self.assertEqual(outcome.status, "needs_reconciliation")
+        reconcile.assert_awaited_once()
+        self.assertEqual(reconcile.await_args.kwargs["error_code"], "CREDENTIAL_OPERATION_IDS_MALFORMED")
+        release.assert_awaited_once()
+        provision.assert_not_awaited()
+
+    async def test_malformed_project_operation_json_is_quarantined_and_lease_released(self):
+        pool = FakePool()
+        provisioner = make_provisioner()
+        claim = {
+            "lease_token": uuid.uuid4(), "attempt_count": 8,
+            "create_attempted_at": object(),
+            "neon_operation_ids": "{not-json",
+        }
+        with (
+            patch("tenant_provisioning_service.ensure_tenant_record", new=AsyncMock(return_value={"status": "creating"})),
+            patch("tenant_provisioning_service.claim_tenant_lease", new=AsyncMock(return_value=claim)),
+            patch("tenant_provisioning_service.mark_tenant_reconciliation_required", new=AsyncMock(return_value=True)) as reconcile,
+            patch("tenant_provisioning_service.release_tenant_lease", new=AsyncMock(return_value=True)) as release,
+            patch.object(provisioner, "provision_project", new=AsyncMock()) as provision,
+        ):
+            outcome = await provision_tenant_neon_project(
+                pool, provisioner, order_id=ORDER_ID,
+                tenant_project_name=TENANT_NAME, neon_org_id=ORG_ID,
+                neon_region_id=REGION_ID,
+            )
+        self.assertEqual(outcome.status, "needs_reconciliation")
+        reconcile.assert_awaited_once()
+        self.assertEqual(reconcile.await_args.kwargs["error_code"], "NEON_OPERATION_IDS_MALFORMED")
+        release.assert_awaited_once()
+        provision.assert_not_awaited()
+
+
 if __name__ == "__main__":
     unittest.main()
