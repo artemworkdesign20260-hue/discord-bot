@@ -1,0 +1,313 @@
+"""Safe, reconciliation-first Neon project provisioning primitives.
+
+This module deliberately stops at project metadata. It never returns, logs, or
+persists connection URIs or passwords, and it never retries a non-idempotent
+project-creation POST after an ambiguous outcome.
+"""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import hmac
+import re
+from dataclasses import dataclass
+from typing import Any, Awaitable, Callable, Mapping
+
+
+API_BASE_URL = "https://console.neon.tech/api/v2"
+PROJECT_PAGE_SIZE = 100
+MAX_PROJECT_PAGES = 20
+FREE_PILOT_QUOTAS = {
+    "active_time_seconds": 360_000,
+    "logical_size_bytes": 1_073_741_824,
+    "data_transfer_bytes": 5_368_709_120,
+}
+
+
+class NeonProvisioningError(RuntimeError):
+    """A safe-to-display provisioning error without provider response secrets."""
+
+
+class NeonProvisioningReconciliationRequired(NeonProvisioningError):
+    """A create outcome is uncertain; reconcile before any further POST."""
+
+
+class NeonProvisioningIdentityError(NeonProvisioningError):
+    """A resource with the expected name does not match the requested tenant."""
+
+
+@dataclass(frozen=True)
+class NeonTenantProject:
+    project_id: str
+    project_name: str
+    org_id: str
+    region_id: str
+    branch_id: str | None
+    operation_ids: tuple[str, ...]
+    created: bool
+
+
+RequestJson = Callable[..., Awaitable[tuple[int, Mapping[str, Any]]]]
+
+
+def derive_tenant_project_name(order_id: int, tenant_key_secret: str) -> str:
+    """Return a stable, opaque resource name for one immutable Grox order."""
+    if isinstance(order_id, bool) or not isinstance(order_id, int) or order_id <= 0:
+        raise ValueError("order_id must be a positive integer.")
+    if not isinstance(tenant_key_secret, str) or len(tenant_key_secret) < 32:
+        raise ValueError("NEON_TENANT_KEY_SECRET must contain at least 32 characters.")
+    digest = hmac.new(
+        tenant_key_secret.encode("utf-8"),
+        str(order_id).encode("ascii"),
+        hashlib.sha256,
+    ).hexdigest()[:12]
+    return f"grox-order-{order_id}-{digest}"
+
+
+class NeonTenantProjectProvisioner:
+    """Create or reconcile a single tenant project without blind POST retries."""
+
+    def __init__(
+        self,
+        *,
+        api_key: str,
+        org_id: str,
+        region_id: str,
+        request_json: RequestJson,
+        pg_version: int = 18,
+    ) -> None:
+        if not isinstance(api_key, str) or not api_key.strip():
+            raise ValueError("NEON_API_KEY is required.")
+        if not isinstance(org_id, str) or not re.fullmatch(r"[a-z0-9-]{1,60}", org_id):
+            raise ValueError("NEON_ORG_ID is invalid.")
+        if not isinstance(region_id, str) or not re.fullmatch(r"[a-z0-9-]{1,64}", region_id):
+            raise ValueError("NEON_REGION_ID is invalid.")
+        if isinstance(pg_version, bool) or not isinstance(pg_version, int) or not 14 <= pg_version <= 18:
+            raise ValueError("Unsupported PostgreSQL version.")
+        if not callable(request_json):
+            raise TypeError("request_json must be an async callable.")
+        self._api_key = api_key
+        self.org_id = org_id
+        self.region_id = region_id
+        self.pg_version = pg_version
+        self._request_json = request_json
+
+    async def _request(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: Mapping[str, Any] | None = None,
+        payload: Mapping[str, Any] | None = None,
+    ) -> tuple[int, Mapping[str, Any]]:
+        try:
+            status, body = await self._request_json(
+                method,
+                f"{API_BASE_URL}{path}",
+                headers={
+                    "Authorization": f"Bearer {self._api_key}",
+                    "Accept": "application/json",
+                    "Content-Type": "application/json",
+                },
+                params=dict(params or {}),
+                payload=dict(payload) if payload is not None else None,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            # Do not include provider exception text: it can contain request data.
+            raise NeonProvisioningReconciliationRequired(
+                "Neon API request outcome is unknown; reconcile the exact tenant project before retrying."
+            ) from None
+        if not isinstance(status, int) or not isinstance(body, Mapping):
+            raise NeonProvisioningError("Neon API returned an invalid response.")
+        return status, body
+
+    async def _list_matching_projects(self, project_name: str) -> list[Mapping[str, Any]]:
+        cursor: str | None = None
+        matches: list[Mapping[str, Any]] = []
+        seen_cursors: set[str] = set()
+
+        for _ in range(MAX_PROJECT_PAGES):
+            params: dict[str, Any] = {"limit": PROJECT_PAGE_SIZE, "org_id": self.org_id}
+            if cursor:
+                params["cursor"] = cursor
+            status, body = await self._request("GET", "/projects", params=params)
+            if status != 200:
+                raise NeonProvisioningError(
+                    f"Neon project reconciliation failed (HTTP {status})."
+                )
+            projects = body.get("projects")
+            if not isinstance(projects, list):
+                raise NeonProvisioningError("Neon project list response is malformed.")
+            for project in projects:
+                if isinstance(project, Mapping) and project.get("name") == project_name:
+                    matches.append(project)
+            if not projects:
+                return matches
+            if len(projects) < PROJECT_PAGE_SIZE:
+                return matches
+            pagination = body.get("pagination")
+            next_cursor = pagination.get("cursor") if isinstance(pagination, Mapping) else None
+            if not isinstance(next_cursor, str) or not next_cursor or next_cursor in seen_cursors:
+                raise NeonProvisioningError(
+                    "Neon project listing was incomplete; refusing to create a possibly duplicate project."
+                )
+            seen_cursors.add(next_cursor)
+            cursor = next_cursor
+
+        raise NeonProvisioningError(
+            "Neon project listing exceeded the reconciliation page limit."
+        )
+
+    def _normalize_project(
+        self,
+        project: Mapping[str, Any],
+        *,
+        expected_name: str,
+        created: bool,
+        operations: Any = None,
+    ) -> NeonTenantProject:
+        project_id = project.get("id")
+        actual_name = project.get("name")
+        actual_org_id = project.get("org_id")
+        actual_region_id = project.get("region_id")
+        if (
+            not isinstance(project_id, str)
+            or not re.fullmatch(r"[a-z0-9-]{1,60}", project_id)
+            or actual_name != expected_name
+            or actual_org_id != self.org_id
+            or actual_region_id != self.region_id
+        ):
+            raise NeonProvisioningIdentityError(
+                "Neon project identity does not match the requested tenant, organization, or region."
+            )
+        branch = project.get("branch")
+        branch_id = branch.get("id") if isinstance(branch, Mapping) else None
+        operation_ids: list[str] = []
+        if isinstance(operations, list):
+            for operation in operations:
+                if isinstance(operation, Mapping):
+                    operation_id = operation.get("id")
+                    if isinstance(operation_id, str) and operation_id:
+                        operation_ids.append(operation_id)
+        return NeonTenantProject(
+            project_id=project_id,
+            project_name=actual_name,
+            org_id=actual_org_id,
+            region_id=actual_region_id,
+            branch_id=branch_id if isinstance(branch_id, str) else None,
+            operation_ids=tuple(operation_ids),
+            created=created,
+        )
+
+    async def provision_project(
+        self,
+        *,
+        order_id: int,
+        tenant_key_secret: str,
+    ) -> NeonTenantProject:
+        """Create once, then reconcile by deterministic name after ambiguous outcomes."""
+        project_name = derive_tenant_project_name(order_id, tenant_key_secret)
+        matches = await self._list_matching_projects(project_name)
+        if len(matches) > 1:
+            raise NeonProvisioningIdentityError(
+                "Multiple Neon projects share this tenant identity; manual reconciliation is required."
+            )
+        if matches:
+            return self._normalize_project(
+                matches[0], expected_name=project_name, created=False
+            )
+
+        project_payload = {
+            "project": {
+                "name": project_name,
+                "org_id": self.org_id,
+                "region_id": self.region_id,
+                "pg_version": self.pg_version,
+                "settings": {"quota": dict(FREE_PILOT_QUOTAS)},
+                "default_endpoint_settings": {
+                    "autoscaling_limit_min_cu": 0.25,
+                    "autoscaling_limit_max_cu": 2,
+                    "suspend_timeout_seconds": 300,
+                },
+                "branch": {
+                    "name": "main",
+                    "database_name": "neondb",
+                    "role_name": "neondb_owner",
+                },
+            }
+        }
+        try:
+            status, body = await self._request(
+                "POST", "/projects", payload=project_payload
+            )
+        except NeonProvisioningReconciliationRequired:
+            return await self._reconcile_after_ambiguous_create(project_name)
+
+        if status in {200, 201}:
+            project = body.get("project")
+            if not isinstance(project, Mapping):
+                return await self._reconcile_after_ambiguous_create(project_name)
+            return self._normalize_project(
+                project,
+                expected_name=project_name,
+                created=True,
+                operations=body.get("operations"),
+            )
+
+        if status in {408, 409, 423, 429} or status >= 500:
+            return await self._reconcile_after_ambiguous_create(project_name)
+
+        raise NeonProvisioningError(
+            f"Neon project creation was rejected (HTTP {status}); no automatic retry was attempted."
+        )
+
+    async def _reconcile_after_ambiguous_create(
+        self, project_name: str
+    ) -> NeonTenantProject:
+        try:
+            matches = await self._list_matching_projects(project_name)
+        except NeonProvisioningError:
+            raise NeonProvisioningReconciliationRequired(
+                "Neon project creation may have succeeded; reconciliation is incomplete. Do not retry POST."
+            ) from None
+        if len(matches) == 1:
+            return self._normalize_project(
+                matches[0], expected_name=project_name, created=False
+            )
+        if len(matches) > 1:
+            raise NeonProvisioningIdentityError(
+                "Multiple Neon projects share this tenant identity; manual reconciliation is required."
+            )
+        raise NeonProvisioningReconciliationRequired(
+            "Neon project creation outcome is unresolved. Do not retry POST until the project list is reconciled."
+        )
+
+
+async def aiohttp_neon_request_json(
+    session: Any,
+    method: str,
+    url: str,
+    *,
+    headers: Mapping[str, str],
+    params: Mapping[str, Any],
+    payload: Mapping[str, Any] | None,
+) -> tuple[int, Mapping[str, Any]]:
+    """Small adapter for an aiohttp.ClientSession; response bodies stay in memory."""
+    import aiohttp
+
+    timeout = aiohttp.ClientTimeout(total=20)
+    async with session.request(
+        method,
+        url,
+        headers=dict(headers),
+        params=dict(params),
+        json=dict(payload) if payload is not None else None,
+        timeout=timeout,
+    ) as response:
+        try:
+            body = await response.json(content_type=None)
+        except (aiohttp.ContentTypeError, ValueError):
+            body = {}
+        return response.status, body if isinstance(body, Mapping) else {}
