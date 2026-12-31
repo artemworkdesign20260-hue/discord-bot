@@ -77,6 +77,8 @@ class TenantProvisioningServiceTests(unittest.IsolatedAsyncioTestCase):
             patch("tenant_provisioning_service.claim_tenant_lease", new=AsyncMock(return_value=claim)),
             patch("tenant_provisioning_service.mark_tenant_create_intent", new=AsyncMock(return_value=True)) as intent,
             patch("tenant_provisioning_service.mark_tenant_project_created", new=AsyncMock(return_value=True)) as persist,
+            patch("tenant_provisioning_service.persist_tenant_operation_ids", new=AsyncMock(return_value=True)) as persist_ops,
+            patch.object(provisioner, "wait_for_operations", new=AsyncMock()) as wait_ops,
             patch("tenant_provisioning_service.release_tenant_lease", new=AsyncMock(return_value=True)) as release,
         ):
             outcome = await provision_tenant_neon_project(
@@ -92,6 +94,8 @@ class TenantProvisioningServiceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(outcome.project_id, "project-921")
             self.assertTrue(outcome.created)
             persist.assert_awaited_once()
+            persist_ops.assert_awaited_once()
+            wait_ops.assert_awaited_once()
             release.assert_awaited_once()
 
     async def test_previous_create_intent_forces_read_only_reconciliation(self):
