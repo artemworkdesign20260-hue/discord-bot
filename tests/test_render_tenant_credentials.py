@@ -84,6 +84,35 @@ class RenderTenantCredentialHandoffTests(IsolatedAsyncioTestCase):
         self.assertEqual(calls[2][3], {"value": DATABASE_URL})
         self.assertFalse(any("replace" in str(call) for call in calls))
 
+    async def test_lease_loss_after_render_put_prevents_success_report(self):
+        request, calls = self.make_request()
+        lease_check = AsyncMock(side_effect=[True, False])
+        with self.assertRaisesRegex(RenderTenantCredentialError, "lost after Render secret delivery"):
+            await self.deliver(request, ensure_live_lease=lease_check)
+        self.assertEqual([call[0] for call in calls], ["GET", "GET", "PUT"])
+        self.assertEqual(lease_check.await_count, 2)
+
+    async def test_lease_loss_after_ambiguous_put_reconciliation_prevents_success_report(self):
+        calls = []
+        async def request(method, url, *, headers, params, payload):
+            calls.append((method, url))
+            if url.endswith(f"/services/{SERVICE_ID}"):
+                return 200, service_record()
+            if url.endswith("/env-vars") and method == "GET":
+                if any(item[0] == "PUT" for item in calls):
+                    return 200, [{"envVar": {"key": "DATABASE_URL", "value": DATABASE_URL}}]
+                return 200, []
+            if url.endswith("/env-vars/DATABASE_URL") and method == "PUT":
+                raise TimeoutError("response lost")
+            raise AssertionError(f"Unexpected request: {method} {url}")
+
+        request_json = AsyncMock(side_effect=request)
+        lease_check = AsyncMock(side_effect=[True, False])
+        with self.assertRaisesRegex(RenderTenantCredentialError, "lost while reconciling"):
+            await self.deliver(request_json, ensure_live_lease=lease_check)
+        self.assertEqual([method for method, _ in calls].count("PUT"), 1)
+        self.assertEqual(lease_check.await_count, 2)
+
     async def test_lease_loss_after_render_reads_blocks_secret_write(self):
         request, calls = self.make_request()
         lease_check = AsyncMock(return_value=False)
