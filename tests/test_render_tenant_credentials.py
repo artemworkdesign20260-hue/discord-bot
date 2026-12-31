@@ -20,6 +20,8 @@ DATABASE_URL = (
     "postgresql://grox_runtime_921:private-value@"
     "ep-test.us-east-2.aws.neon.tech/neondb?sslmode=require&channel_binding=require"
 )
+SERVICE_URL = f"https://api.render.com/v1/services/{SERVICE_ID}"
+ENV_URL = f"{SERVICE_URL}/env-vars/DATABASE_URL"
 
 
 def service_record():
@@ -35,21 +37,27 @@ def service_record():
 
 
 class RenderTenantCredentialHandoffTests(IsolatedAsyncioTestCase):
-    def make_request(self, *, env_pages=None, service=None, put_status=200, put_error=None):
+    def make_request(
+        self, *, env_status=404, env_body=None, service=None,
+        put_status=200, put_error=None,
+    ):
         calls = []
-        pages = list(env_pages or [[]])
+        current_env_status = env_status
+        current_env_body = env_body
 
         async def request(method, url, *, headers, params, payload):
+            nonlocal current_env_status, current_env_body
             calls.append((method, url, params, payload))
-            if url.endswith(f"/services/{SERVICE_ID}"):
+            if url == SERVICE_URL and method == "GET":
                 return 200, service if service is not None else service_record()
-            if url.endswith("/env-vars") and method == "GET":
-                if pages:
-                    return 200, pages.pop(0)
-                return 200, []
-            if url.endswith("/env-vars/DATABASE_URL") and method == "PUT":
+            if url == ENV_URL and method == "GET":
+                return current_env_status, current_env_body or {}
+            if url == ENV_URL and method == "PUT":
                 if put_error:
                     raise put_error
+                if put_status == 200:
+                    current_env_status = 200
+                    current_env_body = {"key": "DATABASE_URL", "value": DATABASE_URL}
                 return put_status, {}
             raise AssertionError(f"Unexpected Render request: {method} {url}")
 
@@ -76,12 +84,10 @@ class RenderTenantCredentialHandoffTests(IsolatedAsyncioTestCase):
     async def test_updates_only_database_url_after_exact_service_identity_check(self):
         request, calls = self.make_request()
         self.assertTrue(await self.deliver(request))
-        self.assertEqual(calls[0][0], "GET")
-        self.assertEqual(calls[1][0], "GET")
-        self.assertEqual(calls[2][0], "PUT")
-        self.assertTrue(calls[2][1].endswith("/env-vars/DATABASE_URL"))
+        self.assertEqual([call[0] for call in calls], ["GET", "GET", "PUT"])
+        self.assertEqual(calls[1][1], ENV_URL)
+        self.assertEqual(calls[2][1], ENV_URL)
         self.assertEqual(calls[2][3], {"value": DATABASE_URL})
-        self.assertFalse(any("replace" in str(call) for call in calls))
 
     async def test_service_identity_mismatch_blocks_secret_write(self):
         bad_service = service_record()
@@ -99,7 +105,6 @@ class RenderTenantCredentialHandoffTests(IsolatedAsyncioTestCase):
         with self.assertRaises(RenderTenantCredentialError):
             await self.deliver(request)
         self.assertEqual(len(calls), 1)
-        self.assertEqual(calls[0][0], "GET")
 
     async def test_wrong_tenant_neon_endpoint_host_is_rejected_before_api_call(self):
         request, calls = self.make_request()
@@ -120,15 +125,16 @@ class RenderTenantCredentialHandoffTests(IsolatedAsyncioTestCase):
                 await self.deliver(request, database_url=value)
         self.assertEqual(calls, [])
 
-    async def test_malformed_env_listing_fails_before_secret_update(self):
-        request, calls = self.make_request(env_pages=[["malformed-entry"]])
+    async def test_malformed_direct_env_response_fails_before_secret_update(self):
+        request, calls = self.make_request(env_status=200, env_body={"unexpected": "shape"})
         with self.assertRaises(RenderTenantCredentialError):
             await self.deliver(request)
         self.assertEqual([call[0] for call in calls], ["GET", "GET"])
 
     async def test_existing_different_database_url_is_not_overwritten(self):
         request, calls = self.make_request(
-            env_pages=[[{"envVar": {"key": "DATABASE_URL", "value": "postgresql://other"}}]]
+            env_status=200,
+            env_body={"key": "DATABASE_URL", "value": "postgresql://other"},
         )
         with self.assertRaises(RenderTenantCredentialError):
             await self.deliver(request)
@@ -136,15 +142,16 @@ class RenderTenantCredentialHandoffTests(IsolatedAsyncioTestCase):
 
     async def test_ambiguous_put_is_reconciled_by_read_without_second_put(self):
         calls = []
+        env_state = {"status": 404, "body": {}}
+
         async def request(method, url, *, headers, params, payload):
             calls.append((method, url))
-            if url.endswith(f"/services/{SERVICE_ID}"):
+            if url == SERVICE_URL and method == "GET":
                 return 200, service_record()
-            if url.endswith("/env-vars") and method == "GET":
-                if any(item[0] == "PUT" for item in calls):
-                    return 200, [{"envVar": {"key": "DATABASE_URL", "value": DATABASE_URL}}]
-                return 200, []
-            if url.endswith("/env-vars/DATABASE_URL") and method == "PUT":
+            if url == ENV_URL and method == "GET":
+                return env_state["status"], env_state["body"]
+            if url == ENV_URL and method == "PUT":
+                env_state.update(status=200, body={"key": "DATABASE_URL", "value": DATABASE_URL})
                 raise TimeoutError("response lost")
             raise AssertionError(f"Unexpected request: {method} {url}")
 
@@ -161,7 +168,14 @@ class RenderTenantCredentialHandoffTests(IsolatedAsyncioTestCase):
 
     async def test_same_existing_value_is_idempotent(self):
         request, calls = self.make_request(
-            env_pages=[[{"envVar": {"key": "DATABASE_URL", "value": DATABASE_URL}}]]
+            env_status=200,
+            env_body={"key": "DATABASE_URL", "value": DATABASE_URL},
         )
         self.assertTrue(await self.deliver(request))
+        self.assertEqual([call[0] for call in calls], ["GET", "GET"])
+
+    async def test_direct_lookup_404_means_absent_but_other_errors_fail_closed(self):
+        request, calls = self.make_request(env_status=429, env_body={})
+        with self.assertRaises(RenderTenantCredentialError):
+            await self.deliver(request)
         self.assertEqual([call[0] for call in calls], ["GET", "GET"])
