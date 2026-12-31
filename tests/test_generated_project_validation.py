@@ -1251,6 +1251,16 @@ async def on_resumed():
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any("Команда /kick не має повного захисту" in error for error in errors))
 
+    def test_string_literals_cannot_spoof_kick_permission_guards(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nasync def kick(interaction, member, guild, bot_member):\n"
+            "    fake_checks = 'interaction.user.guild_permissions.kick_members bot_member.guild_permissions.kick_members member.top_role >= bot_member.top_role member.top_role >= interaction.user.top_role member.id in ( guild.owner_id bot.user.id interaction.user.id'\n"
+            "    await member.kick()\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("Команда /kick не має повного захисту" in error for error in errors))
+
     def test_nested_helper_inside_kick_cannot_supply_missing_guards(self):
         files = self.valid_files()
         files["main.py"] += (
