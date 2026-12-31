@@ -14,6 +14,7 @@ from render_tenant_http import aiohttp_render_request_json, aiohttp_tenant_healt
 from render_tenant_deploy import (
     RenderTenantDeployError,
     RenderTenantDeployReconciliationRequired,
+    reconcile_tenant_deploy,
     trigger_tenant_deploy,
     wait_for_tenant_deploy,
 )
@@ -48,7 +49,7 @@ async def deploy_tenant_render_service(
     expected_bot_id: str,
     render_api_key: str,
     render_request_json: Callable[..., Awaitable[tuple[int, Any]]] | None = None,
-    health_check: Callable[[str], Awaitable[bool]] | None = None,
+    health_check: Callable[..., Awaitable[bool]] | None = None,
 ) -> TenantRenderDeployOutcome:
     """Trigger once, persist exact identity, wait for health, and mark ready."""
     if pool is None:
@@ -94,6 +95,7 @@ async def deploy_tenant_render_service(
     service_id = claim.get("render_service_id")
     deploy_id = claim.get("render_deploy_id")
     stored_commit = claim.get("render_deploy_commit_sha")
+    intended_commit = claim.get("render_deploy_intended_commit_sha")
     intent_at = claim.get("render_deploy_attempted_at")
     if not lease_token:
         raise ValueError("Tenant Render deploy lease has no fencing token.")
@@ -104,31 +106,48 @@ async def deploy_tenant_render_service(
             raise RenderTenantDeployReconciliationRequired(
                 "Tenant has no verified Render service identity."
             )
+        async def persist_id(*, deploy_id: str, service_id: str, commit_id: str) -> bool:
+            if service_id != claim.get("render_service_id") or commit_id != commit_sha:
+                return False
+            async with pool.acquire() as connection:
+                return await persist_tenant_render_deploy_id(
+                    connection,
+                    order_id=order_id,
+                    lease_token=lease_token,
+                    service_id=service_id,
+                    deploy_id=deploy_id,
+                    commit_sha=commit_id,
+                )
+
         if intent_at is not None:
-            # A prior worker may have persisted the deploy ID and crashed
-            # before health verification. Resume read-only polling only.
-            if not isinstance(deploy_id, str) or stored_commit != commit_sha:
+            # The intended commit is persisted atomically with the intent.
+            # Recovery is read-only and never triggers a second deploy POST.
+            if intended_commit != commit_sha:
                 raise RenderTenantDeployReconciliationRequired(
-                    "A previous deploy intent has no matching persisted deploy identity."
+                    "Persisted deploy intent does not match the requested commit."
+                )
+            if isinstance(deploy_id, str):
+                if stored_commit != intended_commit:
+                    raise RenderTenantDeployReconciliationRequired(
+                        "Persisted deploy ID is bound to a different commit."
+                    )
+            else:
+                deploy_id = await reconcile_tenant_deploy(
+                    api_key=render_api_key,
+                    service_id=service_id,
+                    commit_id=intended_commit,
+                    intent_at=intent_at,
+                    request_json=render_request_json,
+                    persist_deploy_id=persist_id,
                 )
         else:
             async def record_intent() -> bool:
                 async with pool.acquire() as connection:
                     return await mark_tenant_render_deploy_intent(
-                        connection, order_id=order_id, lease_token=lease_token
-                    )
-
-            async def persist_id(*, deploy_id: str, service_id: str, commit_id: str) -> bool:
-                if service_id != claim.get("render_service_id") or commit_id != commit_sha:
-                    return False
-                async with pool.acquire() as connection:
-                    return await persist_tenant_render_deploy_id(
                         connection,
                         order_id=order_id,
                         lease_token=lease_token,
-                        service_id=service_id,
-                        deploy_id=deploy_id,
-                        commit_sha=commit_id,
+                        commit_sha=commit_sha,
                     )
 
             deploy_id = await trigger_tenant_deploy(
