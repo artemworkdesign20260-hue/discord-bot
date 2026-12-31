@@ -511,14 +511,18 @@ async def mark_tenant_render_deploy_intent(
     *,
     order_id: int,
     lease_token: uuid.UUID | str,
+    commit_sha: str,
 ) -> bool:
-    """Persist the single-use Render deploy intent before its POST."""
+    """Persist the one-time intent and immutable commit before the Render POST."""
     _positive_int(order_id, "order_id")
     token = _lease_token(lease_token)
+    if not isinstance(commit_sha, str) or not re.fullmatch(r"[0-9a-fA-F]{40}", commit_sha):
+        raise ValueError("commit_sha must be a full Git commit hash.")
     row = await connection.fetchrow(
         f"""
         UPDATE {TABLE}
         SET render_deploy_attempted_at = clock_timestamp(),
+            render_deploy_intended_commit_sha = $3,
             updated_at = clock_timestamp()
         WHERE order_id = $1
           AND lease_token = $2
@@ -526,11 +530,13 @@ async def mark_tenant_render_deploy_intent(
           AND status = 'credential_ready'
           AND render_service_id IS NOT NULL
           AND render_deploy_attempted_at IS NULL
+          AND render_deploy_intended_commit_sha IS NULL
           AND render_deploy_id IS NULL
         RETURNING order_id
         """,
         order_id,
         token,
+        commit_sha,
     )
     return row is not None
 
@@ -565,6 +571,7 @@ async def persist_tenant_render_deploy_id(
           AND status = 'credential_ready'
           AND render_service_id = $3
           AND render_deploy_attempted_at IS NOT NULL
+          AND render_deploy_intended_commit_sha = $5
           AND (render_deploy_id IS NULL OR render_deploy_id = $4)
           AND (render_deploy_commit_sha IS NULL OR render_deploy_commit_sha = $5)
         RETURNING order_id
@@ -613,6 +620,7 @@ async def mark_tenant_ready(
           AND render_service_id = $3
           AND render_deploy_id = $4
           AND render_deploy_commit_sha = $5
+          AND render_deploy_intended_commit_sha = $5
           AND render_deploy_attempted_at IS NOT NULL
           AND render_deployed_at IS NULL
         RETURNING order_id
