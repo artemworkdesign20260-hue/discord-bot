@@ -133,3 +133,34 @@ An expired `RUNNING` lease is not proof that its generated-code process or conta
 The current durable job schema does not yet store a provider-scoped runtime resource identity or a verified destroy receipt. Therefore an expired execution lease cannot currently be reconciled automatically. It must remain unavailable for another claim and be surfaced for manual reconciliation; no retry is safe until the supervisor can identify the exact runtime resource, positively confirm its destruction (or quarantine it under an explicit incident procedure), and persist that evidence against the job and fencing revision.
 
 Before implementing automatic recovery, add a narrowly scoped durable runtime record with provider, immutable resource identity, creation operation identity, and destroy/reconciliation evidence. Bind it to the job ID, tenant, artifact digest, and execution attempt. A stale worker's heartbeat and outcome calls must remain fenced out after lease expiry. A new attempt may be queued only after the previous runtime is positively reconciled; timeout alone is never a cleanup proof.
+
+
+## Provider-resource identity and reconciliation contract (required before retries)
+
+The current broker schema stores job and lease identity, but it does not persist the identity of the external worker/container resource or a provider-backed destroy receipt. A cleanup lease and its fencing revision protect database writes only; they do not cancel an in-flight provider request. Therefore an expired lease, timeout, lost response, or supervisor crash is an ambiguous external side effect, not evidence that deletion failed or succeeded.
+
+Before implementing automated cleanup retry or reconciliation, persist the following fields (or an equivalently reviewed normalized record) in the dedicated broker database:
+
+- provider_name and provider_account_scope: fixed allowlisted provider and non-secret account/region scope; never credentials.
+- provider_resource_id: exact opaque resource identifier returned by the provider, bound immutably to one broker job and one attempt. Do not accept a caller-supplied arbitrary URL or infer identity from a display name.
+- provider_create_operation_id: provider operation/request identifier for the create call, where supported; record it before treating creation as complete.
+- resource_attempt_number and artifact_sha256: bind the resource to the exact attempt and immutable artifact digest.
+- destroy_operation_id, destroy_requested_at, and destroy_deadline_at: durable identity and bounds for the one destroy operation.
+- reconciliation_state and a bounded reconciliation_revision: explicit states such as NOT_REQUIRED, DESTROY_REQUESTED, DESTROY_UNKNOWN, ABSENCE_CONFIRMED, and MANUAL_REVIEW.
+- A bounded provider receipt containing provider name/account scope, exact resource ID, operation ID, observed state, observation time, and adapter verification metadata. Store no bearer token, secret, arbitrary response body, or unbounded logs.
+
+The trusted provider adapter—not the worker and not an untrusted request body—must obtain and validate the resource ID and receipt. It must bind each receipt to the broker job, tenant, attempt, and artifact digest; reject cross-account or cross-job resource IDs; and perform read-after-write reconciliation against the provider's authoritative resource API. A plain boolean such as destroy_succeeded=true supplied by a supervisor is not sufficient evidence.
+
+Required state transitions:
+
+1. Persist the exact resource identity and create-operation identity before starting cleanup.
+2. Persist DESTROY_REQUESTED and a unique destroy-operation identity before making the provider delete call.
+3. If the provider gives an authoritative absence/deleted response, persist a verified receipt and move to ABSENCE_CONFIRMED.
+4. If the call times out, the supervisor crashes, the response is malformed, or provider state cannot be read, move to DESTROY_UNKNOWN / MANUAL_REVIEW; do not issue another delete or create a replacement worker.
+5. A later reconciliation process may query only the stored provider/account/resource identity. It may mark absence confirmed only with a fresh authenticated provider observation bound to that exact identity.
+6. A new cleanup attempt is permitted only after reconciliation proves the prior operation is no longer in flight and the exact resource still exists in a state for which another delete is safe, or proves the resource absent. If the provider cannot establish those facts, remain quarantined for manual review.
+7. Final QA success requires the verified absence receipt for the exact resource created for that attempt. Database lease expiry or a supervisor assertion alone can never satisfy cleanup proof.
+
+### Current retry API limitation
+
+sandbox_broker_schedule_cleanup_retry currently releases a live cleanup lease and schedules another attempt using only the lease token, revision, retry timestamp, and an error code. It does not require provider-resource identity, a provider operation ID, or an authenticated reconciliation receipt. Consequently, callers must not use it after an ambiguous provider-side delete request. Before any runtime adapter is enabled, replace or gate this path so that retry scheduling requires the durable reconciliation evidence above; add negative tests for timeout, lost response, stale supervisor, cross-tenant resource ID, mismatched attempt/digest, and a still-running provider operation. Until then, the broker remains schema/protocol groundwork and automated cleanup retries must remain disabled.
