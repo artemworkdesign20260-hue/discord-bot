@@ -40,7 +40,7 @@ class FakeCreationError(Exception):
         self.creation_uncertain = creation_uncertain
 
 
-def load_build_function(state, *, readiness=True, publish_error=None,
+def load_build_function(state, *, readiness=True, generation_error=None, publish_error=None,
                         render_error=None, persist_error_on_call=None,
                         generated_groq_key=None, request_token_value=("separate-discord-token", "123456789012345678")):
     source_path = Path(__file__).resolve().parents[1] / "main.py"
@@ -79,6 +79,8 @@ def load_build_function(state, *, readiness=True, publish_error=None,
 
     async def generate(_task):
         state["events"].append(("generate",))
+        if generation_error:
+            raise generation_error
         return {"main.py": "print('bot')", "requirements.txt": "discord.py\n"}
 
     async def reserve(_order_id, _token, _bot_id):
@@ -183,6 +185,22 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
         self.assertEqual(state["render_env"]["DISCORD_TOKEN"], "separate-discord-token")
         self.assertNotIn("DISCORD_TOKEN", state["events"][0])
         self.assertNotIn("separate-discord-token", repr(state["events"]))
+
+    async def test_generation_or_review_failure_stops_before_token_or_publication(self):
+        state = {"events": [], "notifications": []}
+        function = load_build_function(
+            state, generation_error=RuntimeError("independent review rejected project")
+        )
+
+        with self.assertRaisesRegex(RuntimeError, "independent review rejected"):
+            await function(self.make_order(), FakeThread())
+
+        names = [event[0] for event in state["events"]]
+        self.assertEqual(names, ["generate"])
+        self.assertNotIn("request_token", names)
+        self.assertNotIn("reserve_token", names)
+        self.assertNotIn("publish", names)
+        self.assertNotIn("deploy", names)
 
     async def test_missing_token_stops_before_reservation_publish_and_render(self):
         result, state = await self.run_build(request_token_value=None)
