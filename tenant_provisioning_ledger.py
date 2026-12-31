@@ -238,7 +238,7 @@ async def mark_tenant_project_created(
         token,
         project_id,
         branch_id,
-        ["creating", "needs_reconciliation", "retryable_error", "project_created"],
+        ["requested", "creating", "needs_reconciliation", "retryable_error", "project_created"],
     )
     return row is not None
 
