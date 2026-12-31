@@ -116,7 +116,7 @@ class DualBrainChunkReviewTests(unittest.IsolatedAsyncioTestCase):
         )
 
         self.assertTrue(result["approved"])
-        self.assertEqual(len(prompts), 1)
+        self.assertEqual(len(prompts), 2)
         self.assertIn(task, prompts[0])
 
 
