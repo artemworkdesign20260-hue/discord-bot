@@ -37,6 +37,13 @@ def load_reconcile_function():
         if isinstance(node, ast.AsyncFunctionDef)
         and node.name == "reconcile_render_service"
     )
+    render_source_path = source_path.with_name("render_deploy.py")
+    render_tree = ast.parse(render_source_path.read_text(encoding="utf-8"))
+    page_cursor_helper = next(
+        node for node in render_tree.body
+        if isinstance(node, ast.FunctionDef)
+        and node.name == "render_service_page_cursor"
+    )
     module = ast.Module(
         body=[
             ast.ImportFrom(
@@ -44,6 +51,7 @@ def load_reconcile_function():
                 names=[ast.alias(name="annotations")],
                 level=0,
             ),
+            page_cursor_helper,
             function,
         ],
         type_ignores=[],
@@ -79,10 +87,6 @@ def load_reconcile_function():
             "id": service["id"], "name": service.get("name", name),
             "url": service.get("url"),
         },
-        "render_service_page_cursor": lambda listed, page_limit=100: (
-            None if not listed or len(listed) < page_limit
-            else listed[-1]["cursor"]
-        ),
         "quote": __import__("urllib.parse", fromlist=["quote"]).quote,
     }
     exec(compile(ast.fix_missing_locations(module), str(source_path), "exec"), namespace)
