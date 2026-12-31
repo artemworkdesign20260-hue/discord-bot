@@ -116,6 +116,11 @@ A separate `tenant_render_deploy_service.py` now orchestrates this deploy stage 
 
 This remains an opt-in primitive: no production order handler calls it, and the migration is unapplied. A trusted Render HTTP adapter and health-check implementation still need to be supplied by a future integration; this change does not trigger a real deploy.
 
+
+A host-pinned HTTP adapter, `render_tenant_http.py`, now supplies the default Render API and health callbacks to the ledger-backed deployment stage. API calls are restricted to HTTPS `api.render.com`, GET/POST only, with redirects disabled, bounded timeouts and response size. Health probes are restricted to HTTPS `*.onrender.com/health`, also with redirects disabled. Readiness requires `status=ok`, `discord_ready=true`, the exact expected Discord `bot_id`, and `guild_count > 0`; this matches the existing Bot 2 readiness gate rather than accepting a generic HTTP 200. The expected bot ID is validated before claiming the tenant lease and is forwarded to the health probe. Focused tests cover host allowlists, redirect prevention, exact bot identity, and guild presence.
+
+The deploy stage can now use these default HTTP adapters without a caller-supplied request/health callback. It still requires the caller to supply the Render API key and expected Discord bot ID and remains intentionally unwired to `main.py` until the tenant database migration, provisioning callbacks, and order-flow integration are approved and available.
+
 ## Release gates
 
 - [ ] Per-tenant database provisioner is implemented and idempotent.
