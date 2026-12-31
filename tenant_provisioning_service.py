@@ -66,8 +66,8 @@ def _valid_operation_ids(value: Any) -> bool:
     return (
         isinstance(value, (list, tuple))
         and len(value) <= 20
-        and len(set(value)) == len(value)
         and all(isinstance(item, str) and _OPERATION_ID_RE.fullmatch(item) for item in value)
+        and len(set(value)) == len(value)
     )
 
 
