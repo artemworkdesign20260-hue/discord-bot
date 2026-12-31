@@ -142,6 +142,7 @@ class TenantProvisioningServiceTests(unittest.IsolatedAsyncioTestCase):
             "neon_project_id": "project-921", "neon_branch_id": "br-main",
             "render_service_id": "srv-12345678",
             "credential_reset_attempted_at": object(),
+            "credential_operation_ids": [],
         }
         with (
             patch("tenant_provisioning_service.ensure_tenant_record", new=AsyncMock(return_value={"status": "project_created"})),
@@ -159,6 +160,43 @@ class TenantProvisioningServiceTests(unittest.IsolatedAsyncioTestCase):
         reconcile.assert_awaited_once()
         release.assert_awaited_once()
         provision.assert_not_awaited()
+
+    async def test_runtime_credential_stage_resumes_persisted_reset_operations(self):
+        pool = FakePool()
+        operation_id = "12345678-1234-4234-8234-123456789abc"
+        claim = {
+            "lease_token": uuid.uuid4(), "attempt_count": 6,
+            "neon_project_id": "project-921", "neon_branch_id": "br-main",
+            "render_service_id": "srv-12345678",
+            "credential_reset_attempted_at": object(),
+            "credential_operation_ids": [operation_id],
+        }
+        observed = {}
+        async def fake_role(**kwargs):
+            observed.update(kwargs)
+            return NeonRuntimeRole(role_name="grox_runtime_921", branch_id="br-main", database_name="neondb")
+        with (
+            patch("tenant_provisioning_service.ensure_tenant_record", new=AsyncMock(return_value={"status": "project_created"})),
+            patch("tenant_provisioning_service.claim_tenant_lease", new=AsyncMock(return_value=claim)),
+            patch("tenant_provisioning_service.mark_tenant_credential_ready", new=AsyncMock(return_value=True)),
+            patch("tenant_provisioning_service.provision_neon_runtime_role", new=AsyncMock(side_effect=fake_role)) as provision,
+            patch("tenant_provisioning_service.NeonOwnerSqlSession", return_value=AsyncContext(FakeOwnerSql())),
+        ):
+            outcome = await provision_tenant_runtime_credentials(
+                pool, order_id=ORDER_ID, tenant_project_name=TENANT_NAME,
+                neon_org_id=ORG_ID, neon_region_id=REGION_ID,
+                runtime_role_name="grox_runtime_921",
+                runtime_role_kwargs={
+                    "owner_connection_uri": "postgresql://neondb_owner:secret@ep-example.neon.tech/neondb?sslmode=require",
+                    "owner_expected_hostname": "ep-example.neon.tech",
+                    "database_name": "neondb", "schema_name": "public",
+                    "database_owner_role": "neondb_owner",
+                    "deliver_connection_uri": AsyncMock(return_value=True),
+                },
+            )
+        self.assertEqual(outcome.status, "credential_ready")
+        self.assertEqual(observed["resume_operation_ids"], (operation_id,))
+        provision.assert_awaited_once()
 
     async def test_runtime_credential_stage_refuses_missing_project_or_render_identity(self):
         pool = FakePool()
