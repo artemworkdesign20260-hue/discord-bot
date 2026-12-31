@@ -197,7 +197,7 @@ async def mark_tenant_create_intent(
         """,
         order_id,
         token,
-        ["requested", "needs_reconciliation"],
+        ["requested", "needs_reconciliation", "retryable_error"],
     )
     return row is not None
 
