@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from typing import Any, Mapping
 
 from neon_owner_sql import NeonOwnerSqlSession
+from neon_runtime_connection import verify_neon_runtime_connection
 from neon_runtime_role_provisioner import (
     NeonRuntimeRole,
     NeonRuntimeRoleError,
@@ -180,6 +181,18 @@ async def provision_tenant_runtime_credentials(
         return await delivery_callback(uri, service_id=render_service_id)
 
     # These values are authoritative ledger/control-plane state.
+    async def verify_tenant_connection(uri: str) -> bool:
+        # Never accept a caller-provided smoke-test callback: verify the exact
+        # endpoint, role and database recorded for this tenant, then perform a
+        # real temporary-table write before the URI is handed to Render.
+        return await verify_neon_runtime_connection(
+            uri,
+            expected_hostname=owner_hostname,
+            expected_role=runtime_role_name,
+            expected_database=database_name,
+        )
+
+    kwargs["verify_connection"] = verify_tenant_connection
     kwargs.update(
         project_id=project_id,
         branch_id=branch_id,
