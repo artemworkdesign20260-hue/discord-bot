@@ -1,6 +1,7 @@
 import json
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+from types import SimpleNamespace
 
 import render_tenant_http as http
 
@@ -104,7 +105,9 @@ class RenderTenantHttpTests(unittest.IsolatedAsyncioTestCase):
     async def test_api_adapter_disables_redirects_and_parses_json(self):
         response = FakeResponse(202, {"deploy": {"id": "dep-12345678"}})
         session = FakeSession(response)
-        with patch.object(http.aiohttp, "ClientSession", return_value=session):
+        factory = Mock(return_value=session)
+        fake_aiohttp = SimpleNamespace(ClientSession=factory, ClientTimeout=lambda **kwargs: kwargs)
+        with patch.object(http, "aiohttp", fake_aiohttp):
             status, body = await http.aiohttp_render_request_json(
                 "POST",
                 "https://api.render.com/v1/services/srv-12345678/deploys",
@@ -116,13 +119,15 @@ class RenderTenantHttpTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(session.kwargs[1]["allow_redirects"])
 
     async def test_api_adapter_rejects_non_render_target_before_network(self):
-        with patch.object(http.aiohttp, "ClientSession") as session:
+        factory = Mock()
+        fake_aiohttp = SimpleNamespace(ClientSession=factory, ClientTimeout=lambda **kwargs: kwargs)
+        with patch.object(http, "aiohttp", fake_aiohttp):
             with self.assertRaises(ValueError):
                 await http.aiohttp_render_request_json(
                     "POST", "https://evil.example/v1/services/srv-12345678/deploys",
                     headers={"Authorization": "Bearer test-key"},
                 )
-        session.assert_not_called()
+        factory.assert_not_called()
 
     async def test_api_adapter_rejects_missing_authorization(self):
         with patch.object(http.aiohttp, "ClientSession") as session:
