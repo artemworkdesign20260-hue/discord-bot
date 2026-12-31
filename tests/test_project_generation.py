@@ -612,7 +612,7 @@ class TruncatedGroqPlanMetadataTests(unittest.IsolatedAsyncioTestCase):
 
         async def gemini(prompt, max_output_tokens, return_metadata):
             gemini_calls.append(prompt)
-            return {"content": "import discord\\n", "finish_reason": "stop"}
+            return {"content": "import discord\n", "finish_reason": "stop"}
 
         async def reviewer(**kwargs):
             return {"approved": True, "issues": []}
