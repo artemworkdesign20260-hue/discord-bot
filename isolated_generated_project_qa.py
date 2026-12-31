@@ -58,7 +58,7 @@ def verify_isolated_qa_result(files: dict[str, str], result: Mapping) -> None:
     try:
         proof = QATerminalResult.from_mapping(result)
     except (TypeError, ValueError) as error:
-        raise ValueError(f"Isolated QA proof is invalid: {error}") from error
+        raise ValueError(str(error)) from error
     expected_digest = artifact_sha256(files)
     if proof.status != "PASSED":
         raise ValueError("Isolated QA did not return PASSED.")
