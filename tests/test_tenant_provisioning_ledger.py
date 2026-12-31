@@ -11,6 +11,9 @@ from tenant_provisioning_ledger import (
     mark_tenant_project_created,
     mark_tenant_credential_ready,
     mark_tenant_credential_reset_intent,
+    mark_tenant_render_deploy_intent,
+    persist_tenant_render_deploy_id,
+    mark_tenant_ready,
     persist_tenant_render_service_id,
     persist_tenant_operation_ids,
     persist_tenant_credential_operation_ids,
@@ -409,3 +412,81 @@ class TenantProvisioningLedgerTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+    async def test_render_deploy_intent_is_single_use_and_lease_fenced(self):
+        token = uuid.uuid4()
+        connection = FakeConnection([{"order_id": ORDER_ID}])
+        self.assertTrue(await mark_tenant_render_deploy_intent(
+            connection, order_id=ORDER_ID, lease_token=token
+        ))
+        query, args = connection.calls[0]
+        self.assertIn("render_deploy_attempted_at = clock_timestamp()", query)
+        self.assertIn("status = 'credential_ready'", query)
+        self.assertIn("render_service_id IS NOT NULL", query)
+        self.assertIn("render_deploy_attempted_at IS NULL", query)
+        self.assertIn("lease_expires_at > clock_timestamp()", query)
+        self.assertEqual(args, (ORDER_ID, token))
+
+    async def test_render_deploy_id_binds_exact_service_and_commit(self):
+        token = uuid.uuid4()
+        commit = "a" * 40
+        connection = FakeConnection([{"order_id": ORDER_ID}])
+        self.assertTrue(await persist_tenant_render_deploy_id(
+            connection, order_id=ORDER_ID, lease_token=token,
+            service_id="srv-12345678", deploy_id="dep-12345678",
+            commit_sha=commit,
+        ))
+        query, args = connection.calls[0]
+        self.assertIn("render_service_id = $3", query)
+        self.assertIn("render_deploy_attempted_at IS NOT NULL", query)
+        self.assertIn("render_deploy_id IS NULL OR render_deploy_id = $4", query)
+        self.assertIn("render_deploy_commit_sha IS NULL OR render_deploy_commit_sha = $5", query)
+        self.assertEqual(args, (ORDER_ID, token, "srv-12345678", "dep-12345678", commit))
+
+    async def test_render_deploy_identity_rejects_invalid_values_before_database(self):
+        connection = FakeConnection()
+        with self.assertRaises(ValueError):
+            await persist_tenant_render_deploy_id(
+                connection, order_id=ORDER_ID, lease_token=uuid.uuid4(),
+                service_id="srv-12345678", deploy_id="wrong",
+                commit_sha="a" * 40,
+            )
+        with self.assertRaises(ValueError):
+            await persist_tenant_render_deploy_id(
+                connection, order_id=ORDER_ID, lease_token=uuid.uuid4(),
+                service_id="srv-12345678", deploy_id="dep-12345678",
+                commit_sha="main",
+            )
+        self.assertEqual(connection.calls, [])
+
+    async def test_ready_requires_exact_persisted_deploy_and_live_lease(self):
+        token = uuid.uuid4()
+        commit = "b" * 40
+        connection = FakeConnection([{"order_id": ORDER_ID}])
+        self.assertTrue(await mark_tenant_ready(
+            connection, order_id=ORDER_ID, lease_token=token,
+            service_id="srv-12345678", deploy_id="dep-12345678",
+            commit_sha=commit,
+        ))
+        query, args = connection.calls[0]
+        self.assertIn("status = 'ready'", query)
+        self.assertIn("render_service_id = $3", query)
+        self.assertIn("render_deploy_id = $4", query)
+        self.assertIn("render_deploy_commit_sha = $5", query)
+        self.assertIn("render_deploy_attempted_at IS NOT NULL", query)
+        self.assertIn("render_deployed_at = clock_timestamp()", query)
+        self.assertIn("ready_at = clock_timestamp()", query)
+        self.assertIn("lease_token = NULL", query)
+        self.assertIn("lease_expires_at > clock_timestamp()", query)
+        self.assertEqual(args, (ORDER_ID, token, "srv-12345678", "dep-12345678", commit))
+
+    async def test_ready_rejects_invalid_deploy_identity_before_database(self):
+        connection = FakeConnection()
+        with self.assertRaises(ValueError):
+            await mark_tenant_ready(
+                connection, order_id=ORDER_ID, lease_token=uuid.uuid4(),
+                service_id="srv-12345678", deploy_id="dep-12345678",
+                commit_sha="not-a-full-sha",
+            )
+        self.assertEqual(connection.calls, [])
