@@ -3554,13 +3554,13 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_bot2_rejects_checkpoint_processing_after_heartbeat_lease_loss(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
-            "        if lease_lost.is_set():\\n"
-            "            raise RuntimeError('checkpoint lease lost')\\n",
+            "        if lease_lost.is_set():\n"
+            "            raise RuntimeError('checkpoint lease lost')\n",
             "",
             1,
         ).replace(
-            "                if lease_lost.is_set():\\n"
-            "                    raise RuntimeError('checkpoint lease lost')\\n",
+            "                if lease_lost.is_set():\n"
+            "                    raise RuntimeError('checkpoint lease lost')\n",
             "",
             1,
         )
