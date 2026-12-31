@@ -47,6 +47,20 @@ BEGIN
         RAISE EXCEPTION
             'sandbox broker API, worker, and supervisor roles must exist before this migration';
     END IF;
+
+    -- The SECURITY DEFINER owner is deliberately NOBYPASSRLS and is not
+    -- the table owner. Reject RLS-enabled base tables until an explicit,
+    -- reviewed policy design exists; otherwise cleanup calls may silently
+    -- see or update zero rows (or behave differently under FORCE ROW LEVEL SECURITY).
+    IF EXISTS (
+        SELECT 1
+        FROM pg_catalog.pg_class relation
+        WHERE relation.oid = 'public.sandbox_broker_jobs'::regclass
+          AND relation.relrowsecurity
+    ) THEN
+        RAISE EXCEPTION
+            'sandbox_broker_jobs has row-level security enabled; provision an explicitly reviewed cleanup policy first';
+    END IF;
 END;
 $preflight$;
 
