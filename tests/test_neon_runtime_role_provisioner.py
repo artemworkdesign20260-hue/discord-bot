@@ -116,13 +116,6 @@ class NeonRuntimeRoleProvisionerTests(IsolatedAsyncioTestCase):
         await self.provision(callbacks)
         sql = [call.args[0] for call in callbacks["execute_sql"].await_args_list]
         self.assertEqual(sql[0], 'ALTER ROLE "grox_runtime_921" NOLOGIN')
-        self.assertLess(
-            callbacks["execute_sql"].await_args_list.index(
-                next(call for call in callbacks["execute_sql"].await_args_list
-                     if call.args[0] == 'ALTER ROLE "grox_runtime_921" NOLOGIN')
-            ),
-            1,
-        )
         callbacks["reset_password"].assert_awaited_once()
 
     async def test_existing_elevated_or_member_role_is_rejected(self):
@@ -139,6 +132,18 @@ class NeonRuntimeRoleProvisionerTests(IsolatedAsyncioTestCase):
                 await self.provision(callbacks)
             callbacks["execute_sql"].assert_not_awaited()
             callbacks["reset_password"].assert_not_awaited()
+
+    async def test_unknown_existing_role_flags_fail_closed(self):
+        callbacks = self.make_callbacks()
+        callbacks["inspect_role"].return_value = {
+            "exists": True, "can_login": False, "superuser": False,
+            "create_db": False, "create_role": None, "bypass_rls": False,
+            "memberships": [],
+        }
+        with self.assertRaises(NeonRuntimeRoleError):
+            await self.provision(callbacks)
+        callbacks["execute_sql"].assert_not_awaited()
+        callbacks["reset_password"].assert_not_awaited()
 
     async def test_unexpected_neon_reset_role_identity_fails_before_login(self):
         callbacks = self.make_callbacks()
