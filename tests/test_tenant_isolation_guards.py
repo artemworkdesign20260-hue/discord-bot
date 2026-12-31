@@ -138,6 +138,24 @@ class GeneratedTenantIsolationGuardTests(unittest.TestCase):
         self.assertNotIn("createrole", source)
         self.assertNotIn("bypassrls", source)
 
+    def test_tenant_migration_has_one_complete_transaction_and_no_trailing_fragments(self):
+        migration_path = (
+            Path(__file__).resolve().parents[1]
+            / "migrations"
+            / "20261231_grox_tenant_database_provisioning.sql"
+        )
+        migration = migration_path.read_text(encoding="utf-8")
+        self.assertEqual(
+            migration.count("CREATE TABLE IF NOT EXISTS public.grox_tenant_database_provisioning"),
+            1,
+        )
+        self.assertEqual(migration.count("COMMIT;"), 1)
+        self.assertEqual(migration.count("BEGIN;"), 1)
+        self.assertTrue(migration.rstrip().endswith("COMMIT;"))
+        self.assertNotIn("),\\n    render_service_id TEXT", migration)
+        self.assertNotIn("AND length(runtime_role_name)", migration)
+        self.assertNotIn("srv-[A-Za-z0-9-]{8,80}    attempt_count", migration)
+
     def test_tenant_provisioning_ledger_has_recovery_and_state_constraints(self):
         migration_path = (
             Path(__file__).resolve().parents[1]
