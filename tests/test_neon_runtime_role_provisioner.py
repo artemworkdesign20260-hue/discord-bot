@@ -186,6 +186,53 @@ class NeonRuntimeRoleProvisionerTests(IsolatedAsyncioTestCase):
         callbacks["get_connection_uri"].assert_not_awaited()
         callbacks["deliver_connection_uri"].assert_not_awaited()
 
+    async def test_retry_rotates_again_and_persists_new_operations_before_wait(self):
+        callbacks = self.make_callbacks()
+        first_id = OPERATION_ID
+        second_id = "22345678-1234-4234-8234-123456789abc"
+        callbacks["inspect_role"].return_value = {
+            "exists": True, "can_login": False, "superuser": False,
+            "create_db": False, "create_role": False, "bypass_rls": False,
+            "memberships": [],
+        }
+        callbacks["reset_password"].side_effect = [
+            {"role": {"name": ROLE_NAME}, "operations": [{"id": first_id}]},
+            {"role": {"name": ROLE_NAME}, "operations": [{"id": second_id}]},
+        ]
+        sequence = []
+        callbacks["persist_operation_ids"].side_effect = (
+            lambda **kwargs: sequence.append(("persist", kwargs["operation_ids"])) or True
+        )
+        wait_results = [TimeoutError("simulated worker interruption"), ("finished",)]
+
+        async def wait(**kwargs):
+            sequence.append(("wait", kwargs["operation_ids"]))
+            result = wait_results.pop(0)
+            if isinstance(result, Exception):
+                raise result
+            return result
+
+        callbacks["wait_for_operations"] = AsyncMock(side_effect=wait)
+        with self.assertRaises(NeonRuntimeRoleError):
+            await self.provision(callbacks)
+
+        # The first attempt leaves the role NOLOGIN. A fresh worker reconciles
+        # that state, rotates again, appends the new operation ID, then waits.
+        result = await self.provision(callbacks)
+        self.assertEqual(result.role_name, ROLE_NAME)
+        self.assertEqual(
+            sequence,
+            [
+                ("persist", (first_id,)),
+                ("wait", (first_id,)),
+                ("persist", (second_id,)),
+                ("wait", (second_id,)),
+            ],
+        )
+        self.assertEqual(callbacks["reset_password"].await_count, 2)
+        self.assertEqual(callbacks["persist_operation_ids"].await_count, 2)
+        self.assertEqual(callbacks["wait_for_operations"].await_count, 2)
+
     async def test_failed_database_smoke_test_disables_login_and_skips_delivery(self):
         callbacks = self.make_callbacks()
         callbacks["verify_connection"].return_value = False
