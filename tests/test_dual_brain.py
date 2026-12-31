@@ -167,6 +167,31 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("from helper import run", prompt)
             self.assertIn("definitions=[run]", prompt)
 
+    async def test_aggregate_review_rejects_more_than_twenty_issues_without_truncating(self):
+        calls = 0
+
+        async def fake_groq(prompt, max_output_tokens, return_metadata):
+            nonlocal calls
+            calls += 1
+            return {
+                "content": (
+                    '{"approved": false, "issues": '
+                    '["issue_' + str(calls * 2 - 1) + '", '
+                    '"issue_' + str(calls * 2) + '"]}'
+                )
+            }
+
+        with self.assertRaisesRegex(ValueError, "понад 20 унікальних проблем"):
+            await review_generated_project(
+                client_task="Review this generated project.",
+                files={"main.py": "x" * 50000},
+                bot2=False,
+                special_requirements="",
+                groq_request=fake_groq,
+            )
+        self.assertGreater(calls, 1)
+        self.assertLessEqual(calls, 15)
+
     async def test_project_wide_integration_review_can_reject_cross_file_issue(self):
         prompts = []
 
