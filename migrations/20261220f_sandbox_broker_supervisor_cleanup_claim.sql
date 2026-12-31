@@ -413,6 +413,30 @@ DECLARE
     function_record RECORD;
     grantee_record RECORD;
 BEGIN
+    IF (
+        SELECT count(*)
+        FROM pg_catalog.pg_proc procedure
+        JOIN pg_catalog.pg_namespace namespace
+          ON namespace.oid = procedure.pronamespace
+        WHERE namespace.nspname = 'public'
+          AND (
+              (procedure.proname = 'sandbox_broker_claim_cleanup'
+               AND pg_catalog.pg_get_function_identity_arguments(procedure.oid)
+                   = 'text, text, integer')
+              OR
+              (procedure.proname = 'sandbox_broker_heartbeat_cleanup'
+               AND pg_catalog.pg_get_function_identity_arguments(procedure.oid)
+                   = 'text, text, text, bigint, integer')
+              OR
+              (procedure.proname = 'sandbox_broker_schedule_cleanup_retry'
+               AND pg_catalog.pg_get_function_identity_arguments(procedure.oid)
+                   = 'text, text, text, bigint, timestamp with time zone, text')
+          )
+    ) <> 3 THEN
+        RAISE EXCEPTION
+            'expected exactly three dedicated broker cleanup functions before ACL hardening';
+    END IF;
+
     FOR function_record IN
         SELECT
             procedure.oid,
@@ -426,10 +450,18 @@ BEGIN
         JOIN pg_catalog.pg_roles supervisor
           ON supervisor.rolname = 'sandbox_broker_supervisor'
         WHERE namespace.nspname = 'public'
-          AND procedure.proname IN (
-              'sandbox_broker_claim_cleanup',
-              'sandbox_broker_heartbeat_cleanup',
-              'sandbox_broker_schedule_cleanup_retry'
+          AND (
+              (procedure.proname = 'sandbox_broker_claim_cleanup'
+               AND pg_catalog.pg_get_function_identity_arguments(procedure.oid)
+                   = 'text, text, integer')
+              OR
+              (procedure.proname = 'sandbox_broker_heartbeat_cleanup'
+               AND pg_catalog.pg_get_function_identity_arguments(procedure.oid)
+                   = 'text, text, text, bigint, integer')
+              OR
+              (procedure.proname = 'sandbox_broker_schedule_cleanup_retry'
+               AND pg_catalog.pg_get_function_identity_arguments(procedure.oid)
+                   = 'text, text, text, bigint, timestamp with time zone, text')
           )
     LOOP
         EXECUTE pg_catalog.format(
