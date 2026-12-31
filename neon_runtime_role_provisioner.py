@@ -33,10 +33,10 @@ VerifyConnection = Callable[[str], Awaitable[bool]]
 DeliverConnectionUri = Callable[[str], Awaitable[bool]]
 
 
-_IDENTIFIER = re.compile(r"[a-z][a-z0-9_]{0,62}\\Z")
+_IDENTIFIER = re.compile(r"[a-z][a-z0-9_]{0,62}\Z")
 _OPERATION_ID = re.compile(
     r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
-    r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\\Z"
+    r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\Z"
 )
 
 
