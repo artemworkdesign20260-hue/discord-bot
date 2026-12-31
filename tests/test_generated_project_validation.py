@@ -262,9 +262,9 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "def renamed_classification(text):",
         )
         files["main.py"] += (
-            "\\ndef unrelated():\\n"
-            "    def classify_lead(text):\\n"
-            "        return True\\n"
+            "\ndef unrelated():\n"
+            "    def classify_lead(text):\n"
+            "        return True\n"
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
         self.assertTrue(any("classify_lead()" in error for error in errors))
@@ -273,8 +273,8 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
             "    assert classify_lead('discord bot request')",
-            "    def hidden_assertions():\\n"
-            "        assert classify_lead('discord bot request')\\n"
+            "    def hidden_assertions():\n"
+            "        assert classify_lead('discord bot request')\n"
             "    pass",
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
@@ -284,8 +284,8 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
             "    test_lead_classification()",
-            "    def hidden_calls():\\n"
-            "        test_lead_classification()\\n",
+            "    def hidden_calls():\n"
+            "        test_lead_classification()\n",
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
         self.assertTrue(any("run_self_tests() має запускати всі перевірки" in error for error in errors))
