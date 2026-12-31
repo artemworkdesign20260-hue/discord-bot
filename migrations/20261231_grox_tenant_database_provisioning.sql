@@ -51,7 +51,9 @@ CREATE TABLE IF NOT EXISTS public.grox_tenant_database_provisioning (
     created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
     CHECK (tenant_key = neon_project_name),
-    CHECK (runtime_role_name IS NULL OR (runtime_role_name ~ '^[a-z][a-z0-9_]+    CHECK (
+    CHECK (runtime_role_name IS NULL OR (length(runtime_role_name) BETWEEN 1 AND 63 AND left(runtime_role_name, 1) >= 'a' AND left(runtime_role_name, 1) <= 'z' AND runtime_role_name = lower(runtime_role_name) AND runtime_role_name !~ '[^a-z0-9_]')),
+    CHECK (render_service_id IS NULL OR (length(render_service_id) BETWEEN 12 AND 84 AND left(render_service_id, 4) = 'srv-' AND substring(render_service_id, 5) !~ '[^A-Za-z0-9-]')),
+    CHECK (
         status <> 'creating' OR create_attempted_at IS NOT NULL
     ),
     CHECK (
