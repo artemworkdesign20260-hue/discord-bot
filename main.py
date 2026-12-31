@@ -21,7 +21,7 @@ from groq_retry import is_groq_tpm_limit_error, is_retryable_groq_error, parse_r
 from project_generation import generate_discord_project
 from gemini_provider import generate_gemini_text
 from dual_brain import review_generated_project
-from render_deploy import build_render_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key, RenderServiceCreationError, render_creation_outcome_uncertain, render_service_matches_request, render_recovery_identity_from_order, render_owner_id_from_response, render_recovery_payload_updates, select_render_service_candidate
+from render_deploy import build_render_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key, RenderServiceCreationError, render_creation_outcome_uncertain, render_service_matches_request, render_recovery_identity_from_order, render_owner_id_from_response, render_recovery_payload_updates, select_render_service_candidate, render_service_page_cursor
 from grox_platform import detect_bot_platform, is_website_project
 from order_limits import reserve_order_slot, release_order_slot
 from discord_invite_permissions import infer_invite_permissions
@@ -6221,20 +6221,42 @@ async def reconcile_render_service(
     branch: str,
     root_dir: str,
 ) -> dict | None:
-    """Find one exact Render service after an ambiguous create response; never create."""
-    async with session.get(
-        f"{api_url}/services",
-        headers=headers,
-        params={"name": service_name, "ownerId": owner_id, "limit": 100},
-    ) as response:
-        if response.status != 200:
-            raise RuntimeError(f"Render reconciliation list returned HTTP {response.status}.")
-        listed = await response.json()
+    """Find one exact Render service across bounded pages; never create."""
+    max_pages = 5
+    cursor = None
+    seen_cursors: set[str] = set()
+    listed_all: list[dict] = []
+    exhausted = False
 
-    if not isinstance(listed, list):
-        raise RuntimeError("Render reconciliation list returned an unexpected payload.")
+    for page_number in range(max_pages):
+        params = {"name": service_name, "ownerId": owner_id, "limit": 100}
+        if cursor is not None:
+            params["cursor"] = cursor
+        async with session.get(
+            f"{api_url}/services",
+            headers=headers,
+            params=params,
+        ) as response:
+            if response.status != 200:
+                raise RuntimeError(
+                    f"Render reconciliation list returned HTTP {response.status}."
+                )
+            page = await response.json()
 
-    candidate = select_render_service_candidate(listed, service_name)
+        next_cursor = render_service_page_cursor(page, seen_cursors)
+        listed_all.extend(page)
+        if next_cursor is None:
+            exhausted = True
+            break
+        seen_cursors.add(next_cursor)
+        cursor = next_cursor
+
+    if not exhausted:
+        raise RuntimeError(
+            "Render reconciliation exceeded the bounded service-list page limit."
+        )
+
+    candidate = select_render_service_candidate(listed_all, service_name)
     if candidate is None:
         return None
 
@@ -6247,7 +6269,9 @@ async def reconcile_render_service(
         headers=headers,
     ) as response:
         if response.status != 200:
-            raise RuntimeError(f"Render reconciliation detail returned HTTP {response.status}.")
+            raise RuntimeError(
+                f"Render reconciliation detail returned HTTP {response.status}."
+            )
         service = await response.json()
 
     if not render_service_matches_request(
@@ -6258,7 +6282,9 @@ async def reconcile_render_service(
         branch=branch,
         root_dir=root_dir,
     ):
-        raise RuntimeError("Render reconciliation candidate did not match the complete deployment identity.")
+        raise RuntimeError(
+            "Render reconciliation candidate did not match the complete deployment identity."
+        )
 
     return normalize_render_service_response(service, service_name)
 
