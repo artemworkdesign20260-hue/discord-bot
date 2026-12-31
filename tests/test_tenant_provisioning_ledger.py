@@ -1,3 +1,4 @@
+import json
 import unittest
 import uuid
 
@@ -334,7 +335,7 @@ class TenantProvisioningLedgerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("SELECT DISTINCT value", query)
         self.assertIn("COUNT(DISTINCT value)", query)
         self.assertIn("<= 20", query)
-        self.assertEqual(args[2], '["' + second_id + '","' + first_id + '"]')
+        self.assertEqual(json.loads(args[2]), [second_id, first_id])
 
     async def test_credential_operation_ids_are_bounded_and_stale_lease_is_rejected(self):
         connection = FakeConnection([None])
