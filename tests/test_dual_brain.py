@@ -131,6 +131,46 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Worker.start -> Worker.prepare", context)
         self.assertIn("Worker.prepare -> Worker.finish", context)
 
+    async def test_review_chunk_budget_rejects_oversized_project_before_calling_groq(self):
+        from unittest.mock import patch
+
+        calls = 0
+
+        async def fake_groq(prompt, max_output_tokens, return_metadata):
+            nonlocal calls
+            calls += 1
+            return {"content": '{"approved": true, "issues": []}'}
+
+        with patch("dual_brain.MAX_REVIEW_REQUESTS_PER_PROJECT", 1):
+            with self.assertRaisesRegex(ValueError, "ліміт фрагментів"):
+                await review_generated_project(
+                    client_task="Create a Discord bot.",
+                    files={"main.py": "x" * 6000},
+                    bot2=False,
+                    special_requirements="",
+                    groq_request=fake_groq,
+                )
+        self.assertEqual(calls, 0)
+
+    async def test_review_total_deadline_cancels_stalled_groq_request(self):
+        import asyncio
+        from unittest.mock import patch
+
+        async def stalled_groq(prompt, max_output_tokens, return_metadata):
+            await asyncio.sleep(0.1)
+            return {"content": '{"approved": true, "issues": []}'}
+
+        with patch("dual_brain.REVIEW_PROJECT_DEADLINE_SECONDS", 0.01):
+            with self.assertRaises(TimeoutError):
+                await review_generated_project(
+                    client_task="Create a Discord bot.",
+                    files={"main.py": "import discord\\n"},
+                    bot2=False,
+                    special_requirements="",
+                    groq_request=stalled_groq,
+                )
+
+
     async def test_truncated_but_valid_json_review_is_rejected(self):
         async def fake_groq(prompt, max_output_tokens, return_metadata):
             return {
