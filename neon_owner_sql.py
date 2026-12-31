@@ -128,7 +128,7 @@ class NeonOwnerSqlSession:
                                 current_setting('grox.bootstrap.role_name'),
                                 current_setting('grox.bootstrap.password')
                             );
-                        END
+                        END;
                         $grox_bootstrap$
                         """
                     )
