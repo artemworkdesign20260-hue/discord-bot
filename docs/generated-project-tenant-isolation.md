@@ -121,6 +121,15 @@ A host-pinned HTTP adapter, `render_tenant_http.py`, now supplies the default Re
 
 The deploy stage can now use these default HTTP adapters without a caller-supplied request/health callback. It still requires the caller to supply the Render API key and expected Discord bot ID and remains intentionally unwired to `main.py` until the tenant database migration, provisioning callbacks, and order-flow integration are approved and available.
 
+
+### Crash recovery after a Render deploy intent
+
+The Render deployment ledger now persists `render_deploy_intended_commit_sha` atomically with `render_deploy_attempted_at`, before the one allowed deploy POST. Database constraints require the timestamp and intended full commit SHA to be present together, require any persisted deploy commit to equal the intended commit, and keep the final `ready` state gated on the complete deploy identity.
+
+If a worker restarts after the intent was committed but before the deploy ID was persisted, the next lease owner performs read-only recovery against the exact service's Render deploy list using the persisted intent timestamp and intended commit. It verifies API trigger type, commit SHA, deploy creation time, and deploy ID. The list is paginated with a maximum of three 100-item pages; repeated/missing cursors, a full final page, zero matches, or multiple matches fail closed into manual reconciliation. Recovery never sends a second deploy POST. A uniquely verified deploy ID is persisted under the current lease before normal deploy polling and the exact bot/guild health check resume.
+
+The immutable intended commit prevents a later worker invocation from silently changing the commit associated with an already-recorded deploy intent. This recovery path is covered by tests for exact matches, no/multiple matches, wrong commits, pre-intent deploys, pagination, cursor repetition, page-bound exhaustion, and changed commit input.
+
 ## Release gates
 
 - [ ] Per-tenant database provisioner is implemented and idempotent.
