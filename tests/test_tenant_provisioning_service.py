@@ -382,8 +382,8 @@ class TenantProvisioningServiceTests(unittest.IsolatedAsyncioTestCase):
                 project_name=TENANT_NAME,
                 org_id=ORG_ID,
                 region_id=REGION_ID,
-                branch_id=None,
-                operation_ids=(),
+                branch_id="branch-main",
+                operation_ids=("12345678-1234-4234-8234-123456789abc",),
                 created=False,
             )
         )
@@ -409,6 +409,72 @@ class TenantProvisioningServiceTests(unittest.IsolatedAsyncioTestCase):
         persist.assert_awaited_once()
         self.assertEqual(outcome.status, "lease_lost")
 
+
+    async def test_project_found_after_create_intent_without_operation_ids_requires_reconciliation(self):
+        pool = FakePool()
+        provisioner = make_provisioner()
+        provisioner.provision_project = AsyncMock(return_value=NeonTenantProject(
+            project_id="project-921", project_name=TENANT_NAME, org_id=ORG_ID,
+            region_id=REGION_ID, branch_id="branch-main", operation_ids=(),
+            created=False,
+        ))
+        claim = {
+            "lease_token": uuid.uuid4(),
+            "attempt_count": 4,
+            "create_attempted_at": object(),
+            "neon_operation_ids": [],
+        }
+        with (
+            patch("tenant_provisioning_service.ensure_tenant_record", new=AsyncMock()),
+            patch("tenant_provisioning_service.claim_tenant_lease", new=AsyncMock(return_value=claim)),
+            patch("tenant_provisioning_service.mark_tenant_reconciliation_required", new=AsyncMock(return_value=True)) as reconcile,
+            patch("tenant_provisioning_service.mark_tenant_project_created", new=AsyncMock()) as persist_project,
+            patch("tenant_provisioning_service.persist_tenant_operation_ids", new=AsyncMock()) as persist_ops,
+            patch("tenant_provisioning_service.release_tenant_lease", new=AsyncMock(return_value=True)) as release,
+        ):
+            outcome = await provision_tenant_neon_project(
+                pool, provisioner, order_id=ORDER_ID,
+                tenant_project_name=TENANT_NAME, neon_org_id=ORG_ID,
+                neon_region_id=REGION_ID,
+            )
+        self.assertEqual(outcome.status, "needs_reconciliation")
+        reconcile.assert_awaited_once()
+        persist_project.assert_not_awaited()
+        persist_ops.assert_not_awaited()
+        provisioner.wait_for_operations.assert_not_awaited()
+        release.assert_awaited_once()
+
+    async def test_newly_created_project_without_operation_ids_requires_reconciliation(self):
+        pool = FakePool()
+        provisioner = make_provisioner()
+        provisioner.provision_project = AsyncMock(return_value=NeonTenantProject(
+            project_id="project-921", project_name=TENANT_NAME, org_id=ORG_ID,
+            region_id=REGION_ID, branch_id="branch-main", operation_ids=(),
+            created=True,
+        ))
+        claim = {
+            "lease_token": uuid.uuid4(),
+            "attempt_count": 1,
+            "create_attempted_at": None,
+            "neon_operation_ids": [],
+        }
+        with (
+            patch("tenant_provisioning_service.ensure_tenant_record", new=AsyncMock()),
+            patch("tenant_provisioning_service.claim_tenant_lease", new=AsyncMock(return_value=claim)),
+            patch("tenant_provisioning_service.mark_tenant_create_intent", new=AsyncMock(return_value=True)),
+            patch("tenant_provisioning_service.mark_tenant_reconciliation_required", new=AsyncMock(return_value=True)) as reconcile,
+            patch("tenant_provisioning_service.mark_tenant_project_created", new=AsyncMock()) as persist_project,
+            patch("tenant_provisioning_service.release_tenant_lease", new=AsyncMock(return_value=True)) as release,
+        ):
+            outcome = await provision_tenant_neon_project(
+                pool, provisioner, order_id=ORDER_ID,
+                tenant_project_name=TENANT_NAME, neon_org_id=ORG_ID,
+                neon_region_id=REGION_ID,
+            )
+        self.assertEqual(outcome.status, "needs_reconciliation")
+        reconcile.assert_awaited_once()
+        persist_project.assert_not_awaited()
+        release.assert_awaited_once()
 
     async def test_service_persists_operation_ids_and_waits_before_project_created(self):
         pool = FakePool()
