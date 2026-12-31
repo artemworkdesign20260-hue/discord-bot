@@ -64,6 +64,25 @@ BEGIN
 END;
 $roles$;
 
+-- Refuse a pre-existing owner role that has members: any member could
+-- SET ROLE and inherit the SECURITY DEFINER function owner's table rights.
+DO $owner_membership$
+BEGIN
+    IF EXISTS (
+        SELECT 1
+        FROM pg_catalog.pg_auth_members membership
+        WHERE membership.roleid = (
+            SELECT role.oid
+            FROM pg_catalog.pg_roles role
+            WHERE role.rolname = 'sandbox_broker_cleanup_owner'
+        )
+    ) THEN
+        RAISE EXCEPTION
+            'sandbox_broker_cleanup_owner must have no role members';
+    END IF;
+END;
+$owner_membership$;
+
 ALTER ROLE sandbox_broker_cleanup_owner
     NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 
