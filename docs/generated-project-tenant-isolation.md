@@ -1,6 +1,6 @@
 # Generated-project tenant isolation
 
-Status: design requirements; not yet implemented.  
+Status: protective fail-closed gates implemented; per-tenant provisioning remains unimplemented.  
 Reviewed against the Grox code on 2026-12-31.
 
 ## Current blockers
@@ -24,11 +24,22 @@ Earlier versions passed `GROX_BUILDER_GROQ_API_KEY` to generated services as `GR
 
 ## Neon account and plan prerequisite
 
-Neon's current AI Agent integration guide describes project-per-tenant provisioning and explicitly lists enrollment in the Neon Agent Plan as a prerequisite. It expects separate Free and Paid organizations and organization API keys for their respective provisioning flows. Do not assume an ordinary Free Neon account is entitled to this sponsored multi-tenant model. Before enabling automatic project creation, verify the account's plan, organization IDs, project limits, quotas, storage billing, and cleanup policy. See https://neon.com/docs/guides/ai-agent-integration.
+There are two distinct deployment paths; do not conflate them:
+
+- **Small pilot on a standard Neon plan:** Neon documents project-per-app/per-tenant isolation as a supported pattern. Its current plan documentation lists a 100-project cap for Free and Launch organizations, 1,000 for Scale, and Free allowances including 100 CU-hours and 1 GB Postgres storage per project. This can support a deliberately capped pilot, subject to the actual account quota and billing limits. It does not provide the sponsored free-user organization or platform-scale Agent Plan benefits.
+- **Platform-scale AI-agent integration:** Neon’s AI Agent integration guide requires enrollment in the Agent Plan and uses separate sponsored Free and paid organizations with organization API keys. The current Agent Plan application page says applicants need an active Scale plan and a credit card on file, followed by Neon approval. Do not assume the connected Free organization has this entitlement.
+
+For Grox, the connected Neon organization is currently on the standard Free plan and contains one project (Grox). That leaves a theoretical project-count ceiling under the published Free plan, not a guarantee of available compute/storage budget or Agent Plan access. Before enabling automated provisioning, verify current quotas, billing, rate limits, API-key ownership, project cleanup, and a hard per-tenant spend cap. References: https://neon.com/docs/introduction/plans, https://neon.com/docs/guides/ai-agent-integration, https://neon.com/programs/agents.
 
 The Grox deployment path now fails closed for Bot 2 because no verified per-order Neon provisioner exists. The legacy shared `BOT2_DATABASE_URL` is no longer read or forwarded. This intentionally blocks new Bot 2 deployments rather than falsely claiming tenant isolation.
 
 Projects whose generated code reads `GROQ_API_KEY` also fail closed before Discord-token reservation. The shared builder key is no longer forwarded, and the Render environment allowlist rejects `GROQ_API_KEY` until a tenant-authenticated proxy or secure per-owner credential flow is implemented.
+
+### Pilot provisioning constraints
+
+A capped Free-plan pilot may be technically possible without the Agent Plan, but the platform must enforce the standard plan's project, storage, compute, and egress quotas and stop provisioning before limits are reached. Do not treat the advertised 100-project ceiling as 100 free production tenants with unlimited runtime. For the current Grox organization, the management API reports one existing project; no tenant project has been created during this audit.
+
+The deployed Grox control plane cannot use ChatGPT's connected Neon session as its own API credential. A separate Neon API key must be provisioned by the account owner and stored only as a control-plane secret in Render. It must never enter generated Render environment variables. The first implementation should require explicit configuration of the Neon organization ID and a restricted provisioning workflow, verify the API key is scoped to the intended organization, enforce project quotas, and persist non-secret resource identity before any Render deployment.
 
 ## Required target architecture
 
