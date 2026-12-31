@@ -98,6 +98,10 @@ This base migration is schema groundwork only. The subsequent `20261220g_sandbox
 
 
 
+## Missing immutable artifact retrieval contract
+
+The current enqueue SQL stores `artifact_ref` as the literal `sha256:<digest>`; it is not an object-storage key, signed download reference, or retrievable artifact location. The schema contains no artifact bucket/object locator, and no artifact upload/download adapter or storage lifecycle is implemented. Therefore a supervisor cannot currently retrieve the source archive from a job row, even though the design requires it to download and verify the digest. Do not interpret the digest marker as an artifact location, and do not add arbitrary user-controlled URLs as a workaround: that would create an SSRF and cross-tenant access boundary. Before a broker can run, implement a private immutable artifact store and a tenant-scoped opaque object key, with the trusted authenticated API binding that key to the verified tenant and digest. The supervisor must fetch only through that private storage interface, verify the bytes against SHA-256, and never follow arbitrary URLs supplied by a job. Add cross-tenant and malicious-reference negative tests before enabling the path.
+
 ## Incomplete broker job lifecycle
 
 The current SQL API migration exposes only enqueue, claim, and heartbeat. It does not yet expose a fenced completion/failure/finalization operation, cancellation, or a recovery operation that quarantines an expired `RUNNING` job and coordinates disposable-worker destruction before any retry. Consequently, a supervisor crash or lost worker lease can leave a job in `RUNNING`; the current claim function does not reclaim that state. Do not treat this schema/API subset as a functioning job queue, and do not retry an expired execution merely by changing its state to `QUEUED`: the previous worker must first be positively destroyed or reconciled. These lifecycle operations and supervisor-crash tests are acceptance blockers for a real broker.
