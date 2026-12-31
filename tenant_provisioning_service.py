@@ -94,10 +94,6 @@ async def provision_tenant_runtime_credentials(
                         "CREDENTIAL_RESET_OUTCOME_UNKNOWN", "CREDENTIAL_RESET_INTENT_PENDING"
                     }
                 )
-                or (
-                    ledger_row.get("credential_reset_attempted_at") is not None
-                    and ledger_row.get("status") not in {"credential_ready", "ready"}
-                )
             ):
                 return TenantCredentialProvisioningOutcome(
                     status="needs_reconciliation",
