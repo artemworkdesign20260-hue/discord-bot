@@ -1,0 +1,127 @@
+from unittest import IsolatedAsyncioTestCase
+from unittest.mock import AsyncMock
+
+from neon_runtime_role_provisioner import (
+    NeonRuntimeRoleError,
+    provision_neon_runtime_role,
+)
+
+
+PROJECT_ID = "project-921"
+BRANCH_ID = "br-main-123456"
+ROLE_NAME = "grox_runtime_921"
+DATABASE_NAME = "neondb"
+OPERATION_ID = "12345678-1234-4234-8234-123456789abc"
+URI = (
+    "postgresql://grox_runtime_921:temporary-secret@"
+    "ep-example.us-east-2.aws.neon.tech/neondb?sslmode=require"
+)
+
+
+class NeonRuntimeRoleProvisionerTests(IsolatedAsyncioTestCase):
+    def make_callbacks(self):
+        execute_sql = AsyncMock()
+        reset_password = AsyncMock(return_value={
+            "role": {"name": ROLE_NAME},
+            "operations": [{"id": OPERATION_ID}],
+        })
+        wait_for_operations = AsyncMock(return_value=("finished",))
+        get_connection_uri = AsyncMock(return_value=URI)
+        verify_connection = AsyncMock(return_value=True)
+        deliver_connection_uri = AsyncMock(return_value=True)
+        callbacks = {
+            "execute_sql": execute_sql,
+            "reset_password": reset_password,
+            "wait_for_operations": wait_for_operations,
+            "get_connection_uri": get_connection_uri,
+            "verify_connection": verify_connection,
+            "deliver_connection_uri": deliver_connection_uri,
+        }
+        return callbacks
+
+    async def provision(self, callbacks, **overrides):
+        args = {
+            "project_id": PROJECT_ID,
+            "branch_id": BRANCH_ID,
+            "database_name": DATABASE_NAME,
+            "schema_name": "public",
+            "database_owner_role": "neondb_owner",
+            "role_name": ROLE_NAME,
+            **callbacks,
+            **overrides,
+        }
+        return await provision_neon_runtime_role(**args)
+
+    async def test_success_scopes_role_and_delivers_only_after_smoke_test(self):
+        callbacks = self.make_callbacks()
+        result = await self.provision(callbacks)
+
+        self.assertEqual(result.role_name, ROLE_NAME)
+        self.assertEqual(result.branch_id, BRANCH_ID)
+        self.assertEqual(result.database_name, DATABASE_NAME)
+        self.assertFalse(hasattr(result, "password"))
+        self.assertFalse(hasattr(result, "connection_uri"))
+
+        sql = [call.args[0] for call in callbacks["execute_sql"].await_args_list]
+        self.assertIn('CREATE ROLE "grox_runtime_921" NOLOGIN PASSWORD ', sql[0])
+        self.assertIn("GRANT CONNECT ON DATABASE", sql[1])
+        self.assertIn("GRANT USAGE ON SCHEMA", sql[2])
+        self.assertIn("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES", sql[3])
+        self.assertIn("GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES", sql[4])
+        self.assertIn("ALTER DEFAULT PRIVILEGES FOR ROLE", sql[5])
+        self.assertIn("ALTER DEFAULT PRIVILEGES FOR ROLE", sql[6])
+        self.assertEqual(sql[7], 'ALTER ROLE "grox_runtime_921" LOGIN')
+
+        callbacks["wait_for_operations"].assert_awaited_once_with(
+            project_id=PROJECT_ID, operation_ids=(OPERATION_ID,)
+        )
+        callbacks["verify_connection"].assert_awaited_once_with(URI)
+        callbacks["deliver_connection_uri"].assert_awaited_once_with(URI)
+
+    async def test_rejects_role_identifier_injection_before_any_callback(self):
+        callbacks = self.make_callbacks()
+        with self.assertRaises(ValueError):
+            await self.provision(callbacks, role_name='app"; DROP ROLE neondb_owner;--')
+        callbacks["execute_sql"].assert_not_awaited()
+        callbacks["reset_password"].assert_not_awaited()
+
+    async def test_invalid_operation_id_fails_closed_before_login(self):
+        callbacks = self.make_callbacks()
+        callbacks["reset_password"].return_value = {
+            "operations": [{"id": "not-a-uuid"}]
+        }
+        with self.assertRaises(NeonRuntimeRoleError):
+            await self.provision(callbacks)
+        sql = [call.args[0] for call in callbacks["execute_sql"].await_args_list]
+        self.assertFalse(any(statement.endswith(" LOGIN") for statement in sql))
+        callbacks["get_connection_uri"].assert_not_awaited()
+        callbacks["deliver_connection_uri"].assert_not_awaited()
+
+    async def test_failed_database_smoke_test_disables_login_and_skips_delivery(self):
+        callbacks = self.make_callbacks()
+        callbacks["verify_connection"].return_value = False
+        with self.assertRaises(NeonRuntimeRoleError):
+            await self.provision(callbacks)
+        sql = [call.args[0] for call in callbacks["execute_sql"].await_args_list]
+        self.assertEqual(sql[-1], 'ALTER ROLE "grox_runtime_921" NOLOGIN')
+        callbacks["deliver_connection_uri"].assert_not_awaited()
+
+    async def test_failed_render_delivery_disables_login(self):
+        callbacks = self.make_callbacks()
+        callbacks["deliver_connection_uri"].return_value = False
+        with self.assertRaises(NeonRuntimeRoleError):
+            await self.provision(callbacks)
+        sql = [call.args[0] for call in callbacks["execute_sql"].await_args_list]
+        self.assertEqual(sql[-1], 'ALTER ROLE "grox_runtime_921" NOLOGIN')
+
+    async def test_wrong_connection_identity_disables_login(self):
+        callbacks = self.make_callbacks()
+        callbacks["get_connection_uri"].return_value = (
+            "postgresql://neondb_owner:secret@ep-example.neon.tech/neondb"
+        )
+        with self.assertRaises(NeonRuntimeRoleError):
+            await self.provision(callbacks)
+        sql = [call.args[0] for call in callbacks["execute_sql"].await_args_list]
+        self.assertEqual(sql[-1], 'ALTER ROLE "grox_runtime_921" NOLOGIN')
+        callbacks["verify_connection"].assert_not_awaited()
+        callbacks["deliver_connection_uri"].assert_not_awaited()
