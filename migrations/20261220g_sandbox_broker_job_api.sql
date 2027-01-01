@@ -207,6 +207,24 @@ BEGIN
             USING ERRCODE = '22023';
     END IF;
 
+    -- An expired execution lease does not prove that the old worker stopped.
+    -- Quarantine it, clear its database lease, and never requeue it automatically.
+    -- A stale worker is then fenced out by both state and cleared lease identity.
+    UPDATE public.sandbox_broker_jobs
+    SET state = 'NEEDS_RECONCILIATION',
+        lease_owner = NULL,
+        lease_token_hash = NULL,
+        lease_expires_at = NULL,
+        lease_deadline_at = NULL,
+        revision = revision + 1,
+        last_error_code = 'EXECUTION_LEASE_EXPIRED_REQUIRES_RECONCILIATION',
+        updated_at = clock_timestamp()
+    WHERE state = 'RUNNING'
+      AND (
+          lease_expires_at <= clock_timestamp()
+          OR lease_deadline_at <= clock_timestamp()
+      );
+
     UPDATE public.sandbox_broker_jobs
     SET state = 'TIMED_OUT',
         result_status = 'TIMED_OUT',
