@@ -209,12 +209,34 @@ class SandboxBrokerCleanupPostgresTests(unittest.IsolatedAsyncioTestCase):
                     'sandbox_broker_worker',
                     'public.sandbox_broker_record_outcome(text,text,text,bigint,text,text,boolean,boolean,boolean)',
                     'EXECUTE'
-                ) AS worker_can_record
+                ) AS worker_can_record,
+                EXISTS (
+                    SELECT 1
+                    FROM pg_catalog.pg_proc procedure
+                    CROSS JOIN LATERAL pg_catalog.aclexplode(
+                        COALESCE(
+                            procedure.proacl,
+                            pg_catalog.acldefault('f', procedure.proowner)
+                        )
+                    ) privilege
+                    WHERE procedure.oid = to_regprocedure(
+                        'public.sandbox_broker_record_outcome(text,text,text,bigint,text,text,boolean,boolean,boolean)'
+                    )
+                      AND (
+                          privilege.grantee = 0
+                          OR privilege.grantee NOT IN (
+                              procedure.proowner,
+                              (SELECT oid FROM pg_catalog.pg_roles
+                               WHERE rolname = 'sandbox_broker_supervisor')
+                          )
+                          OR privilege.is_grantable
+                      )
+                ) AS unexpected_function_grants
             """
         )
         self.assertEqual(
             tuple(privileges.values()),
-            (True, False, False, False, False, True, False, False),
+            (True, False, False, False, False, True, False, False, False),
         )
 
     async def test_passed_outcome_requires_authenticated_worker_receipt(self):
