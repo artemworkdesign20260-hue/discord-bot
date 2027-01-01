@@ -16,7 +16,10 @@ class SandboxBrokerWorkerAssignmentMigrationTests(unittest.TestCase):
         cls.sql = MIGRATION.read_text(encoding="utf-8")
 
     def test_migration_is_atomic_and_refuses_production_schema_shortcuts(self):
-        lines = [line.strip() for line in self.sql.splitlines() if line.strip()]
+        lines = [
+            line.strip() for line in self.sql.splitlines()
+            if line.strip() and not line.lstrip().startswith("--")
+        ]
         self.assertEqual(lines[0], "BEGIN;")
         self.assertEqual(lines[-1], "COMMIT;")
         self.assertIn("dedicated sandbox_broker_jobs base table is required", self.sql)
