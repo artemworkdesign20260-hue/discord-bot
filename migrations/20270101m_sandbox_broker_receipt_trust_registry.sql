@@ -191,6 +191,16 @@ BEGIN
             USING ERRCODE = '22023';
     END IF;
 
+    IF (
+        SELECT
+            count(*) FILTER (WHERE item.value->>'purpose' = 'worker-result'),
+            count(*) FILTER (WHERE item.value->>'purpose' = 'provider-cleanup')
+        FROM jsonb_array_elements(p_entries) AS item(value)
+    ) <> (1, 1) THEN
+        RAISE EXCEPTION 'exactly one Worker receipt and one provider receipt are required'
+            USING ERRCODE = '22023';
+    END IF;
+
     -- Keep opportunistic cleanup bounded. This delete remains committed even
     -- when the nested insert block returns false for a replay.
     WITH expired AS (
