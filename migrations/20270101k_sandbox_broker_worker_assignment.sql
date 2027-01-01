@@ -150,6 +150,57 @@ GRANT EXECUTE ON FUNCTION public.sandbox_broker_assign_worker(TEXT, TEXT, TEXT, 
     TO sandbox_broker_supervisor;
 GRANT USAGE ON SCHEMA public TO sandbox_broker_supervisor;
 
+-- CREATE OR REPLACE preserves old ACLs. Remove every stale grantee except
+-- the dedicated NOLOGIN owner and the supervisor service role.
+REVOKE ALL ON FUNCTION public.sandbox_broker_assign_worker(TEXT, TEXT, TEXT, BIGINT, TEXT, TEXT)
+    FROM PUBLIC CASCADE;
+DO $function_acl_hardening$
+DECLARE
+    assignment_oid OID;
+    owner_oid OID;
+    supervisor_oid OID;
+    grantee_record RECORD;
+BEGIN
+    SELECT procedure.oid, procedure.proowner, supervisor.oid
+    INTO assignment_oid, owner_oid, supervisor_oid
+    FROM pg_catalog.pg_proc procedure
+    JOIN pg_catalog.pg_namespace namespace
+      ON namespace.oid = procedure.pronamespace
+    JOIN pg_catalog.pg_roles supervisor
+      ON supervisor.rolname = 'sandbox_broker_supervisor'
+    WHERE namespace.nspname = 'public'
+      AND procedure.proname = 'sandbox_broker_assign_worker'
+      AND pg_catalog.oidvectortypes(procedure.proargtypes)
+          = 'text, text, text, bigint, text, text';
+
+    IF assignment_oid IS NULL THEN
+        RAISE EXCEPTION 'expected broker worker assignment function is missing';
+    END IF;
+
+    FOR grantee_record IN
+        SELECT DISTINCT role.rolname
+        FROM pg_catalog.pg_proc procedure
+        CROSS JOIN LATERAL pg_catalog.aclexplode(
+            COALESCE(
+                procedure.proacl,
+                pg_catalog.acldefault('f', procedure.proowner)
+            )
+        ) privilege
+        JOIN pg_catalog.pg_roles role ON role.oid = privilege.grantee
+        WHERE procedure.oid = assignment_oid
+          AND privilege.grantee NOT IN (owner_oid, supervisor_oid)
+    LOOP
+        EXECUTE pg_catalog.format(
+            'REVOKE ALL ON FUNCTION public.sandbox_broker_assign_worker(TEXT, TEXT, TEXT, BIGINT, TEXT, TEXT) FROM %I CASCADE',
+            grantee_record.rolname
+        );
+    END LOOP;
+
+    EXECUTE 'REVOKE GRANT OPTION FOR EXECUTE ON FUNCTION public.sandbox_broker_assign_worker(TEXT, TEXT, TEXT, BIGINT, TEXT, TEXT) FROM sandbox_broker_supervisor CASCADE';
+    EXECUTE 'GRANT EXECUTE ON FUNCTION public.sandbox_broker_assign_worker(TEXT, TEXT, TEXT, BIGINT, TEXT, TEXT) TO sandbox_broker_supervisor';
+END;
+$function_acl_hardening$;
+
 REVOKE CREATE ON SCHEMA public FROM sandbox_broker_assignment_owner;
 REVOKE sandbox_broker_assignment_owner FROM CURRENT_USER;
 COMMIT;
