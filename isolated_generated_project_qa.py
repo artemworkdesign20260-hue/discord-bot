@@ -41,9 +41,18 @@ def artifact_sha256(files: dict[str, str]) -> str:
     seen_paths: set[str] = set()
     total_bytes = 0
     for path, content in sorted(entries, key=lambda item: item[0]):
+        if not isinstance(path, str):
+            raise ValueError("Generated project artifact contains an invalid path or file.")
+        try:
+            path_bytes = path.encode("utf-8")
+        except UnicodeEncodeError as error:
+            raise ValueError(
+                "Generated project artifact contains invalid Unicode text."
+            ) from error
+        if len(path_bytes) > MAX_ARTIFACT_PATH_BYTES:
+            raise ValueError("Generated project artifact contains an overlong path.")
         if (
-            not isinstance(path, str)
-            or not path
+            not path
             or path.startswith("/")
             or "\\" in path
             or ":" in path
@@ -80,14 +89,11 @@ def artifact_sha256(files: dict[str, str]) -> str:
             raise ValueError("Generated project artifact contains a file/directory conflict.")
         seen_paths.add(canonical_path)
         try:
-            path_bytes = path.encode("utf-8")
             content_bytes = content.encode("utf-8")
         except UnicodeEncodeError as error:
             raise ValueError(
                 "Generated project artifact contains invalid Unicode text."
             ) from error
-        if len(path_bytes) > MAX_ARTIFACT_PATH_BYTES:
-            raise ValueError("Generated project artifact contains an overlong path.")
         if len(content_bytes) > MAX_ARTIFACT_FILE_BYTES:
             raise ValueError("Generated project artifact contains an oversized file.")
         total_bytes += len(path_bytes) + len(content_bytes)
