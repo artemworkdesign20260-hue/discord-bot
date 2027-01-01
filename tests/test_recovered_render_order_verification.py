@@ -48,7 +48,9 @@ class FakeConnection:
 
     async def fetchval(self, query):
         self.max_query = query
-        return max((row["order_id"] for row in self.rows), default=None)
+        maximum = max((row["order_id"] for row in self.rows), default=None)
+        self.rows.extend(getattr(self, "rows_after_snapshot", []))
+        return maximum
 
     async def fetch(self, query, last_order_id, max_order_id):
         self.fetch_query = query
@@ -216,9 +218,9 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(calls[0][1]["health_path"], "/health")
 
-    async def test_verification_paginates_beyond_first_hundred_pending_rows(self):
+    async def test_verification_paginates_all_pages_and_honors_snapshot_bound(self):
         rows = []
-        for order_id in range(1, 102):
+        for order_id in range(1, 206):
             row = valid_row()
             row["order_id"] = order_id
             row["payload"]["order_id"] = order_id
@@ -227,12 +229,25 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
             rows.append(row)
 
         function, pool, _bot, calls, _notifications = self.make_namespace(rows)
+        late_row = valid_row()
+        late_row["order_id"] = 206
+        late_row["payload"]["order_id"] = 206
+        pool.connection.rows_after_snapshot = [late_row]
 
         await function()
 
-        self.assertEqual(pool.connection.fetch_pages, [(0, 101), (100, 101)])
-        self.assertEqual(len(calls), 1)
-        self.assertEqual(calls[0][0], "https://generated.example.onrender.com")
+        self.assertEqual(
+            pool.connection.fetch_pages,
+            [(0, 205), (100, 205), (200, 205)],
+        )
+        self.assertEqual(len(calls), 105)
+        self.assertTrue(all(
+            call[0] == "https://generated.example.onrender.com"
+            for call in calls
+        ))
+        self.assertNotIn(206, [
+            order_id for _query, order_id in pool.connection.executed
+        ])
 
     async def test_does_not_complete_if_order_status_changed_concurrently(self):
         function, pool, _bot, _calls, notifications = self.make_namespace(
