@@ -20,14 +20,19 @@ BEGIN
     -- owner-role membership from CURRENT_USER. A later migration must run as
     -- the table owner, a member of that owner role, or a database superuser;
     -- otherwise CREATE TRIGGER would fail after partial DDL on some hosts.
+    -- Membership with SET ROLE capability is not enough: this migration
+    -- does not issue SET ROLE, so the owner privileges must be immediately
+    -- available to CURRENT_USER. Also allow the owner role itself and
+    -- superusers. The registry migration prohibits other memberships.
     IF NOT EXISTS (
         SELECT 1 FROM pg_catalog.pg_roles
-        WHERE rolname = CURRENT_USER AND rolsuper
+        WHERE rolname = CURRENT_USER
+          AND (rolsuper OR rolname = 'sandbox_broker_receipt_owner')
     ) AND NOT pg_catalog.pg_has_role(
-        CURRENT_USER, 'sandbox_broker_receipt_owner', 'MEMBER'
+        CURRENT_USER, 'sandbox_broker_receipt_owner', 'USAGE'
     ) THEN
         RAISE EXCEPTION
-            'receipt key immutability migration requires owner-role membership or a database superuser';
+            'receipt key immutability migration requires effective owner-role privileges or a database superuser';
     END IF;
 END;
 $preflight$;
