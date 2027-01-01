@@ -53,6 +53,14 @@ class SandboxBrokerRunnerImageAllowlistMigrationTests(unittest.TestCase):
         self.assertIn("must not participate in role memberships", self.sql)
         self.assertIn("OWNER TO sandbox_broker_runner_image_owner", self.sql)
         self.assertIn(
+            "GRANT CREATE ON SCHEMA public TO sandbox_broker_assignment_owner",
+            self.sql,
+        )
+        self.assertIn(
+            "REVOKE CREATE ON SCHEMA public FROM sandbox_broker_assignment_owner",
+            self.sql,
+        )
+        self.assertIn(
             "sandbox_broker_runner_image_is_approved_for_assignment",
             self.sql,
         )
