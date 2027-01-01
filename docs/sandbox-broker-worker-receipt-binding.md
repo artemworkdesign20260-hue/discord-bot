@@ -109,12 +109,16 @@ seconds rather than timezone-naive datetime strings.
 A receipt is eligible to become an outcome candidate only if all checks pass:
 
 1. The signing key ID resolves through a trusted, active worker-key registry;
-   key ownership is bound to the assigned worker and permitted runner profile.
+   the registry binds purpose, issuer, key ID, validity, and revocation. The
+   receipt issuer must equal the assigned worker ID. The registry does not yet
+   enforce a permitted QA-profile or runner-image allowlist.
 2. The signature verifies over the canonical receipt bytes.
 3. Job, tenant, attempt, worker, lease revision, artifact digest, QA profile,
    and runner image digest exactly match the persisted assignment.
-4. The receipt belongs to the current live lease and is received before the
-   job deadline; timestamps are bounded and internally ordered.
+4. The Supervisor independently confirms that the persisted assignment still
+   belongs to the current live lease and that receipt acceptance is before the
+   job deadline. The receipt verifier itself does not query lease state; it
+   checks bounded receipt timestamps and assignment fields only.
 5. The receipt ID is consumed atomically and durably to prevent replay.
 6. A PASS requires all mandatory checks and health checks to be true. Worker
    assertions alone do not prove provider cleanup or host isolation.
