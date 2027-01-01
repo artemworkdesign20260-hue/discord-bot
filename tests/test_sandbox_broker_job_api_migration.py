@@ -172,6 +172,13 @@ class SandboxBrokerJobApiMigrationTests(unittest.TestCase):
         ):
             self.assertNotIn(f"FUNCTION public.{not_yet_implemented}", self.sql)
 
+    def test_api_migration_reasserts_no_direct_runtime_table_access(self):
+        self.assertIn("REVOKE ALL ON TABLE public.sandbox_broker_jobs", self.sql)
+        revoke = self.sql.split("REVOKE ALL ON TABLE public.sandbox_broker_jobs", 1)[1].split(";", 1)[0]
+        for role in ("PUBLIC", "sandbox_broker_api", "sandbox_broker_worker", "sandbox_broker_supervisor"):
+            with self.subTest(role=role):
+                self.assertIn(role, revoke)
+
     def test_no_production_or_secret_fields_are_introduced(self):
         for forbidden in (
             "discord_token", "render_api_key", "github_token",
