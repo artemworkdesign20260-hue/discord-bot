@@ -1,0 +1,273 @@
+"""Cryptographic binding primitives for isolated QA Worker receipts.
+
+This module verifies Ed25519 signatures and assignment/cleanup binding only.
+It does not launch a Worker, establish isolation, authenticate a cloud provider,
+or provide a durable replay store. Production use requires trusted key-registry
+and atomic replay-store adapters; publication remains fail-closed until the
+whole runtime and provider cleanup path are independently deployed and tested.
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import re
+import time
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Protocol
+
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+_SHA256 = re.compile(r"^[0-9a-f]{64}$")
+_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{2,127}$")
+_WORKER_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$")
+_RECEIPT_ID = re.compile(r"^[A-Za-z0-9_-]{22,128}$")
+_SIGNATURE = re.compile(r"^[A-Za-z0-9_-]{86}$")
+_MAX_RECEIPT_LIFETIME_SECONDS = 300
+_MAX_CLOCK_SKEW_SECONDS = 60
+
+_WORKER_FIELDS = frozenset({
+    "version", "issuer", "key_id", "job_id", "tenant_id", "attempt_count",
+    "lease_revision", "artifact_sha256", "qa_profile", "runner_image_digest",
+    "receipt_id", "issued_at", "expires_at", "status", "checks_passed",
+    "health_check_passed", "test_report_sha256",
+})
+_PROVIDER_FIELDS = frozenset({
+    "version", "issuer", "key_id", "job_id", "tenant_id", "attempt_count",
+    "lease_revision", "artifact_sha256", "qa_profile", "runner_image_digest",
+    "receipt_id", "issued_at", "expires_at", "resource_id", "cleanup_status",
+})
+
+
+class ReceiptVerificationError(ValueError):
+    """Receipt is malformed, untrusted, stale, replayed, or not assignment-bound."""
+
+
+class ReceiptTrustUnavailable(RuntimeError):
+    """Trusted key registry or durable replay protection is unavailable."""
+
+
+class ReceiptKeyRegistry(Protocol):
+    def lookup_public_key(self, issuer: str, key_id: str, purpose: str) -> bytes | None:
+        """Return a raw 32-byte Ed25519 key from a trusted server-side registry."""
+
+
+class ReceiptReplayStore(Protocol):
+    def consume_many(
+        self,
+        entries: tuple[tuple[str, str, str, str], ...],
+        *,
+        expires_at: int,
+        now: int,
+    ) -> bool:
+        """Atomically consume all (purpose, issuer, key_id, receipt_id) tuples."""
+
+
+@dataclass(frozen=True, slots=True)
+class WorkerAssignment:
+    job_id: str
+    tenant_id: str
+    attempt_count: int
+    worker_id: str
+    lease_revision: int
+    artifact_sha256: str
+    qa_profile: str
+    runner_image_digest: str
+
+    def __post_init__(self) -> None:
+        if (
+            not isinstance(self.job_id, str) or not _ID.fullmatch(self.job_id)
+            or not isinstance(self.tenant_id, str) or not _ID.fullmatch(self.tenant_id)
+            or type(self.attempt_count) is not int or self.attempt_count < 1
+            or not isinstance(self.worker_id, str) or not _WORKER_ID.fullmatch(self.worker_id)
+            or type(self.lease_revision) is not int or self.lease_revision < 1
+            or not isinstance(self.artifact_sha256, str) or not _SHA256.fullmatch(self.artifact_sha256)
+            or self.qa_profile != "discord-offline-v1"
+            or not isinstance(self.runner_image_digest, str) or not _SHA256.fullmatch(self.runner_image_digest)
+        ):
+            raise ValueError("Worker assignment identity is invalid.")
+
+
+@dataclass(frozen=True, slots=True)
+class VerifiedWorkerReceipt:
+    """A verified result claim; not by itself authorization to publish."""
+
+    assignment: WorkerAssignment
+    status: str
+    checks_passed: bool
+    health_check_passed: bool
+    test_report_sha256: str
+    provider_resource_id: str
+    cleanup_observed_at: int
+
+
+def canonical_receipt_bytes(payload: Mapping) -> bytes:
+    """Canonical JSON bytes signed by the Worker or provider key."""
+    if not isinstance(payload, Mapping):
+        raise ReceiptVerificationError("Receipt payload must be an object.")
+    try:
+        return json.dumps(
+            dict(payload), sort_keys=True, separators=(",", ":"),
+            ensure_ascii=True, allow_nan=False,
+        ).encode("ascii")
+    except (TypeError, ValueError, UnicodeEncodeError) as error:
+        raise ReceiptVerificationError("Receipt payload is not canonical JSON data.") from error
+
+
+def _signature_bytes(value: object) -> bytes:
+    if not isinstance(value, str) or not _SIGNATURE.fullmatch(value):
+        raise ReceiptVerificationError("Receipt signature encoding is invalid.")
+    try:
+        decoded = base64.urlsafe_b64decode(value + "==")
+    except (ValueError, base64.binascii.Error) as error:
+        raise ReceiptVerificationError("Receipt signature encoding is invalid.") from error
+    if len(decoded) != 64 or base64.urlsafe_b64encode(decoded).decode("ascii").rstrip("=") != value:
+        raise ReceiptVerificationError("Receipt signature encoding is invalid.")
+    return decoded
+
+
+def _verify_signature(payload: Mapping, signature: object, issuer: str, key_id: str,
+                      purpose: str, registry: ReceiptKeyRegistry) -> None:
+    try:
+        public_key = registry.lookup_public_key(issuer, key_id, purpose)
+    except Exception as error:
+        raise ReceiptTrustUnavailable("Trusted receipt key lookup failed.") from error
+    if not isinstance(public_key, bytes) or len(public_key) != 32:
+        raise ReceiptTrustUnavailable("Trusted receipt key is missing or invalid.")
+    try:
+        Ed25519PublicKey.from_public_bytes(public_key).verify(
+            _signature_bytes(signature), canonical_receipt_bytes(payload)
+        )
+    except InvalidSignature as error:
+        raise ReceiptVerificationError("Receipt signature verification failed.") from error
+    except ValueError as error:
+        raise ReceiptVerificationError("Receipt public key or signature is invalid.") from error
+
+
+def _check_times(payload: Mapping, now: int) -> None:
+    issued_at, expires_at = payload["issued_at"], payload["expires_at"]
+    if (
+        type(issued_at) is not int or type(expires_at) is not int
+        or issued_at < 1 or expires_at <= issued_at
+        or expires_at - issued_at > _MAX_RECEIPT_LIFETIME_SECONDS
+        or issued_at > now + _MAX_CLOCK_SKEW_SECONDS
+        or issued_at < now - _MAX_RECEIPT_LIFETIME_SECONDS - _MAX_CLOCK_SKEW_SECONDS
+        or expires_at <= now
+    ):
+        raise ReceiptVerificationError("Receipt is expired or outside the allowed time window.")
+
+
+def _check_common_binding(payload: Mapping, assignment: WorkerAssignment) -> None:
+    expected = {
+        "job_id": assignment.job_id,
+        "tenant_id": assignment.tenant_id,
+        "attempt_count": assignment.attempt_count,
+        "lease_revision": assignment.lease_revision,
+        "artifact_sha256": assignment.artifact_sha256,
+        "qa_profile": assignment.qa_profile,
+        "runner_image_digest": assignment.runner_image_digest,
+    }
+    for field, value in expected.items():
+        if payload.get(field) != value or (
+            field in {"attempt_count", "lease_revision"} and type(payload.get(field)) is not int
+        ):
+            raise ReceiptVerificationError(f"Receipt does not match assigned {field}.")
+
+
+def verify_worker_and_cleanup_receipts(
+    assignment: WorkerAssignment,
+    worker_envelope: Mapping,
+    provider_envelope: Mapping,
+    *,
+    key_registry: ReceiptKeyRegistry,
+    replay_store: ReceiptReplayStore,
+    now: int | None = None,
+) -> VerifiedWorkerReceipt:
+    """Verify two independent signatures, exact assignment binding, and atomic replay.
+
+    Worker signs the execution result. The infrastructure provider separately
+    signs deletion of the exact resource. A Worker boolean cannot stand in for
+    provider cleanup evidence. Both receipt IDs are consumed atomically only
+    after every structural, binding, time, and signature check succeeds.
+    """
+    if not isinstance(assignment, WorkerAssignment):
+        raise ReceiptVerificationError("Worker assignment is invalid.")
+    if not isinstance(worker_envelope, Mapping) or set(worker_envelope) != {"payload", "signature"}:
+        raise ReceiptVerificationError("Worker receipt envelope shape is invalid.")
+    if not isinstance(provider_envelope, Mapping) or set(provider_envelope) != {"payload", "signature"}:
+        raise ReceiptVerificationError("Provider receipt envelope shape is invalid.")
+    worker = worker_envelope["payload"]
+    provider = provider_envelope["payload"]
+    if not isinstance(worker, Mapping) or set(worker) != _WORKER_FIELDS:
+        raise ReceiptVerificationError("Worker receipt fields are missing or unsupported.")
+    if not isinstance(provider, Mapping) or set(provider) != _PROVIDER_FIELDS:
+        raise ReceiptVerificationError("Provider cleanup receipt fields are missing or unsupported.")
+
+    current = int(time.time()) if now is None else now
+    if type(current) is not int or current < 1:
+        raise ReceiptVerificationError("Receipt verification clock is invalid.")
+    for payload in (worker, provider):
+        if type(payload["version"]) is not int or payload["version"] != 1:
+            raise ReceiptVerificationError("Unsupported receipt version.")
+        _check_times(payload, current)
+        _check_common_binding(payload, assignment)
+
+    if worker["issuer"] != assignment.worker_id or not isinstance(worker["issuer"], str):
+        raise ReceiptVerificationError("Worker receipt issuer does not match the assigned worker.")
+    if not isinstance(worker["key_id"], str) or not _ID.fullmatch(worker["key_id"]):
+        raise ReceiptVerificationError("Worker receipt key identity is invalid.")
+    if not isinstance(worker["receipt_id"], str) or not _RECEIPT_ID.fullmatch(worker["receipt_id"]):
+        raise ReceiptVerificationError("Worker receipt replay identity is invalid.")
+    if worker["status"] not in {"PASSED", "FAILED", "TIMED_OUT", "UNSUPPORTED_DEPENDENCY", "INFRA_ERROR"}:
+        raise ReceiptVerificationError("Worker receipt terminal status is invalid.")
+    for field in ("checks_passed", "health_check_passed"):
+        if type(worker[field]) is not bool:
+            raise ReceiptVerificationError(f"Worker receipt {field} must be boolean.")
+    if not isinstance(worker["test_report_sha256"], str) or not _SHA256.fullmatch(worker["test_report_sha256"]):
+        raise ReceiptVerificationError("Worker test report digest is invalid.")
+
+    if not isinstance(provider["issuer"], str) or not _ID.fullmatch(provider["issuer"]):
+        raise ReceiptVerificationError("Provider receipt issuer is invalid.")
+    if not isinstance(provider["key_id"], str) or not _ID.fullmatch(provider["key_id"]):
+        raise ReceiptVerificationError("Provider receipt key identity is invalid.")
+    if not isinstance(provider["receipt_id"], str) or not _RECEIPT_ID.fullmatch(provider["receipt_id"]):
+        raise ReceiptVerificationError("Provider receipt replay identity is invalid.")
+    if not isinstance(provider["resource_id"], str) or not _ID.fullmatch(provider["resource_id"]):
+        raise ReceiptVerificationError("Provider resource identity is invalid.")
+    if provider["cleanup_status"] != "DELETED":
+        raise ReceiptVerificationError("Provider has not attested resource deletion.")
+
+    _verify_signature(worker, worker_envelope["signature"], assignment.worker_id,
+                      worker["key_id"], "worker-result", key_registry)
+    _verify_signature(provider, provider_envelope["signature"], provider["issuer"],
+                      provider["key_id"], "provider-cleanup", key_registry)
+
+    entries = (
+        ("worker-result", assignment.worker_id, worker["key_id"], worker["receipt_id"]),
+        ("provider-cleanup", provider["issuer"], provider["key_id"], provider["receipt_id"]),
+    )
+    try:
+        consumed = replay_store.consume_many(
+            entries, expires_at=min(worker["expires_at"], provider["expires_at"]), now=current
+        )
+    except Exception as error:
+        raise ReceiptTrustUnavailable("Durable receipt replay store is unavailable.") from error
+    if consumed is not True:
+        raise ReceiptVerificationError("Receipt has already been used or replay protection is unavailable.")
+
+    return VerifiedWorkerReceipt(
+        assignment=assignment,
+        status=worker["status"],
+        checks_passed=worker["checks_passed"],
+        health_check_passed=worker["health_check_passed"],
+        test_report_sha256=worker["test_report_sha256"],
+        provider_resource_id=provider["resource_id"],
+        cleanup_observed_at=provider["issued_at"],
+    )
+
+
+def receipt_payload_sha256(payload: Mapping) -> str:
+    """Stable digest useful for audit references; never a signature substitute."""
+    return hashlib.sha256(canonical_receipt_bytes(payload)).hexdigest()
