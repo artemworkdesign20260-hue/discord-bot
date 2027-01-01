@@ -28,10 +28,12 @@ class SandboxBrokerReceiptTrustPostgresTests(unittest.IsolatedAsyncioTestCase):
             "sandbox_broker_worker",
             "sandbox_broker_supervisor",
         ):
-            await self.connection.execute(
-                f"DO $ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles "
-                f"WHERE rolname = '{role}') THEN CREATE ROLE {role} NOLOGIN; END IF; END $"
+            role_exists = await self.connection.fetchval(
+                "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = $1)",
+                role,
             )
+            if not role_exists:
+                await self.connection.execute(f"CREATE ROLE {role} NOLOGIN")
 
         exists = await self.connection.fetchval(
             "SELECT to_regclass('public.sandbox_broker_receipt_keys') IS NOT NULL"
