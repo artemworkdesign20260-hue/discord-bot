@@ -209,6 +209,24 @@ class NeonRuntimeRoleProvisionerTests(IsolatedAsyncioTestCase):
         callbacks["deliver_connection_uri"].assert_not_awaited()
         self.assertGreaterEqual(checks, 11)
 
+    async def test_lease_loss_before_database_self_test_blocks_connection(self):
+        callbacks = self.make_callbacks()
+        checks = 0
+
+        async def lease_is_live():
+            nonlocal checks
+            checks += 1
+            return checks <= 10
+
+        callbacks["ensure_live_lease"] = AsyncMock(side_effect=lease_is_live)
+        with self.assertRaises(NeonRuntimeRoleError):
+            await self.provision(callbacks)
+
+        callbacks["get_connection_uri"].assert_awaited_once()
+        callbacks["verify_connection"].assert_not_awaited()
+        callbacks["deliver_connection_uri"].assert_not_awaited()
+        self.assertEqual(checks, 11)
+
     async def test_lost_lease_prevents_login_and_secret_delivery(self):
         callbacks = self.make_callbacks()
         callbacks["ensure_live_lease"].return_value = False
