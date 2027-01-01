@@ -22,6 +22,12 @@ A dedicated-database migration, `20270101i_sandbox_broker_auth_registry.sql`, no
 
 These are authentication primitives and unit tests only. The new SQL migration defines a credential-registry and durable-nonce schema contract for a dedicated broker database, but it has not been applied or configured anywhere. No HTTP routes, KMS-backed credential lifecycle, provisioned broker database, or runtime service are implemented by this change. Do not expose the SQL functions or treat this module alone as a deployable API. Before deployment, add an HTTP adapter that verifies the raw body before parsing, enforces TLS and request limits, binds the canonical path consistently, uses durable atomic nonce consumption, and has cross-tenant, key-rotation, revocation, concurrency, and failure-injection integration tests.
 
+## Private HTTP adapter (implemented, not deployed)
+
+`sandbox_broker_http.py` now provides an aiohttp application factory with injected credential lookup, durable nonce consumption, and enqueue callbacks. It accepts only `POST /v1/qa/jobs`, requires JSON, verifies the signature against the exact raw request target and raw body before parsing, rejects query-string variants, validates the strict submission schema, and passes the tenant only from the authenticated registry principal to the enqueue callback. Client responses do not include internal exception details. The app factory does not bind a network listener, create a database pool, decrypt KMS material, or configure TLS; those remain deployment responsibilities. It is not connected to Grox or a live broker database, and must not be exposed publicly.
+
+The HTTP adapter tests exercise authenticated enqueue, signature rejection, query-target rejection, caller-supplied tenant rejection, and sanitized enqueue failures. They are unit/in-process HTTP tests, not a substitute for deployment integration tests covering TLS termination, proxy path preservation, PostgreSQL concurrency, KMS rotation/revocation, rate limiting, and cross-tenant authorization.
+
 ## Components
 
 1. **Grox orchestrator** — generates files, runs static validation and independent review, computes a SHA-256 manifest, then submits only the immutable artifact reference, digest, platform, and bounded QA profile to the broker. It never submits Discord tokens, GitHub credentials, Render credentials, Groq/Gemini keys, or production database URLs.
