@@ -420,6 +420,12 @@ BEGIN
         END LOOP;
 
         EXECUTE pg_catalog.format(
+            'REVOKE GRANT OPTION FOR EXECUTE ON FUNCTION public.%I(%s) FROM %I CASCADE',
+            function_record.proname,
+            function_record.identity_arguments,
+            function_record.allowed_role_name
+        );
+        EXECUTE pg_catalog.format(
             'GRANT EXECUTE ON FUNCTION public.%I(%s) TO %I',
             function_record.proname,
             function_record.identity_arguments,
