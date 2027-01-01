@@ -115,6 +115,10 @@ class SandboxBrokerWorkerAssignmentPostgresTests(unittest.IsolatedAsyncioTestCas
                 await self.connection.fetch(
                     "SELECT * FROM public.sandbox_broker_jobs"
                 )
+            with self.assertRaises(asyncpg.InsufficientPrivilegeError):
+                await self.connection.fetch(
+                    "SELECT * FROM public.sandbox_broker_runner_image_allowlist"
+                )
         finally:
             await self.connection.execute("RESET ROLE")
 
@@ -144,6 +148,15 @@ class SandboxBrokerWorkerAssignmentPostgresTests(unittest.IsolatedAsyncioTestCas
         self.assertEqual(history["lease_revision"], 7)
         self.assertEqual(history["artifact_sha256"].strip(), self.artifact_sha256)
         self.assertEqual(history["runner_image_digest"].strip(), self.image_digest)
+        with self.assertRaises(asyncpg.CheckViolationError):
+            await self.connection.execute(
+                """
+                UPDATE public.sandbox_broker_jobs
+                SET runner_image_digest = $2
+                WHERE job_id = $1
+                """,
+                job_id, "d" * 64,
+            )
 
     async def test_stale_lease_or_assignment_binding_is_rejected(self):
         job_id = await self.create_job()
