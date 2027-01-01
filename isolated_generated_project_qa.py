@@ -24,9 +24,15 @@ def artifact_sha256(files: dict[str, str]) -> str:
     """Hash a deterministic, unambiguous representation of all project files."""
     if not isinstance(files, dict) or not files:
         raise ValueError("Generated project artifact is empty or invalid.")
+    # Validate keys before sorting: mixed or non-string keys must produce
+    # a controlled validation error, not an incidental TypeError from Python's
+    # ordering implementation.
+    entries = list(files.items())
+    if any(not isinstance(path, str) for path, _ in entries):
+        raise ValueError("Generated project artifact contains an invalid path or file.")
     digest = hashlib.sha256()
     seen_paths: set[str] = set()
-    for path, content in sorted(files.items()):
+    for path, content in sorted(entries, key=lambda item: item[0]):
         if (
             not isinstance(path, str)
             or not path
