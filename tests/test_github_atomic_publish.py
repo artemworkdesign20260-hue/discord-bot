@@ -293,7 +293,7 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
         for message in (" ", "x" * 501, None, "release\u202e malicious"):
             with self.subTest(message=repr(message)):
                 session = FakeSession([])
-                with self.assertRaisesRegex(ValueError, "повідомлення коміту"):
+                with self.assertRaisesRegex(ValueError, "(?i)повідомлення коміту"):
                     await publish_files_atomically(
                         session, "https://api.github.com", {"Authorization": "Bearer test"},
                         "owner/repo", "main", "generated/order_1",
