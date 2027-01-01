@@ -106,6 +106,13 @@ BEGIN
             USING ERRCODE = '23514';
     END IF;
 
+    IF OLD.assigned_worker_id IS NOT NULL
+       AND NEW.assigned_attempt_count IS DISTINCT FROM OLD.assigned_attempt_count
+       AND NEW.assigned_worker_id IS NOT DISTINCT FROM OLD.assigned_worker_id THEN
+        RAISE EXCEPTION 'a new attempt requires a new worker identity'
+            USING ERRCODE = '23514';
+    END IF;
+
     IF NEW.assigned_worker_id IS NOT NULL
        AND (
            NEW.assigned_worker_id IS DISTINCT FROM OLD.assigned_worker_id
