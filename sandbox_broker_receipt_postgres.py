@@ -33,7 +33,8 @@ class PostgresReceiptTrustAdapters:
     async def lookup_public_key(self, issuer: str, key_id: str, purpose: str) -> bytes | None:
         issuer_pattern = _WORKER_ID if purpose == "worker-result" else _ISSUER_ID
         if (
-            purpose not in _PURPOSES
+            not isinstance(purpose, str)
+            or purpose not in _PURPOSES
             or not isinstance(issuer, str)
             or not issuer_pattern.fullmatch(issuer)
             or not isinstance(key_id, str)
@@ -75,7 +76,8 @@ class PostgresReceiptTrustAdapters:
             purpose, issuer, key_id, receipt_id = entry
             issuer_pattern = _WORKER_ID if purpose == "worker-result" else _ISSUER_ID
             if (
-                purpose not in _PURPOSES
+                not isinstance(purpose, str)
+                or purpose not in _PURPOSES
                 or not isinstance(issuer, str)
                 or not issuer_pattern.fullmatch(issuer)
                 or not isinstance(key_id, str)
