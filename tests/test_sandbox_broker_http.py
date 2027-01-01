@@ -31,9 +31,9 @@ class SandboxBrokerHTTPTests(unittest.IsolatedAsyncioTestCase):
         async def lookup(key_id):
             if key_id != self.key_id:
                 return None
-            return self.secret, self.tenant_id
+            return self.secret, self.tenant_id, 1
 
-        async def consume(key_id, nonce, expires_at):
+        async def consume(key_id, nonce, credential_version, expires_at):
             marker = (key_id, nonce)
             if marker in self.consumed:
                 return False
