@@ -74,6 +74,30 @@ class SandboxBrokerProtocolTests(unittest.TestCase):
         value = self.valid_result()
         self.assertEqual(QATerminalResult.from_mapping(value).to_mapping(), value)
 
+    def test_direct_terminal_result_construction_cannot_bypass_validation(self):
+        with self.assertRaisesRegex(ValueError, "must be boolean"):
+            QATerminalResult(
+                job_id="qa-job-123",
+                status="PASSED",
+                artifact_sha256=self.digest,
+                qa_profile="discord-offline-v1",
+                worker_isolation_confirmed=True,
+                checks_passed=True,
+                health_check_passed=True,
+                cleanup_succeeded=1,
+            )
+        with self.assertRaisesRegex(ValueError, "PASSED requires cleanup_succeeded"):
+            QATerminalResult(
+                job_id="qa-job-123",
+                status="PASSED",
+                artifact_sha256=self.digest,
+                qa_profile="discord-offline-v1",
+                worker_isolation_confirmed=True,
+                checks_passed=True,
+                health_check_passed=True,
+                cleanup_succeeded=False,
+            )
+
     def test_pass_requires_isolation_checks_health_and_cleanup(self):
         for field in (
             "worker_isolation_confirmed", "checks_passed",
