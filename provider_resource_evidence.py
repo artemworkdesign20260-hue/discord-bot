@@ -149,8 +149,8 @@ class ProviderDestroyReceipt:
         return {field: getattr(self, field) for field in _RECEIPT_FIELDS}
 
 
-def receipt_confirms_absence(receipt: ProviderDestroyReceipt) -> bool:
-    """Return validated structural absence only; this does not authenticate provenance."""
+def receipt_claims_absence(receipt: ProviderDestroyReceipt) -> bool:
+    """Return whether the validated receipt claims absence; never authenticate provenance."""
     if not isinstance(receipt, ProviderDestroyReceipt):
         return False
     try:
