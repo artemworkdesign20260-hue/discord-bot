@@ -125,6 +125,22 @@ class SandboxBrokerOutcomeFinalizeMigrationTests(unittest.TestCase):
         self.assertIn("FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker", self.sql)
         self.assertIn("REVOKE sandbox_broker_cleanup_owner FROM CURRENT_USER", self.sql)
 
+    def test_outcome_function_acl_clears_legacy_grants_and_grant_options(self):
+        self.assertIn("DO $acl_hardening$", self.sql)
+        self.assertIn("pg_catalog.aclexplode", self.sql)
+        self.assertIn("REVOKE ALL ON FUNCTION public.%I(%s) FROM PUBLIC", self.sql)
+        self.assertIn(
+            "REVOKE GRANT OPTION FOR EXECUTE ON FUNCTION public.%I(%s) FROM sandbox_broker_supervisor CASCADE",
+            self.sql,
+        )
+        self.assertIn(
+            "GRANT EXECUTE ON FUNCTION public.%I(%s) TO sandbox_broker_supervisor",
+            self.sql,
+        )
+        self.assertIn("expected exactly two dedicated broker outcome functions", self.sql)
+        self.assertIn("'text, text, text, bigint, text, text, boolean, boolean, boolean'", self.sql)
+        self.assertIn("'text, text, text, bigint, boolean, text'", self.sql)
+
     def test_no_secret_or_production_configuration_fields(self):
         for forbidden in ("discord_token", "render_api_key", "groq_api_key", "gemini_api_key", "DATABASE_URL"):
             self.assertNotIn(forbidden.lower(), self.sql.lower())
