@@ -1,0 +1,128 @@
+"""Fenced PostgreSQL supervisor primitives for the dedicated QA broker.
+
+This module only claims and heartbeats jobs. It does not launch containers,
+execute generated code, attest isolation, or finalize results.
+"""
+from __future__ import annotations
+
+import hashlib
+import re
+import secrets
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Protocol
+
+_JOB_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{2,127}$")
+_TENANT_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{2,127}$")
+_SHA256 = re.compile(r"^[0-9a-f]{64}$")
+_SAFE_SUPERVISOR = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
+
+
+class SupervisorDatabasePool(Protocol):
+    async def fetchval(self, query: str, *args: object) -> object:
+        """Execute a parameterized broker SECURITY DEFINER function."""
+
+
+@dataclass(frozen=True, slots=True)
+class BrokerLease:
+    job_id: str
+    tenant_id: str
+    artifact_ref: str
+    artifact_sha256: str
+    platform: str
+    qa_profile: str
+    attempt_count: int
+    revision: int
+    deadline_at: object
+    lease_expires_at: object
+    _lease_token: str = field(repr=False)
+
+
+class PostgresBrokerSupervisor:
+    """Narrow claim/heartbeat adapter; keep raw lease tokens process-local."""
+
+    def __init__(
+        self,
+        *,
+        pool: SupervisorDatabasePool,
+        supervisor_id: str,
+        lease_seconds: int = 60,
+        token_factory=secrets.token_urlsafe,
+    ):
+        if not isinstance(supervisor_id, str) or not _SAFE_SUPERVISOR.fullmatch(supervisor_id):
+            raise ValueError("Broker supervisor identity is invalid.")
+        if type(lease_seconds) is not int or not 10 <= lease_seconds <= 300:
+            raise ValueError("Broker lease duration must be between 10 and 300 seconds.")
+        self._pool = pool
+        self._supervisor_id = supervisor_id
+        self._lease_seconds = lease_seconds
+        self._token_factory = token_factory
+
+    async def claim_one(self) -> BrokerLease | None:
+        token = self._token_factory(32)
+        if not isinstance(token, str) or len(token) < 32:
+            raise RuntimeError("Broker lease token generator returned invalid material.")
+        token_hash = hashlib.sha256(token.encode("ascii")).hexdigest()
+        row = await self._pool.fetchval(
+            "SELECT public.sandbox_broker_claim_job($1, $2, $3)",
+            self._supervisor_id,
+            token_hash,
+            self._lease_seconds,
+        )
+        if row is None:
+            return None
+        if not isinstance(row, Mapping):
+            raise RuntimeError("Broker claim function returned an invalid record.")
+        expected = {
+            "job_id", "tenant_id", "artifact_ref", "artifact_sha256",
+            "platform", "qa_profile", "attempt_count", "revision",
+            "deadline_at", "lease_expires_at",
+        }
+        if set(row) != expected:
+            raise RuntimeError("Broker claim function returned an invalid record.")
+        digest = row["artifact_sha256"]
+        if (
+            not isinstance(row["job_id"], str) or not _JOB_ID.fullmatch(row["job_id"])
+            or not isinstance(row["tenant_id"], str) or not _TENANT_ID.fullmatch(row["tenant_id"])
+            or not isinstance(digest, str) or not _SHA256.fullmatch(digest)
+            or row["artifact_ref"] != "sha256:" + digest
+            or row["platform"] != "Discord"
+            or row["qa_profile"] != "discord-offline-v1"
+            or type(row["attempt_count"]) is not int or row["attempt_count"] < 1
+            or type(row["revision"]) is not int or row["revision"] < 1
+            or row["deadline_at"] is None
+            or row["lease_expires_at"] is None
+        ):
+            raise RuntimeError("Broker claim function returned an invalid record.")
+        return BrokerLease(
+            job_id=row["job_id"],
+            tenant_id=row["tenant_id"],
+            artifact_ref=row["artifact_ref"],
+            artifact_sha256=digest,
+            platform=row["platform"],
+            qa_profile=row["qa_profile"],
+            attempt_count=row["attempt_count"],
+            revision=row["revision"],
+            deadline_at=row["deadline_at"],
+            lease_expires_at=row["lease_expires_at"],
+            _lease_token=token,
+        )
+
+    async def heartbeat(self, lease: BrokerLease) -> bool:
+        if not isinstance(lease, BrokerLease):
+            raise ValueError("Broker lease is invalid.")
+        if not _JOB_ID.fullmatch(lease.job_id):
+            raise ValueError("Broker lease identity is invalid.")
+        token_hash = hashlib.sha256(lease._lease_token.encode("ascii")).hexdigest()
+        result = await self._pool.fetchval(
+            "SELECT public.sandbox_broker_heartbeat_job($1, $2, $3, $4, $5)",
+            lease.job_id,
+            self._supervisor_id,
+            token_hash,
+            lease.revision,
+            self._lease_seconds,
+        )
+        if type(result) is not bool:
+            raise RuntimeError("Broker heartbeat function returned an invalid result.")
+        return result
