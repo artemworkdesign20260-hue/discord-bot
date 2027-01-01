@@ -123,6 +123,189 @@ $enforce_runner_image$;
 ALTER FUNCTION public.sandbox_broker_enforce_runner_image_allowlist()
     OWNER TO sandbox_broker_assignment_owner;
 
+-- Re-check the current allowlist and lease immediately before a future launch.
+-- Assignment-time approval alone is insufficient because an image can be revoked.
+CREATE OR REPLACE FUNCTION public.sandbox_broker_worker_launch_is_authorized(
+    p_job_id TEXT,
+    p_supervisor_id TEXT,
+    p_lease_token_hash TEXT,
+    p_expected_revision BIGINT,
+    p_expected_attempt_count INTEGER,
+    p_expected_tenant_id TEXT,
+    p_expected_artifact_sha256 TEXT,
+    p_worker_id TEXT,
+    p_runner_image_digest TEXT
+)
+RETURNS BOOLEAN
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog
+AS $worker_launch_authorized$
+BEGIN
+    IF COALESCE(p_job_id, '') !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{2,127} public.sandbox_broker_runner_image_allowlist
+    FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker, sandbox_broker_supervisor CASCADE;
+REVOKE ALL ON FUNCTION public.sandbox_broker_enforce_runner_image_allowlist()
+    FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker, sandbox_broker_supervisor CASCADE;
+
+DROP TRIGGER IF EXISTS sandbox_broker_runner_image_allowlist_guard
+    ON public.sandbox_broker_jobs;
+CREATE TRIGGER sandbox_broker_runner_image_allowlist_guard
+BEFORE UPDATE
+ON public.sandbox_broker_jobs
+FOR EACH ROW
+EXECUTE FUNCTION public.sandbox_broker_enforce_runner_image_allowlist();
+
+REVOKE sandbox_broker_assignment_owner FROM CURRENT_USER;
+REVOKE sandbox_broker_runner_image_owner FROM CURRENT_USER;
+COMMIT;
+
+       OR COALESCE(p_supervisor_id, '') !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127} public.sandbox_broker_runner_image_allowlist
+    FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker, sandbox_broker_supervisor CASCADE;
+REVOKE ALL ON FUNCTION public.sandbox_broker_enforce_runner_image_allowlist()
+    FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker, sandbox_broker_supervisor CASCADE;
+
+DROP TRIGGER IF EXISTS sandbox_broker_runner_image_allowlist_guard
+    ON public.sandbox_broker_jobs;
+CREATE TRIGGER sandbox_broker_runner_image_allowlist_guard
+BEFORE UPDATE
+ON public.sandbox_broker_jobs
+FOR EACH ROW
+EXECUTE FUNCTION public.sandbox_broker_enforce_runner_image_allowlist();
+
+REVOKE sandbox_broker_assignment_owner FROM CURRENT_USER;
+REVOKE sandbox_broker_runner_image_owner FROM CURRENT_USER;
+COMMIT;
+
+       OR COALESCE(p_lease_token_hash, '') !~ '^[0-9a-f]{64} public.sandbox_broker_runner_image_allowlist
+    FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker, sandbox_broker_supervisor CASCADE;
+REVOKE ALL ON FUNCTION public.sandbox_broker_enforce_runner_image_allowlist()
+    FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker, sandbox_broker_supervisor CASCADE;
+
+DROP TRIGGER IF EXISTS sandbox_broker_runner_image_allowlist_guard
+    ON public.sandbox_broker_jobs;
+CREATE TRIGGER sandbox_broker_runner_image_allowlist_guard
+BEFORE UPDATE
+ON public.sandbox_broker_jobs
+FOR EACH ROW
+EXECUTE FUNCTION public.sandbox_broker_enforce_runner_image_allowlist();
+
+REVOKE sandbox_broker_assignment_owner FROM CURRENT_USER;
+REVOKE sandbox_broker_runner_image_owner FROM CURRENT_USER;
+COMMIT;
+
+       OR p_expected_revision IS NULL OR p_expected_revision < 1
+       OR p_expected_attempt_count IS NULL OR p_expected_attempt_count < 1
+       OR COALESCE(p_expected_tenant_id, '') !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{2,127} public.sandbox_broker_runner_image_allowlist
+    FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker, sandbox_broker_supervisor CASCADE;
+REVOKE ALL ON FUNCTION public.sandbox_broker_enforce_runner_image_allowlist()
+    FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker, sandbox_broker_supervisor CASCADE;
+
+DROP TRIGGER IF EXISTS sandbox_broker_runner_image_allowlist_guard
+    ON public.sandbox_broker_jobs;
+CREATE TRIGGER sandbox_broker_runner_image_allowlist_guard
+BEFORE UPDATE
+ON public.sandbox_broker_jobs
+FOR EACH ROW
+EXECUTE FUNCTION public.sandbox_broker_enforce_runner_image_allowlist();
+
+REVOKE sandbox_broker_assignment_owner FROM CURRENT_USER;
+REVOKE sandbox_broker_runner_image_owner FROM CURRENT_USER;
+COMMIT;
+
+       OR COALESCE(p_expected_artifact_sha256, '') !~ '^[0-9a-f]{64} public.sandbox_broker_runner_image_allowlist
+    FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker, sandbox_broker_supervisor CASCADE;
+REVOKE ALL ON FUNCTION public.sandbox_broker_enforce_runner_image_allowlist()
+    FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker, sandbox_broker_supervisor CASCADE;
+
+DROP TRIGGER IF EXISTS sandbox_broker_runner_image_allowlist_guard
+    ON public.sandbox_broker_jobs;
+CREATE TRIGGER sandbox_broker_runner_image_allowlist_guard
+BEFORE UPDATE
+ON public.sandbox_broker_jobs
+FOR EACH ROW
+EXECUTE FUNCTION public.sandbox_broker_enforce_runner_image_allowlist();
+
+REVOKE sandbox_broker_assignment_owner FROM CURRENT_USER;
+REVOKE sandbox_broker_runner_image_owner FROM CURRENT_USER;
+COMMIT;
+
+       OR COALESCE(p_worker_id, '') !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{7,127} public.sandbox_broker_runner_image_allowlist
+    FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker, sandbox_broker_supervisor CASCADE;
+REVOKE ALL ON FUNCTION public.sandbox_broker_enforce_runner_image_allowlist()
+    FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker, sandbox_broker_supervisor CASCADE;
+
+DROP TRIGGER IF EXISTS sandbox_broker_runner_image_allowlist_guard
+    ON public.sandbox_broker_jobs;
+CREATE TRIGGER sandbox_broker_runner_image_allowlist_guard
+BEFORE UPDATE
+ON public.sandbox_broker_jobs
+FOR EACH ROW
+EXECUTE FUNCTION public.sandbox_broker_enforce_runner_image_allowlist();
+
+REVOKE sandbox_broker_assignment_owner FROM CURRENT_USER;
+REVOKE sandbox_broker_runner_image_owner FROM CURRENT_USER;
+COMMIT;
+
+       OR COALESCE(p_runner_image_digest, '') !~ '^[0-9a-f]{64} public.sandbox_broker_runner_image_allowlist
+    FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker, sandbox_broker_supervisor CASCADE;
+REVOKE ALL ON FUNCTION public.sandbox_broker_enforce_runner_image_allowlist()
+    FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker, sandbox_broker_supervisor CASCADE;
+
+DROP TRIGGER IF EXISTS sandbox_broker_runner_image_allowlist_guard
+    ON public.sandbox_broker_jobs;
+CREATE TRIGGER sandbox_broker_runner_image_allowlist_guard
+BEFORE UPDATE
+ON public.sandbox_broker_jobs
+FOR EACH ROW
+EXECUTE FUNCTION public.sandbox_broker_enforce_runner_image_allowlist();
+
+REVOKE sandbox_broker_assignment_owner FROM CURRENT_USER;
+REVOKE sandbox_broker_runner_image_owner FROM CURRENT_USER;
+COMMIT;
+ THEN
+        RAISE EXCEPTION 'broker worker launch authorization arguments are invalid'
+            USING ERRCODE = '22023';
+    END IF;
+
+    RETURN EXISTS (
+        SELECT 1
+        FROM public.sandbox_broker_jobs AS job
+        JOIN public.sandbox_broker_runner_image_allowlist AS approved
+          ON approved.platform = job.platform
+         AND approved.qa_profile = job.qa_profile
+         AND approved.image_digest = job.runner_image_digest
+        WHERE job.job_id = p_job_id
+          AND job.state = 'RUNNING'
+          AND job.lease_owner = p_supervisor_id
+          AND job.lease_token_hash = p_lease_token_hash
+          AND job.revision = p_expected_revision
+          AND job.attempt_count = p_expected_attempt_count
+          AND job.assigned_attempt_count = p_expected_attempt_count
+          AND job.assigned_worker_id = p_worker_id
+          AND job.tenant_id = p_expected_tenant_id
+          AND job.artifact_sha256 = p_expected_artifact_sha256
+          AND job.platform = 'Discord'
+          AND job.qa_profile = 'discord-offline-v1'
+          AND job.runner_image_digest = p_runner_image_digest
+          AND job.lease_expires_at > clock_timestamp()
+          AND job.lease_deadline_at > clock_timestamp()
+          AND approved.approved_at <= clock_timestamp()
+          AND approved.revoked_at IS NULL
+    );
+END;
+$worker_launch_authorized$;
+
+ALTER FUNCTION public.sandbox_broker_worker_launch_is_authorized(
+    TEXT, TEXT, TEXT, BIGINT, INTEGER, TEXT, TEXT, TEXT, TEXT
+) OWNER TO sandbox_broker_assignment_owner;
+
+REVOKE ALL ON FUNCTION public.sandbox_broker_worker_launch_is_authorized(
+    TEXT, TEXT, TEXT, BIGINT, INTEGER, TEXT, TEXT, TEXT, TEXT
+) FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker CASCADE;
+GRANT EXECUTE ON FUNCTION public.sandbox_broker_worker_launch_is_authorized(
+    TEXT, TEXT, TEXT, BIGINT, INTEGER, TEXT, TEXT, TEXT, TEXT
+) TO sandbox_broker_supervisor;
+
 REVOKE ALL ON TABLE public.sandbox_broker_runner_image_allowlist
     FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker, sandbox_broker_supervisor CASCADE;
 REVOKE ALL ON FUNCTION public.sandbox_broker_enforce_runner_image_allowlist()
