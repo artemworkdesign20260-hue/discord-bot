@@ -26,6 +26,16 @@ _AUTH_HEADER_NAMES = (
     "X-Grox-Key-Id", "X-Grox-Timestamp", "X-Grox-Nonce", "X-Grox-Signature",
 )
 
+def _unique_json_object(pairs):
+    """Reject duplicate keys so signed JSON has one unambiguous meaning."""
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("JSON object contains duplicate keys.")
+        result[key] = value
+    return result
+
+
 CredentialLookup = Callable[[str], Awaitable[tuple[bytes, str] | None]]
 NonceConsumer = Callable[[str, str, int], Awaitable[bool]]
 EnqueueJob = Callable[[str, QAJobSubmission], Awaitable[Mapping]]
