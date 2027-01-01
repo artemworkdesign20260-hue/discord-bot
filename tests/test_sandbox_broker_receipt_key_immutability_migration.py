@@ -23,6 +23,13 @@ class SandboxBrokerReceiptKeyImmutabilityMigrationTests(unittest.TestCase):
         self.assertEqual(lines[-1], "COMMIT;")
         self.assertIn("NEVER apply to Grox production Neon", self.sql)
 
+    def test_migration_preflights_trigger_owner_privileges(self):
+        preflight = self.sql.split("DO $preflight$", 1)[1].split("$preflight$;", 1)[0]
+        self.assertIn("rolname = CURRENT_USER AND rolsuper", preflight)
+        self.assertIn("pg_catalog.pg_has_role(", preflight)
+        self.assertIn("'sandbox_broker_receipt_owner', 'MEMBER'", preflight)
+        self.assertIn("requires owner-role membership or a database superuser", preflight)
+
     def test_key_identity_and_material_are_immutable(self):
         body = self.sql.split("AS $guard_receipt_key$", 1)[1].split("$guard_receipt_key$;", 1)[0]
         for field in (
