@@ -100,9 +100,16 @@ SECURITY DEFINER
 SET search_path = pg_catalog
 AS $enforce_runner_image$
 BEGIN
+    IF OLD.assigned_worker_id IS NOT NULL
+       AND NEW.assigned_worker_id IS NULL THEN
+        RAISE EXCEPTION 'an existing worker assignment cannot be cleared'
+            USING ERRCODE = '23514';
+    END IF;
+
     IF NEW.assigned_worker_id IS NOT NULL
        AND (
            NEW.assigned_worker_id IS DISTINCT FROM OLD.assigned_worker_id
+           OR NEW.assigned_attempt_count IS DISTINCT FROM OLD.assigned_attempt_count
            OR NEW.runner_image_digest IS DISTINCT FROM OLD.runner_image_digest
            OR NEW.platform IS DISTINCT FROM OLD.platform
            OR NEW.qa_profile IS DISTINCT FROM OLD.qa_profile
