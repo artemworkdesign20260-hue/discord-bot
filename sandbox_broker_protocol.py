@@ -45,11 +45,17 @@ class QAJobSubmission:
         digest = value["artifact_sha256"]
         if not isinstance(digest, str) or not _SHA256.fullmatch(digest):
             raise ValueError("QA artifact digest must be a lowercase SHA-256 value.")
-        if value["artifact_ref"] != f"sha256:{digest}":
+        artifact_ref = value["artifact_ref"]
+        if not isinstance(artifact_ref, str) or artifact_ref != f"sha256:{digest}":
             raise ValueError("QA artifact reference must be the immutable digest reference.")
         if not isinstance(value["idempotency_key"], str) or not _SAFE_ID.fullmatch(value["idempotency_key"]):
             raise ValueError("QA idempotency key is invalid.")
-        if value["platform"] != "Discord" or value["qa_profile"] != "discord-offline-v1":
+        if (
+            not isinstance(value["platform"], str)
+            or not isinstance(value["qa_profile"], str)
+            or value["platform"] != "Discord"
+            or value["qa_profile"] != "discord-offline-v1"
+        ):
             raise ValueError("Unsupported QA platform or profile.")
         deadline = value["deadline_seconds"]
         attempts = value["max_attempts"]
