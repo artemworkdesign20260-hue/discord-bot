@@ -34,7 +34,7 @@ runner-image admission migration adds an operator-managed allowlist scoped to
 platform, QA profile, and exact SHA-256 digest. A database
 trigger rejects assignment of unknown or revoked images and rejects changes to
 the assigned worker/image/platform/profile identity unless the new image is
-approved. The trigger takes a row-level `FOR SHARE` lock on the approved allowlist entry while the assignment transaction is open, so concurrent revocation is serialized: revocation either commits first and blocks assignment, or waits until the already-approved assignment commits. This closes the assignment-time check/revoke race; it does not turn the later launch-authorization check into a provider-spanning permit. The allowlist has a separate NOLOGIN owner role; API, Worker, and
+approved. The trigger also rejects clearing an existing assignment and requires a different worker identity when the assigned attempt changes, preventing an old worker identity from being rebound to a later attempt. The trigger takes a row-level `FOR SHARE` lock on the approved allowlist entry while the assignment transaction is open, so concurrent revocation is serialized: revocation either commits first and blocks assignment, or waits until the already-approved assignment commits. This closes the assignment-time check/revoke race; it does not turn the later launch-authorization check into a provider-spanning permit. The allowlist has a separate NOLOGIN owner role; API, Worker, and
 Supervisor runtime roles have no direct read or write access. Approval and
 revocation remain operator-controlled database administration operations; no
 runtime provisioning or image-pull path exists yet. The digest is an admission
