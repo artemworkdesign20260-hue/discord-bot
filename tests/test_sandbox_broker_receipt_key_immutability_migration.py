@@ -50,7 +50,10 @@ class SandboxBrokerReceiptKeyImmutabilityMigrationTests(unittest.TestCase):
         self.assertIn("OLD.revoked_at IS NOT NULL", body)
         self.assertIn("NEW.revoked_at IS DISTINCT FROM OLD.revoked_at", body)
         self.assertIn("BEFORE UPDATE OR DELETE", self.sql)
+        self.assertIn("BEFORE TRUNCATE", self.sql)
+        self.assertIn("TG_OP IN ('DELETE', 'TRUNCATE')", body)
         self.assertIn("FOR EACH ROW", self.sql)
+        self.assertIn("FOR EACH STATEMENT", self.sql)
 
 
 if __name__ == "__main__":
