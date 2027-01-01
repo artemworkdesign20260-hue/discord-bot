@@ -154,6 +154,7 @@ class SandboxBrokerCleanupMigrationTests(unittest.TestCase):
         self.assertIn("$acl_hardening$", self.sql)
         self.assertIn("pg_catalog.aclexplode", self.sql)
         self.assertIn("REVOKE ALL ON FUNCTION public.%I(%s) FROM PUBLIC", self.sql)
+        self.assertIn("REVOKE GRANT OPTION FOR EXECUTE ON FUNCTION public.%I(%s) FROM sandbox_broker_supervisor CASCADE", self.sql)
         self.assertIn("GRANT EXECUTE ON FUNCTION public.%I(%s) TO sandbox_broker_supervisor", self.sql)
         self.assertIn("'text, text, integer'", self.sql)
         self.assertIn("'text, text, text, bigint, integer'", self.sql)
