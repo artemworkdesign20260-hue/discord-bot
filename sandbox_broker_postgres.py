@@ -12,6 +12,8 @@ from collections.abc import Mapping
 from datetime import datetime, timezone
 from typing import Protocol
 
+from sandbox_broker_protocol import QAJobSubmission
+
 _KEY_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{2,127}$")
 _TENANT_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{2,127}$")
 _NONCE = re.compile(r"^[A-Za-z0-9_-]{22,128}$")
@@ -81,6 +83,36 @@ class PostgresBrokerAuthAdapters:
         if not isinstance(secret, bytes) or len(secret) < 32:
             raise RuntimeError("Broker KMS returned an invalid signing key.")
         return secret, tenant_id
+
+    async def enqueue_job(
+        self, tenant_id: str, submission: QAJobSubmission
+    ) -> Mapping[str, object]:
+        """Enqueue for the authenticated tenant; never accept tenant from payload."""
+        if not isinstance(tenant_id, str) or not _TENANT_ID.fullmatch(tenant_id):
+            raise ValueError("Broker tenant identity is invalid.")
+        if not isinstance(submission, QAJobSubmission):
+            raise ValueError("Broker job submission is invalid.")
+        result = await self._pool.fetchval(
+            "SELECT public.sandbox_broker_enqueue_job($1, $2, $3, $4, $5)",
+            submission.idempotency_key,
+            tenant_id,
+            submission.artifact_sha256,
+            submission.deadline_seconds,
+            submission.max_attempts,
+        )
+        if (
+            not isinstance(result, Mapping)
+            or set(result) != {"job_id", "state", "artifact_sha256"}
+            or not isinstance(result["job_id"], str)
+            or not isinstance(result["state"], str)
+            or not isinstance(result["artifact_sha256"], str)
+        ):
+            raise RuntimeError("Broker enqueue function returned an invalid result.")
+        if result["state"] not in {"QUEUED", "EXISTING"}:
+            raise RuntimeError("Broker enqueue function returned an invalid state.")
+        if result["artifact_sha256"] != submission.artifact_sha256:
+            raise RuntimeError("Broker enqueue function returned a mismatched artifact.")
+        return dict(result)
 
     async def consume_nonce(self, key_id: str, nonce: str, expires_at: int) -> bool:
         if (
