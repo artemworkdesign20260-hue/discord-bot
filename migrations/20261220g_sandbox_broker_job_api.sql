@@ -205,7 +205,8 @@ BEGIN
         RETURN created_job;
     END IF;
 
-    SELECT job_id, tenant_id, artifact_sha256, deadline_seconds, attempt_limit
+    SELECT job_id, tenant_id, artifact_sha256, platform, qa_profile,
+           deadline_seconds, attempt_limit
     INTO existing_job
     FROM public.sandbox_broker_jobs
     WHERE idempotency_key = p_idempotency_key;
