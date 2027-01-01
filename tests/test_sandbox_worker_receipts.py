@@ -1,0 +1,226 @@
+import base64
+import unittest
+
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+from sandbox_worker_receipts import (
+    ReceiptTrustUnavailable,
+    ReceiptVerificationError,
+    WorkerAssignment,
+    canonical_receipt_bytes,
+    verify_worker_and_cleanup_receipts,
+)
+
+
+class FakeKeyRegistry:
+    def __init__(self, keys):
+        self.keys = keys
+
+    def lookup_public_key(self, issuer, key_id, purpose):
+        return self.keys.get((issuer, key_id, purpose))
+
+
+class FakeReplayStore:
+    def __init__(self):
+        self.consumed = set()
+        self.calls = []
+
+    def consume_many(self, entries, *, expires_at, now):
+        self.calls.append((entries, expires_at, now))
+        if any(entry in self.consumed for entry in entries):
+            return False
+        self.consumed.update(entries)
+        return True
+
+
+class SandboxWorkerReceiptTests(unittest.TestCase):
+    def setUp(self):
+        self.now = 2_000_000_000
+        self.assignment = WorkerAssignment(
+            job_id="qa-job-123",
+            tenant_id="tenant-alpha-01",
+            attempt_count=2,
+            worker_id="worker-attempt-0002",
+            lease_revision=9,
+            artifact_sha256="a" * 64,
+            qa_profile="discord-offline-v1",
+            runner_image_digest="b" * 64,
+        )
+        self.worker_private = Ed25519PrivateKey.generate()
+        self.provider_private = Ed25519PrivateKey.generate()
+        self.registry = FakeKeyRegistry({
+            (self.assignment.worker_id, "worker-key-01", "worker-result"):
+                self.public_bytes(self.worker_private),
+            ("cloud-provider", "provider-key-01", "provider-cleanup"):
+                self.public_bytes(self.provider_private),
+        })
+        self.replay = FakeReplayStore()
+        self.worker = {
+            "version": 1,
+            "issuer": self.assignment.worker_id,
+            "key_id": "worker-key-01",
+            "job_id": self.assignment.job_id,
+            "tenant_id": self.assignment.tenant_id,
+            "attempt_count": self.assignment.attempt_count,
+            "lease_revision": self.assignment.lease_revision,
+            "artifact_sha256": self.assignment.artifact_sha256,
+            "qa_profile": self.assignment.qa_profile,
+            "runner_image_digest": self.assignment.runner_image_digest,
+            "receipt_id": "workerReceiptNonce_123456",
+            "issued_at": self.now - 20,
+            "expires_at": self.now + 120,
+            "status": "PASSED",
+            "checks_passed": True,
+            "health_check_passed": True,
+            "test_report_sha256": "c" * 64,
+        }
+        self.provider = {
+            "version": 1,
+            "issuer": "cloud-provider",
+            "key_id": "provider-key-01",
+            "job_id": self.assignment.job_id,
+            "tenant_id": self.assignment.tenant_id,
+            "attempt_count": self.assignment.attempt_count,
+            "lease_revision": self.assignment.lease_revision,
+            "artifact_sha256": self.assignment.artifact_sha256,
+            "qa_profile": self.assignment.qa_profile,
+            "runner_image_digest": self.assignment.runner_image_digest,
+            "worker_id": self.assignment.worker_id,
+            "receipt_id": "providerCleanupNonce_123456",
+            "issued_at": self.now - 5,
+            "expires_at": self.now + 120,
+            "resource_id": "container-resource-123",
+            "isolation_attestation_sha256": "d" * 64,
+            "cleanup_status": "DELETED",
+        }
+
+    @staticmethod
+    def public_bytes(private_key):
+        return private_key.public_key().public_bytes(
+            encoding=serialization.Encoding.Raw,
+            format=serialization.PublicFormat.Raw,
+        )
+
+    @staticmethod
+    def envelope(payload, private_key):
+        signature = private_key.sign(canonical_receipt_bytes(payload))
+        encoded = base64.urlsafe_b64encode(signature).decode("ascii").rstrip("=")
+        return {"payload": dict(payload), "signature": encoded}
+
+    def envelopes(self, worker=None, provider=None):
+        return (
+            self.envelope(worker or self.worker, self.worker_private),
+            self.envelope(provider or self.provider, self.provider_private),
+        )
+
+    def verify(self, worker=None, provider=None):
+        worker_envelope, provider_envelope = self.envelopes(worker, provider)
+        return verify_worker_and_cleanup_receipts(
+            self.assignment,
+            worker_envelope,
+            provider_envelope,
+            key_registry=self.registry,
+            replay_store=self.replay,
+            now=self.now,
+        )
+
+    def test_valid_dual_signed_receipts_bind_to_exact_assignment(self):
+        result = self.verify()
+        self.assertEqual(result.assignment, self.assignment)
+        self.assertEqual(result.status, "PASSED")
+        self.assertEqual(result.provider_resource_id, "container-resource-123")
+        self.assertEqual(result.cleanup_observed_at, self.now - 5)
+        self.assertEqual(len(self.replay.calls), 1)
+        self.assertEqual(len(self.replay.calls[0][0]), 2)
+
+    def test_replay_is_rejected(self):
+        self.verify()
+        with self.assertRaisesRegex(ReceiptVerificationError, "already been used"):
+            self.verify()
+        self.assertEqual(len(self.replay.calls), 2)
+
+    def test_tenant_attempt_revision_and_artifact_substitution_are_rejected(self):
+        for field, value in (
+            ("tenant_id", "tenant-other-99"),
+            ("attempt_count", 3),
+            ("lease_revision", 10),
+            ("artifact_sha256", "e" * 64),
+            ("runner_image_digest", "f" * 64),
+        ):
+            with self.subTest(field=field):
+                worker = dict(self.worker, **{field: value})
+                with self.assertRaises(ReceiptVerificationError):
+                    self.verify(worker=worker)
+        self.assertEqual(self.replay.calls, [])
+
+    def test_provider_must_attest_same_worker_and_resource_cleanup(self):
+        for changes in (
+            {"worker_id": "worker-other-0003"},
+            {"cleanup_status": "CLEANUP_PENDING"},
+            {"isolation_attestation_sha256": "invalid"},
+        ):
+            with self.subTest(changes=changes):
+                provider = dict(self.provider, **changes)
+                with self.assertRaises(ReceiptVerificationError):
+                    self.verify(provider=provider)
+        self.assertEqual(self.replay.calls, [])
+
+    def test_provider_cleanup_must_follow_worker_execution(self):
+        provider = dict(self.provider, issued_at=self.now - 30)
+        with self.assertRaisesRegex(ReceiptVerificationError, "execution window"):
+            self.verify(provider=provider)
+        self.assertEqual(self.replay.calls, [])
+
+    def test_passed_requires_successful_checks_and_health(self):
+        worker = dict(self.worker, checks_passed=False)
+        with self.assertRaisesRegex(ReceiptVerificationError, "PASSED requires"):
+            self.verify(worker=worker)
+        self.assertEqual(self.replay.calls, [])
+
+    def test_expired_receipt_is_rejected_before_replay_consumption(self):
+        worker = dict(self.worker, expires_at=self.now - 1)
+        with self.assertRaisesRegex(ReceiptVerificationError, "expired"):
+            self.verify(worker=worker)
+        self.assertEqual(self.replay.calls, [])
+
+    def test_bad_signature_is_rejected_before_replay_consumption(self):
+        worker_envelope, provider_envelope = self.envelopes()
+        worker_envelope["signature"] = "A" * 86
+        with self.assertRaises(ReceiptVerificationError):
+            verify_worker_and_cleanup_receipts(
+                self.assignment, worker_envelope, provider_envelope,
+                key_registry=self.registry, replay_store=self.replay, now=self.now,
+            )
+        self.assertEqual(self.replay.calls, [])
+
+    def test_missing_trusted_key_fails_closed(self):
+        registry = FakeKeyRegistry({})
+        worker_envelope, provider_envelope = self.envelopes()
+        with self.assertRaises(ReceiptTrustUnavailable):
+            verify_worker_and_cleanup_receipts(
+                self.assignment, worker_envelope, provider_envelope,
+                key_registry=registry, replay_store=self.replay, now=self.now,
+            )
+        self.assertEqual(self.replay.calls, [])
+
+    def test_replay_store_failure_fails_closed(self):
+        class BrokenReplayStore:
+            def consume_many(self, entries, *, expires_at, now):
+                raise OSError("database unavailable")
+
+        worker_envelope, provider_envelope = self.envelopes()
+        with self.assertRaises(ReceiptTrustUnavailable):
+            verify_worker_and_cleanup_receipts(
+                self.assignment, worker_envelope, provider_envelope,
+                key_registry=self.registry, replay_store=BrokenReplayStore(), now=self.now,
+            )
+
+    def test_unknown_fields_are_rejected(self):
+        worker = dict(self.worker, cleanup_succeeded=True)
+        with self.assertRaisesRegex(ReceiptVerificationError, "fields"):
+            self.verify(worker=worker)
+
+
+if __name__ == "__main__":
+    unittest.main()
