@@ -238,5 +238,52 @@ class PostgresBrokerSupervisorTests(unittest.IsolatedAsyncioTestCase):
             )
 
 
+    async def test_claim_rejects_naive_or_inverted_lease_timestamps(self):
+        for deadline, expiry in (
+            (DEADLINE.replace(tzinfo=None), EXPIRY),
+            (DEADLINE, DEADLINE + timedelta(seconds=1)),
+            ("not-a-timestamp", EXPIRY),
+        ):
+            pool = FakeSupervisorPool()
+            supervisor = PostgresBrokerSupervisor(
+                pool=pool, supervisor_id="supervisor-a",
+                token_factory=lambda n: "T" * 48,
+            )
+            pool.result = {
+                "job_id": "job-broker-001",
+                "tenant_id": "tenant-alpha-01",
+                "artifact_ref": "sha256:" + "a" * 64,
+                "artifact_sha256": "a" * 64,
+                "platform": "Discord",
+                "qa_profile": "discord-offline-v1",
+                "attempt_count": 1,
+                "revision": 7,
+                "deadline_at": deadline,
+                "lease_expires_at": expiry,
+            }
+            with self.assertRaises(RuntimeError):
+                await supervisor.claim_one()
+
+    async def test_heartbeat_rejects_inverted_lease_timestamps_before_database(self):
+        pool = FakeSupervisorPool()
+        supervisor = PostgresBrokerSupervisor(pool=pool, supervisor_id="supervisor-a")
+        lease = BrokerLease(
+            supervisor_id="supervisor-a",
+            job_id="job-broker-001",
+            tenant_id="tenant-alpha-01",
+            artifact_ref="sha256:" + "a" * 64,
+            artifact_sha256="a" * 64,
+            platform="Discord",
+            qa_profile="discord-offline-v1",
+            attempt_count=1,
+            revision=1,
+            deadline_at=EXPIRY,
+            lease_expires_at=DEADLINE,
+            _lease_token="T" * 48,
+        )
+        with self.assertRaises(ValueError):
+            await supervisor.heartbeat(lease)
+        self.assertEqual(pool.calls, [])
+
 if __name__ == "__main__":
     unittest.main()
