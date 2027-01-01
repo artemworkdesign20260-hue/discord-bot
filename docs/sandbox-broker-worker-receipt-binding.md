@@ -316,7 +316,8 @@ candidate is written. The PostgreSQL cleanup suite now applies migrations E, G, 
 and P in order. It exercises assignment admission/history, exact assignment
 binding during outcome recording, least-privilege access, and cleanup lifecycle
 functions. The outcome integration tests verify missing assignments, stale
-attempts, and a concurrent attempt advance while an outcome call waits on the
+attempts, mismatched tenant/Worker/artifact/runner-image/deadline/assignment-time
+fields, and a concurrent attempt advance while an outcome call waits on the
 job-row lock. A passing boolean-only claim is explicitly rejected without
 mutating the job; signed Worker receipt persistence is still not implemented.
 
