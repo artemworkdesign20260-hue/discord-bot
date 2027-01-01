@@ -351,9 +351,14 @@ mutating the job; signed Worker receipt persistence is still not implemented.
    isolation mismatch, replay, invalid signatures, duplicate keys, invalid
    UTF-8, oversized input, and unavailable trust services. An ephemeral
    PostgreSQL integration test exercises key lookup, revocation, replay
-   rollback, and supervisor-only access in CI. Still required: operator key
-   provisioning/rotation procedures and independent review of the database
-   migration. Never trust a key embedded in a receipt.
+   rollback, and supervisor-only access in CI. Migration
+   `20270101q_sandbox_broker_receipt_key_immutability.sql` makes key identity
+   and public-key bytes append-only, blocks deletion, and permits only a
+   one-way revocation transition. Rotation must add a new `key_id` and revoke
+   the old identity; replacing key bytes under an existing identity is
+   rejected. Still required: operator key provisioning/rotation procedures
+   and independent review of the database migration. Never trust a key
+   embedded in a receipt.
 4. Persist the complete verified receipt and its exact assignment binding
    atomically through narrowly scoped SECURITY DEFINER functions. The current
    nonce function stores replay identities only; it does not persist the signed
