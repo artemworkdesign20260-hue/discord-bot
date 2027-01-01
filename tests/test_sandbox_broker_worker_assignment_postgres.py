@@ -281,6 +281,80 @@ class SandboxBrokerWorkerAssignmentPostgresTests(unittest.IsolatedAsyncioTestCas
         finally:
             await self.connection.execute("RESET ROLE")
 
+
+    async def test_launch_authorization_rejects_stale_or_substituted_execution_identity(self):
+        job_id = await self.create_job()
+        worker_id = "worker-" + secrets.token_hex(8)
+        self.assertIs(await self.assign(job_id, worker_id), True)
+
+        base = (
+            job_id, self.supervisor_id, self.token_hash, 7, 1,
+            self.tenant_id, self.artifact_sha256, worker_id, self.image_digest,
+        )
+        invalid_cases = (
+            (job_id, self.supervisor_id, self.token_hash, 8, 1,
+             self.tenant_id, self.artifact_sha256, worker_id, self.image_digest),
+            (job_id, self.supervisor_id, self.token_hash, 7, 2,
+             self.tenant_id, self.artifact_sha256, worker_id, self.image_digest),
+            (job_id, self.supervisor_id, self.token_hash, 7, 1,
+             "tenant-other-001", self.artifact_sha256, worker_id, self.image_digest),
+            (job_id, self.supervisor_id, self.token_hash, 7, 1,
+             self.tenant_id, "d" * 64, worker_id, self.image_digest),
+            (job_id, self.supervisor_id, self.token_hash, 7, 1,
+             self.tenant_id, self.artifact_sha256, "worker-" + secrets.token_hex(8), self.image_digest),
+            (job_id, self.supervisor_id, self.token_hash, 7, 1,
+             self.tenant_id, self.artifact_sha256, worker_id, "d" * 64),
+        )
+        for args in invalid_cases:
+            with self.subTest(args=args):
+                self.assertIs(
+                    await self.connection.fetchval(
+                        """
+                        SELECT public.sandbox_broker_worker_launch_is_authorized(
+                            $1, $2, $3, $4, $5, $6, $7, $8, $9
+                        )
+                        """,
+                        *args,
+                    ),
+                    False,
+                )
+
+        expired_job = await self.create_job(
+            lease_expires_at=self.now - timedelta(seconds=1)
+        )
+        expired_worker = "worker-" + secrets.token_hex(8)
+        # Assignment itself rejects an expired lease; this confirms the launch
+        # gate independently remains closed if a formerly live lease expires.
+        self.assertIs(await self.assign(expired_job, expired_worker), False)
+        self.assertIs(
+            await self.connection.fetchval(
+                """
+                SELECT public.sandbox_broker_worker_launch_is_authorized(
+                    $1, $2, $3, $4, $5, $6, $7, $8, $9
+                )
+                """,
+                expired_job, self.supervisor_id, self.token_hash, 7, 1,
+                self.tenant_id, self.artifact_sha256, expired_worker, self.image_digest,
+            ),
+            False,
+        )
+
+        await self.connection.execute(
+            "UPDATE public.sandbox_broker_jobs SET state = 'FAILED' WHERE job_id = $1",
+            job_id,
+        )
+        self.assertIs(
+            await self.connection.fetchval(
+                """
+                SELECT public.sandbox_broker_worker_launch_is_authorized(
+                    $1, $2, $3, $4, $5, $6, $7, $8, $9
+                )
+                """,
+                *base,
+            ),
+            False,
+        )
+
     async def test_launch_authorization_function_acl_is_supervisor_only(self):
         privileges = await self.connection.fetchrow(
             """
