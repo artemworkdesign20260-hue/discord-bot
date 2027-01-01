@@ -88,6 +88,7 @@ class ProviderResourceIdentity:
 class ProviderDestroyReceipt:
     provider: str
     account_scope: str
+    resource_type: str
     resource_id: str
     create_operation_id: str
     destroy_operation_id: str
