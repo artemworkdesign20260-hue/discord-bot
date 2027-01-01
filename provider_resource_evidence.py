@@ -138,5 +138,23 @@ class ProviderDestroyReceipt:
 
 
 def receipt_confirms_absence(receipt: ProviderDestroyReceipt) -> bool:
-    """Return structural state only; caller must separately trust adapter provenance."""
-    return receipt.observed_state == "ABSENT"
+    """Return validated structural absence only; this does not authenticate provenance."""
+    if not isinstance(receipt, ProviderDestroyReceipt):
+        return False
+    try:
+        expected = ProviderResourceIdentity.from_mapping({
+            "provider": receipt.provider,
+            "account_scope": receipt.account_scope,
+            "resource_id": receipt.resource_id,
+            "create_operation_id": receipt.create_operation_id,
+            "job_id": receipt.job_id,
+            "tenant_id": receipt.tenant_id,
+            "attempt_number": receipt.attempt_number,
+            "artifact_sha256": receipt.artifact_sha256,
+        })
+        validated = ProviderDestroyReceipt.from_mapping(
+            receipt.to_mapping(), expected=expected
+        )
+    except (AttributeError, TypeError, ValueError):
+        return False
+    return validated.observed_state == "ABSENT"
