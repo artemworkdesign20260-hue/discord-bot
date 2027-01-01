@@ -21,21 +21,30 @@ def build_github_tree_entries(root_dir: str, files: dict[str, str]) -> list[dict
 
     root_parts = root_dir.split("/")
     root = PurePosixPath(root_dir)
+    try:
+        root_bytes = root_dir.encode("utf-8", errors="strict")
+    except UnicodeEncodeError as error:
+        raise ValueError("Кореневий каталог містить некоректний Unicode.") from error
+    reserved_root_names = {
+        "CON", "PRN", "AUX", "NUL",
+        *(f"COM{index}" for index in range(1, 10)),
+        *(f"LPT{index}" for index in range(1, 10)),
+    }
     if (
         not root.parts
         or root.is_absolute()
         or "\\" in root_dir
         or ":" in root_dir
+        or len(root_bytes) > MAX_PROJECT_PATH_BYTES
         or unicodedata.normalize("NFC", root_dir) != root_dir
         or any(
             part in {"", ".", ".."}
             or part.endswith((".", " "))
-            or part.split(".", 1)[0].upper() in {
-            "CON", "PRN", "AUX", "NUL",
-            *(f"COM{index}" for index in range(1, 10)),
-            *(f"LPT{index}" for index in range(1, 10)),
-        }
-            or any(ord(character) < 32 or ord(character) == 127 for character in part)
+            or part.split(".", 1)[0].upper() in reserved_root_names
+            or any(
+                unicodedata.category(character) in {"Cc", "Cf"}
+                for character in part
+            )
             for part in root_parts
         )
     ):
@@ -87,6 +96,8 @@ def build_github_tree_entries(root_dir: str, files: dict[str, str]) -> list[dict
         ):
             raise ValueError(f"Некоректний шлях файлу проєкту: {filename!r}.")
         full_path = str(root / relative)
+        if len(full_path.encode("utf-8")) > MAX_PROJECT_PATH_BYTES:
+            raise ValueError(f"Шлях файлу проєкту надто довгий: {full_path!r}.")
         canonical_path = full_path.casefold()
         if full_path in seen or canonical_path in canonical_seen:
             raise ValueError(f"Повторний або неоднозначний шлях файлу проєкту: {full_path}.")
@@ -218,6 +229,8 @@ async def publish_files_atomically(
     """Publish a complete project; optionally create a parentless, clean project branch."""
     if orphan_new_branch and not create_branch_if_missing:
         raise ValueError("Ізольована публікація потребує create_branch_if_missing=True.")
+    if not isinstance(commit_message, str) or not commit_message.strip() or len(commit_message) > 500:
+        raise ValueError("Некоректне або надто довге повідомлення коміту.")
 
     entries = build_github_tree_entries(root_dir, files)
     branch = validate_git_branch_name(branch)
