@@ -260,6 +260,30 @@ async def publish_files_atomically(
         raise ValueError("GitHub API URL має використовувати безпечну HTTPS адресу.")
 
     api_url = api_url.rstrip("/")
+    if not isinstance(headers, dict):
+        raise ValueError("Заголовки GitHub API мають бути словником.")
+    header_items = list(headers.items())
+    safe_headers = {}
+    seen_header_names = set()
+    header_bytes = 0
+    for name, value in header_items:
+        if (
+            not isinstance(name, str)
+            or not name.isascii()
+            or not re.fullmatch(r"[A-Za-z0-9-]+", name)
+            or not isinstance(value, str)
+            or not value.isascii()
+            or len(value) > 8192
+            or any(ord(character) < 0x20 or ord(character) == 0x7f for character in value)
+            or name.casefold() in seen_header_names
+        ):
+            raise ValueError("Заголовки GitHub API містять некоректні або неоднозначні значення.")
+        seen_header_names.add(name.casefold())
+        header_bytes += len(name) + len(value)
+        if header_bytes > 16384:
+            raise ValueError("Заголовки GitHub API перевищують допустимий розмір.")
+        safe_headers[name] = value
+    headers = safe_headers
     entries = build_github_tree_entries(root_dir, files)
     branch = validate_git_branch_name(branch)
     branch_ref = quote(branch, safe="/")
