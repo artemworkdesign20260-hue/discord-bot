@@ -159,6 +159,24 @@ Any mismatch, missing key, expired/revoked key, replay, timeout, malformed
 receipt, or verifier outage must fail closed and must not create a PASSED
 candidate.
 
+## Terminal-result schema is not an authenticated callback
+
+`QATerminalResult` validates the shape and consistency of a terminal result.
+Its booleans (`worker_isolation_confirmed`, `checks_passed`,
+`health_check_passed`, and `cleanup_succeeded`) are still caller-supplied
+claims. A structurally valid `PASSED` mapping is not a signed Worker receipt,
+a provider cleanup receipt, or proof of isolation. It must not be used as a
+publication permit.
+
+The current `sandbox_broker_http.py` exposes only job submission
+(`POST /v1/qa/jobs`); it has no authenticated Worker-result or provider-cleanup
+callback route. The current PostgreSQL adapter enqueues jobs and handles API
+credentials/nonces; it does not persist terminal results. Therefore there is
+not yet an end-to-end broker path from job claim through authenticated result,
+resource cleanup, final outcome, and publication. Keep the existing
+`main.py` publication gate closed until that complete path exists and has
+integration coverage.
+
 ## Current verifier boundary
 
 `verify_worker_and_cleanup_receipts` is a cryptographic claim verifier, not a
