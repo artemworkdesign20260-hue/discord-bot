@@ -372,15 +372,15 @@ ALTER FUNCTION public.sandbox_broker_heartbeat_job(TEXT, TEXT, TEXT, BIGINT, INT
 REVOKE CREATE ON SCHEMA public FROM sandbox_broker_job_api_owner;
 
 REVOKE ALL ON FUNCTION public.sandbox_broker_enqueue_job(TEXT, TEXT, TEXT, INTEGER, INTEGER)
-    FROM PUBLIC, sandbox_broker_worker, sandbox_broker_supervisor;
+    FROM PUBLIC, sandbox_broker_worker, sandbox_broker_supervisor CASCADE;
 GRANT EXECUTE ON FUNCTION public.sandbox_broker_enqueue_job(TEXT, TEXT, TEXT, INTEGER, INTEGER)
     TO sandbox_broker_api;
 REVOKE ALL ON FUNCTION public.sandbox_broker_claim_job(TEXT, TEXT, INTEGER)
-    FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker;
+    FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker CASCADE;
 GRANT EXECUTE ON FUNCTION public.sandbox_broker_claim_job(TEXT, TEXT, INTEGER)
     TO sandbox_broker_supervisor;
 REVOKE ALL ON FUNCTION public.sandbox_broker_heartbeat_job(TEXT, TEXT, TEXT, BIGINT, INTEGER)
-    FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker;
+    FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker CASCADE;
 GRANT EXECUTE ON FUNCTION public.sandbox_broker_heartbeat_job(TEXT, TEXT, TEXT, BIGINT, INTEGER)
     TO sandbox_broker_supervisor;
 
@@ -450,10 +450,10 @@ BEGIN
           )
     LOOP
         EXECUTE pg_catalog.format(
-            'REVOKE ALL ON FUNCTION public.%I(%s) FROM PUBLIC',
+            'REVOKE ALL ON FUNCTION public.%I(%s) FROM PUBLIC CASCADE',
             function_record.proname,
             function_record.identity_arguments
-        );
+        ) CASCADE;
 
         FOR grantee_record IN
             SELECT DISTINCT role.rolname
@@ -472,11 +472,11 @@ BEGIN
               )
         LOOP
             EXECUTE pg_catalog.format(
-                'REVOKE ALL ON FUNCTION public.%I(%s) FROM %I',
+                'REVOKE ALL ON FUNCTION public.%I(%s) FROM %I CASCADE',
                 function_record.proname,
                 function_record.identity_arguments,
                 grantee_record.rolname
-            );
+            ) CASCADE;
         END LOOP;
 
         EXECUTE pg_catalog.format(
