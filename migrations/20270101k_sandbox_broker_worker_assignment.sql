@@ -15,11 +15,22 @@ BEGIN
     ) THEN
         RAISE EXCEPTION 'broker runtime roles have unsafe attributes';
     END IF;
-    IF NOT EXISTS (
-        SELECT 1 FROM pg_catalog.pg_roles
-        WHERE rolname = 'sandbox_broker_supervisor'
+    IF EXISTS (
+        SELECT 1 FROM unnest(ARRAY[
+            'sandbox_broker_api', 'sandbox_broker_worker', 'sandbox_broker_supervisor'
+        ]) AS required(role_name)
+        WHERE NOT EXISTS (
+            SELECT 1 FROM pg_catalog.pg_roles runtime_role
+            WHERE runtime_role.rolname = required.role_name
+        )
     ) THEN
-        RAISE EXCEPTION 'sandbox_broker_supervisor role is required';
+        RAISE EXCEPTION 'dedicated broker API, worker, and supervisor roles are required';
+    END IF;
+    IF EXISTS (
+        SELECT 1 FROM pg_catalog.pg_roles
+        WHERE rolname = 'sandbox_broker_worker' AND rolcanlogin
+    ) THEN
+        RAISE EXCEPTION 'broker worker role must remain NOLOGIN';
     END IF;
     IF EXISTS (
         SELECT 1 FROM pg_catalog.pg_class
@@ -33,6 +44,7 @@ $preflight$;
 
 ALTER TABLE public.sandbox_broker_jobs
     ADD COLUMN IF NOT EXISTS assigned_worker_id TEXT,
+    ADD COLUMN IF NOT EXISTS assigned_attempt_count INTEGER,
     ADD COLUMN IF NOT EXISTS runner_image_digest CHAR(64),
     ADD COLUMN IF NOT EXISTS worker_assigned_at TIMESTAMPTZ;
 
@@ -40,12 +52,200 @@ ALTER TABLE public.sandbox_broker_jobs
     DROP CONSTRAINT IF EXISTS sandbox_broker_jobs_worker_assignment_shape_check;
 ALTER TABLE public.sandbox_broker_jobs
     ADD CONSTRAINT sandbox_broker_jobs_worker_assignment_shape_check CHECK (
-        (assigned_worker_id IS NULL AND runner_image_digest IS NULL AND worker_assigned_at IS NULL)
+        (assigned_worker_id IS NULL AND assigned_attempt_count IS NULL
+         AND runner_image_digest IS NULL AND worker_assigned_at IS NULL)
         OR
         (assigned_worker_id IS NOT NULL
-         AND assigned_worker_id ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$'
+         AND assigned_worker_id ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}
+    );
+
+DO $owner_role$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_catalog.pg_roles
+        WHERE rolname = 'sandbox_broker_assignment_owner'
+    ) THEN
+        CREATE ROLE sandbox_broker_assignment_owner NOLOGIN;
+    END IF;
+END;
+$owner_role$;
+
+DO $owner_membership$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM pg_catalog.pg_auth_members membership
+        WHERE membership.roleid = (
+            SELECT oid FROM pg_catalog.pg_roles WHERE rolname = 'sandbox_broker_assignment_owner'
+        ) OR membership.member = (
+            SELECT oid FROM pg_catalog.pg_roles WHERE rolname = 'sandbox_broker_assignment_owner'
+        )
+    ) THEN
+        RAISE EXCEPTION 'sandbox_broker_assignment_owner must not participate in role memberships';
+    END IF;
+END;
+$owner_membership$;
+
+ALTER ROLE sandbox_broker_assignment_owner
+    NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+GRANT sandbox_broker_assignment_owner TO CURRENT_USER;
+GRANT USAGE ON SCHEMA public TO sandbox_broker_assignment_owner;
+GRANT SELECT, UPDATE ON public.sandbox_broker_jobs TO sandbox_broker_assignment_owner;
+
+CREATE OR REPLACE FUNCTION public.sandbox_broker_assign_worker(
+    p_job_id TEXT,
+    p_supervisor_id TEXT,
+    p_lease_token_hash TEXT,
+    p_expected_revision BIGINT,
+    p_worker_id TEXT,
+    p_runner_image_digest TEXT
+)
+RETURNS BOOLEAN
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog
+AS $assign_worker$
+BEGIN
+    IF COALESCE(p_job_id, '') !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{2,127}$'
+       OR COALESCE(p_supervisor_id, '') !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
+       OR COALESCE(p_lease_token_hash, '') !~ '^[0-9a-f]{64}$'
+       OR p_expected_revision IS NULL OR p_expected_revision < 1
+       OR COALESCE(p_worker_id, '') !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$'
+       OR COALESCE(p_runner_image_digest, '') !~ '^[0-9a-f]{64}$' THEN
+        RAISE EXCEPTION 'broker worker assignment arguments are invalid'
+            USING ERRCODE = '22023';
+    END IF;
+
+    UPDATE public.sandbox_broker_jobs
+    SET assigned_worker_id = p_worker_id,
+        assigned_attempt_count = attempt_count,
+        runner_image_digest = p_runner_image_digest,
+        worker_assigned_at = clock_timestamp(),
+        updated_at = clock_timestamp()
+    WHERE job_id = p_job_id
+      AND state = 'RUNNING'
+      AND lease_owner = p_supervisor_id
+      AND lease_token_hash = p_lease_token_hash
+      AND revision = p_expected_revision
+      AND lease_expires_at > clock_timestamp()
+      AND lease_deadline_at > clock_timestamp()
+      AND assigned_attempt_count IS DISTINCT FROM attempt_count;
+
+    RETURN FOUND;
+END;
+$assign_worker$;
+
+ALTER FUNCTION public.sandbox_broker_assign_worker(TEXT, TEXT, TEXT, BIGINT, TEXT, TEXT)
+    OWNER TO sandbox_broker_assignment_owner;
+
+REVOKE ALL ON TABLE public.sandbox_broker_jobs
+    FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker, sandbox_broker_supervisor CASCADE;
+REVOKE ALL ON FUNCTION public.sandbox_broker_assign_worker(TEXT, TEXT, TEXT, BIGINT, TEXT, TEXT)
+    FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker CASCADE;
+GRANT EXECUTE ON FUNCTION public.sandbox_broker_assign_worker(TEXT, TEXT, TEXT, BIGINT, TEXT, TEXT)
+    TO sandbox_broker_supervisor;
+GRANT USAGE ON SCHEMA public TO sandbox_broker_supervisor;
+
+REVOKE CREATE ON SCHEMA public FROM sandbox_broker_assignment_owner;
+REVOKE sandbox_broker_assignment_owner FROM CURRENT_USER;
+COMMIT;
+
+         AND assigned_attempt_count IS NOT NULL
+         AND assigned_attempt_count BETWEEN 1 AND attempt_count
          AND runner_image_digest IS NOT NULL
-         AND runner_image_digest ~ '^[0-9a-f]{64}$'
+         AND runner_image_digest ~ '^[0-9a-f]{64}
+    );
+
+DO $owner_role$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_catalog.pg_roles
+        WHERE rolname = 'sandbox_broker_assignment_owner'
+    ) THEN
+        CREATE ROLE sandbox_broker_assignment_owner NOLOGIN;
+    END IF;
+END;
+$owner_role$;
+
+DO $owner_membership$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM pg_catalog.pg_auth_members membership
+        WHERE membership.roleid = (
+            SELECT oid FROM pg_catalog.pg_roles WHERE rolname = 'sandbox_broker_assignment_owner'
+        ) OR membership.member = (
+            SELECT oid FROM pg_catalog.pg_roles WHERE rolname = 'sandbox_broker_assignment_owner'
+        )
+    ) THEN
+        RAISE EXCEPTION 'sandbox_broker_assignment_owner must not participate in role memberships';
+    END IF;
+END;
+$owner_membership$;
+
+ALTER ROLE sandbox_broker_assignment_owner
+    NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+GRANT sandbox_broker_assignment_owner TO CURRENT_USER;
+GRANT USAGE ON SCHEMA public TO sandbox_broker_assignment_owner;
+GRANT SELECT, UPDATE ON public.sandbox_broker_jobs TO sandbox_broker_assignment_owner;
+
+CREATE OR REPLACE FUNCTION public.sandbox_broker_assign_worker(
+    p_job_id TEXT,
+    p_supervisor_id TEXT,
+    p_lease_token_hash TEXT,
+    p_expected_revision BIGINT,
+    p_worker_id TEXT,
+    p_runner_image_digest TEXT
+)
+RETURNS BOOLEAN
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog
+AS $assign_worker$
+BEGIN
+    IF COALESCE(p_job_id, '') !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{2,127}$'
+       OR COALESCE(p_supervisor_id, '') !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
+       OR COALESCE(p_lease_token_hash, '') !~ '^[0-9a-f]{64}$'
+       OR p_expected_revision IS NULL OR p_expected_revision < 1
+       OR COALESCE(p_worker_id, '') !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$'
+       OR COALESCE(p_runner_image_digest, '') !~ '^[0-9a-f]{64}$' THEN
+        RAISE EXCEPTION 'broker worker assignment arguments are invalid'
+            USING ERRCODE = '22023';
+    END IF;
+
+    UPDATE public.sandbox_broker_jobs
+    SET assigned_worker_id = p_worker_id,
+        runner_image_digest = p_runner_image_digest,
+        worker_assigned_at = clock_timestamp(),
+        updated_at = clock_timestamp()
+    WHERE job_id = p_job_id
+      AND state = 'RUNNING'
+      AND lease_owner = p_supervisor_id
+      AND lease_token_hash = p_lease_token_hash
+      AND revision = p_expected_revision
+      AND lease_expires_at > clock_timestamp()
+      AND lease_deadline_at > clock_timestamp()
+      AND assigned_worker_id IS NULL
+      AND runner_image_digest IS NULL
+      AND worker_assigned_at IS NULL;
+
+    RETURN FOUND;
+END;
+$assign_worker$;
+
+ALTER FUNCTION public.sandbox_broker_assign_worker(TEXT, TEXT, TEXT, BIGINT, TEXT, TEXT)
+    OWNER TO sandbox_broker_assignment_owner;
+
+REVOKE ALL ON TABLE public.sandbox_broker_jobs
+    FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker, sandbox_broker_supervisor CASCADE;
+REVOKE ALL ON FUNCTION public.sandbox_broker_assign_worker(TEXT, TEXT, TEXT, BIGINT, TEXT, TEXT)
+    FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker CASCADE;
+GRANT EXECUTE ON FUNCTION public.sandbox_broker_assign_worker(TEXT, TEXT, TEXT, BIGINT, TEXT, TEXT)
+    TO sandbox_broker_supervisor;
+GRANT USAGE ON SCHEMA public TO sandbox_broker_supervisor;
+
+REVOKE CREATE ON SCHEMA public FROM sandbox_broker_assignment_owner;
+REVOKE sandbox_broker_assignment_owner FROM CURRENT_USER;
+COMMIT;
+
          AND worker_assigned_at IS NOT NULL)
     );
 
