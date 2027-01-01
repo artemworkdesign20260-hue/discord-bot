@@ -129,6 +129,20 @@ class SandboxBrokerReceiptTrustPostgresTests(unittest.IsolatedAsyncioTestCase):
     async def consume(self, entries):
         return await self.consume_on(self.connection, entries)
 
+    async def test_guard_function_is_owned_by_dedicated_receipt_role(self):
+        owner = await self.connection.fetchval(
+            """
+            SELECT pg_catalog.pg_get_userbyid(procedure.proowner)
+            FROM pg_catalog.pg_proc AS procedure
+            JOIN pg_catalog.pg_namespace AS namespace
+              ON namespace.oid = procedure.pronamespace
+            WHERE namespace.nspname = 'public'
+              AND procedure.proname = 'sandbox_broker_guard_receipt_key_mutation'
+              AND procedure.pronargs = 0
+            """
+        )
+        self.assertEqual(owner, "sandbox_broker_receipt_owner")
+
     async def test_migration_creates_active_key_lookup(self):
         key = await self.connection.fetchval(
             "SELECT public.sandbox_broker_lookup_receipt_key($1, $2, $3)",
