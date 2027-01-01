@@ -198,6 +198,58 @@ GRANT EXECUTE ON FUNCTION public.sandbox_broker_worker_launch_is_authorized(
     TEXT, TEXT, TEXT, BIGINT, INTEGER, TEXT, TEXT, TEXT, TEXT
 ) TO sandbox_broker_supervisor;
 
+-- Harden the complete ACL, including any nonstandard grants left by an
+-- earlier/manual definition. Only the NOLOGIN owner and Supervisor may execute.
+DO $launch_function_acl_hardening$
+DECLARE
+    launch_oid OID;
+    owner_oid OID;
+    supervisor_oid OID;
+    grantee_record RECORD;
+BEGIN
+    SELECT procedure.oid, procedure.proowner, supervisor.oid
+    INTO launch_oid, owner_oid, supervisor_oid
+    FROM pg_catalog.pg_proc procedure
+    JOIN pg_catalog.pg_namespace namespace
+      ON namespace.oid = procedure.pronamespace
+    JOIN pg_catalog.pg_roles supervisor
+      ON supervisor.rolname = 'sandbox_broker_supervisor'
+    WHERE namespace.nspname = 'public'
+      AND procedure.proname = 'sandbox_broker_worker_launch_is_authorized'
+      AND pg_catalog.oidvectortypes(procedure.proargtypes)
+          = 'text, text, text, bigint, integer, text, text, text, text';
+
+    IF launch_oid IS NULL OR owner_oid IS NULL OR supervisor_oid IS NULL THEN
+        RAISE EXCEPTION 'expected broker worker launch authorization function is missing';
+    END IF;
+
+    REVOKE ALL ON FUNCTION public.sandbox_broker_worker_launch_is_authorized(
+        TEXT, TEXT, TEXT, BIGINT, INTEGER, TEXT, TEXT, TEXT, TEXT
+    ) FROM PUBLIC CASCADE;
+
+    FOR grantee_record IN
+        SELECT DISTINCT role.rolname
+        FROM pg_catalog.pg_proc procedure
+        CROSS JOIN LATERAL pg_catalog.aclexplode(
+            COALESCE(
+                procedure.proacl,
+                pg_catalog.acldefault('f', procedure.proowner)
+            )
+        ) privilege
+        JOIN pg_catalog.pg_roles role ON role.oid = privilege.grantee
+        WHERE procedure.oid = launch_oid
+          AND privilege.grantee NOT IN (owner_oid, supervisor_oid)
+    LOOP
+        EXECUTE pg_catalog.format(
+            'REVOKE ALL ON FUNCTION public.sandbox_broker_worker_launch_is_authorized(TEXT, TEXT, TEXT, BIGINT, INTEGER, TEXT, TEXT, TEXT, TEXT) FROM %I CASCADE',
+            grantee_record.rolname
+        );
+    END LOOP;
+
+    EXECUTE 'REVOKE GRANT OPTION FOR EXECUTE ON FUNCTION public.sandbox_broker_worker_launch_is_authorized(TEXT, TEXT, TEXT, BIGINT, INTEGER, TEXT, TEXT, TEXT, TEXT) FROM sandbox_broker_supervisor CASCADE';
+END;
+$launch_function_acl_hardening$;
+
 DROP TRIGGER IF EXISTS sandbox_broker_runner_image_allowlist_guard
     ON public.sandbox_broker_jobs;
 CREATE TRIGGER sandbox_broker_runner_image_allowlist_guard
