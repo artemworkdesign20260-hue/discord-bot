@@ -94,6 +94,13 @@ class PostgresBrokerAuthAdaptersTests(unittest.IsolatedAsyncioTestCase):
             await self.adapters.consume_nonce("broker-key-001", "short", 1, 1893456000)
         self.assertEqual(self.pool.calls, [])
 
+    async def test_invalid_credential_version_rejected_before_database(self):
+        with self.assertRaises(ValueError):
+            await self.adapters.consume_nonce(
+                "broker-key-001", "abcdefghijklmnopqrstuv", True, 1893456000
+            )
+        self.assertEqual(self.pool.calls, [])
+
     async def test_invalid_database_nonce_result_fails_closed(self):
         self.pool.scalar = 1
         with self.assertRaises(RuntimeError):
