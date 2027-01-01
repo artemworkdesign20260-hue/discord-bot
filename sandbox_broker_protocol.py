@@ -85,6 +85,39 @@ class QAJobSubmission:
         }
 
 
+def _validate_terminal_result(value: Mapping) -> None:
+    if not isinstance(value, Mapping):
+        raise ValueError("QA terminal result must be an object.")
+    if set(value) != _ALLOWED_TERMINAL_FIELDS:
+        raise ValueError("QA terminal result contains missing or unsupported fields.")
+    if not isinstance(value["job_id"], str) or not _SAFE_JOB_ID.fullmatch(value["job_id"]):
+        raise ValueError("QA job identity is invalid.")
+    if not isinstance(value["status"], str) or value["status"] not in TERMINAL_STATES:
+        raise ValueError("QA result is not in an allowed terminal state.")
+    if not isinstance(value["artifact_sha256"], str) or not _SHA256.fullmatch(value["artifact_sha256"]):
+        raise ValueError("QA result artifact digest is invalid.")
+    if (
+        not isinstance(value["qa_profile"], str)
+        or value["qa_profile"] != "discord-offline-v1"
+    ):
+        raise ValueError("QA result profile is unsupported.")
+    for field in (
+        "worker_isolation_confirmed", "checks_passed",
+        "health_check_passed", "cleanup_succeeded",
+    ):
+        if type(value[field]) is not bool:
+            raise ValueError(f"QA result field must be boolean: {field}.")
+    if value["status"] == "PASSED":
+        for field in (
+            "worker_isolation_confirmed", "checks_passed",
+            "health_check_passed", "cleanup_succeeded",
+        ):
+            if value[field] is not True:
+                raise ValueError(f"PASSED requires {field}.")
+    # Failure results remain reportable when cleanup itself fails. Only PASSED
+    # is eligible for publication and requires positive cleanup proof.
+
+
 @dataclass(frozen=True, slots=True)
 class QATerminalResult:
     job_id: str
@@ -96,39 +129,23 @@ class QATerminalResult:
     health_check_passed: bool
     cleanup_succeeded: bool
 
+    def __post_init__(self) -> None:
+        # Dataclass constructors are public too; never let a direct instance
+        # bypass the same schema checks applied to wire mappings.
+        _validate_terminal_result({
+            "job_id": self.job_id,
+            "status": self.status,
+            "artifact_sha256": self.artifact_sha256,
+            "qa_profile": self.qa_profile,
+            "worker_isolation_confirmed": self.worker_isolation_confirmed,
+            "checks_passed": self.checks_passed,
+            "health_check_passed": self.health_check_passed,
+            "cleanup_succeeded": self.cleanup_succeeded,
+        })
+
     @classmethod
     def from_mapping(cls, value: Mapping) -> "QATerminalResult":
-        if not isinstance(value, Mapping):
-            raise ValueError("QA terminal result must be an object.")
-        if set(value) != _ALLOWED_TERMINAL_FIELDS:
-            raise ValueError("QA terminal result contains missing or unsupported fields.")
-        if not isinstance(value["job_id"], str) or not _SAFE_JOB_ID.fullmatch(value["job_id"]):
-            raise ValueError("QA job identity is invalid.")
-        if not isinstance(value["status"], str) or value["status"] not in TERMINAL_STATES:
-            raise ValueError("QA result is not in an allowed terminal state.")
-        if not isinstance(value["artifact_sha256"], str) or not _SHA256.fullmatch(value["artifact_sha256"]):
-            raise ValueError("QA result artifact digest is invalid.")
-        if (
-            not isinstance(value["qa_profile"], str)
-            or value["qa_profile"] != "discord-offline-v1"
-        ):
-            raise ValueError("QA result profile is unsupported.")
-        for field in (
-            "worker_isolation_confirmed", "checks_passed",
-            "health_check_passed", "cleanup_succeeded",
-        ):
-            if type(value[field]) is not bool:
-                raise ValueError(f"QA result field must be boolean: {field}.")
-        if value["status"] == "PASSED":
-            for field in (
-                "worker_isolation_confirmed", "checks_passed",
-                "health_check_passed", "cleanup_succeeded",
-            ):
-                if value[field] is not True:
-                    raise ValueError(f"PASSED requires {field}.")
-        # Failure results must remain reportable when cleanup itself fails.
-        # The orchestrator can record the failure, but only PASSED is eligible
-        # for publication and PASSED always requires positive cleanup proof.
+        _validate_terminal_result(value)
         return cls(**dict(value))
 
     def to_mapping(self) -> dict:
