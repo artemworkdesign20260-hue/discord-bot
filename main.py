@@ -680,15 +680,14 @@ async def verify_recovered_render_orders():
     async with recovered_order_verification_lock:
         try:
             async with db_pool.acquire() as connection:
-                rows = await connection.fetch(
+                # Bound this pass to the highest eligible order ID observed at
+                # its start. Keyset pagination then visits every page once,
+                # without repeatedly selecting the same first 100 pending rows.
+                max_order_id = await connection.fetchval(
                     """
-                    SELECT o.order_id, o.payload, r.bot_id
-                    FROM grox_orders AS o
-                    LEFT JOIN grox_discord_token_reservations AS r
-                      ON r.order_id = o.order_id
-                    WHERE o.status = 'DEPLOYMENT_RECOVERED'
-                    ORDER BY o.updated_at ASC
-                    LIMIT 100
+                    SELECT MAX(order_id)
+                    FROM grox_orders
+                    WHERE status = 'DEPLOYMENT_RECOVERED'
                     """
                 )
         except asyncio.CancelledError:
@@ -700,11 +699,44 @@ async def verify_recovered_render_orders():
             )
             return True
 
-        if not rows:
+        if max_order_id is None:
             return False
 
-        for row in rows:
-            order_id = row["order_id"]
+        last_order_id = 0
+        while last_order_id < max_order_id:
+            try:
+                async with db_pool.acquire() as connection:
+                    rows = await connection.fetch(
+                        """
+                        SELECT o.order_id, o.payload, r.bot_id
+                        FROM grox_orders AS o
+                        LEFT JOIN grox_discord_token_reservations AS r
+                          ON r.order_id = o.order_id
+                        WHERE o.status = 'DEPLOYMENT_RECOVERED'
+                          AND o.order_id > $1
+                          AND o.order_id <= $2
+                        ORDER BY o.order_id ASC
+                        LIMIT 100
+                        """,
+                        last_order_id,
+                        max_order_id,
+                    )
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:
+                print(
+                    "[RENDER RECOVERY VERIFY] Could not load recovered order page "
+                    f"({type(error).__name__}); remaining pages deferred."
+                )
+                return True
+
+            if not rows:
+                break
+
+            # Advance before processing so a failed row cannot pin the cursor.
+            last_order_id = rows[-1]["order_id"]
+            for row in rows:
+                order_id = row["order_id"]
             try:
                 payload = row["payload"]
                 if isinstance(payload, str):
