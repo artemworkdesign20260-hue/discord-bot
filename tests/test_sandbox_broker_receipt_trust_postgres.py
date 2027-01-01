@@ -130,9 +130,20 @@ class SandboxBrokerReceiptTrustPostgresTests(unittest.IsolatedAsyncioTestCase):
         return await self.consume_on(self.connection, entries)
 
     async def test_guard_function_is_owned_by_dedicated_receipt_role(self):
-        owner = await self.connection.fetchval(
+        guard = await self.connection.fetchrow(
             """
-            SELECT pg_catalog.pg_get_userbyid(procedure.proowner)
+            SELECT
+                pg_catalog.pg_get_userbyid(procedure.proowner) AS owner,
+                procedure.prosecdef AS security_definer,
+                pg_catalog.has_function_privilege(
+                    'sandbox_broker_api', procedure.oid, 'EXECUTE'
+                ) AS api_can_execute,
+                pg_catalog.has_function_privilege(
+                    'sandbox_broker_worker', procedure.oid, 'EXECUTE'
+                ) AS worker_can_execute,
+                pg_catalog.has_function_privilege(
+                    'sandbox_broker_supervisor', procedure.oid, 'EXECUTE'
+                ) AS supervisor_can_execute
             FROM pg_catalog.pg_proc AS procedure
             JOIN pg_catalog.pg_namespace AS namespace
               ON namespace.oid = procedure.pronamespace
@@ -141,7 +152,12 @@ class SandboxBrokerReceiptTrustPostgresTests(unittest.IsolatedAsyncioTestCase):
               AND procedure.pronargs = 0
             """
         )
-        self.assertEqual(owner, "sandbox_broker_receipt_owner")
+        self.assertIsNotNone(guard)
+        self.assertEqual(guard["owner"], "sandbox_broker_receipt_owner")
+        self.assertIs(guard["security_definer"], False)
+        self.assertIs(guard["api_can_execute"], False)
+        self.assertIs(guard["worker_can_execute"], False)
+        self.assertIs(guard["supervisor_can_execute"], False)
 
     async def test_migration_creates_active_key_lookup(self):
         key = await self.connection.fetchval(
