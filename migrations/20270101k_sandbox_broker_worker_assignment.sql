@@ -64,6 +64,10 @@ ALTER TABLE public.sandbox_broker_jobs
          AND worker_assigned_at IS NOT NULL)
     );
 
+CREATE UNIQUE INDEX IF NOT EXISTS sandbox_broker_jobs_assigned_worker_id_uidx
+    ON public.sandbox_broker_jobs (assigned_worker_id)
+    WHERE assigned_worker_id IS NOT NULL;
+
 DO $owner_role$
 BEGIN
     IF NOT EXISTS (
