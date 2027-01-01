@@ -7,6 +7,7 @@ dependencies and enforce TLS at the private ingress.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Awaitable, Callable, Mapping
 
 from aiohttp import web
@@ -20,6 +21,10 @@ from sandbox_broker_protocol import QAJobSubmission
 
 JOBS_PATH = "/v1/qa/jobs"
 MAX_REQUEST_BYTES = 64 * 1024
+_SAFE_JOB_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{2,127}$")
+_AUTH_HEADER_NAMES = (
+    "X-Grox-Key-Id", "X-Grox-Timestamp", "X-Grox-Nonce", "X-Grox-Signature",
+)
 
 CredentialLookup = Callable[[str], Awaitable[tuple[bytes, str] | None]]
 NonceConsumer = Callable[[str, str, int], Awaitable[bool]]
@@ -41,6 +46,10 @@ def create_broker_app(
             return web.json_response({"error": "invalid_request_target"}, status=400)
         if request.content_type != "application/json":
             return web.json_response({"error": "application_json_required"}, status=415)
+        # Reject duplicate security headers rather than relying on whichever
+        # duplicate a proxy or HTTP library happens to select.
+        if any(len(request.headers.getall(name, [])) != 1 for name in _AUTH_HEADER_NAMES):
+            return web.json_response({"error": "invalid_auth_headers"}, status=400)
 
         try:
             raw_body = await request.read()
@@ -79,16 +88,29 @@ def create_broker_app(
             # Never return database/provider exception text to an API caller.
             return web.json_response({"error": "broker_temporarily_unavailable"}, status=503)
 
+        # The dedicated DB enqueue function returns {job_id, state,
+        # artifact_sha256}; state=EXISTING is the idempotent replay path.
         if (
             not isinstance(result, Mapping)
-            or set(result) != {"job_id", "status", "artifact_sha256"}
-            or not all(isinstance(result[field], str) for field in result)
-            or result["status"] != "QUEUED"
+            or set(result) != {"job_id", "state", "artifact_sha256"}
+            or not isinstance(result["job_id"], str)
+            or not _SAFE_JOB_ID.fullmatch(result["job_id"])
+            or not isinstance(result["state"], str)
+            or result["state"] not in {"QUEUED", "EXISTING"}
+            or not isinstance(result["artifact_sha256"], str)
             or result["artifact_sha256"] != submission.artifact_sha256
         ):
             return web.json_response({"error": "invalid_broker_enqueue_result"}, status=502)
 
-        return web.json_response(dict(result), status=202)
+        response_payload = {
+            "job_id": result["job_id"],
+            "status": result["state"],
+            "artifact_sha256": result["artifact_sha256"],
+        }
+        return web.json_response(
+            response_payload,
+            status=202 if result["state"] == "QUEUED" else 200,
+        )
 
     app = web.Application(client_max_size=MAX_REQUEST_BYTES)
     app.router.add_post(JOBS_PATH, create_job)
