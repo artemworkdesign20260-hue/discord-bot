@@ -267,7 +267,7 @@ async def publish_files_atomically(
 
     async def request_json(method: str, url: str, *, payload=None):
         request = getattr(session, method.lower())
-        kwargs = {"headers": headers}
+        kwargs = {"headers": headers, "allow_redirects": False}
         if payload is not None:
             kwargs["json"] = payload
         async with request(url, **kwargs) as response:
