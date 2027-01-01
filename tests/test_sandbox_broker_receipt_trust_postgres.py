@@ -14,6 +14,11 @@ MIGRATION = (
     / "migrations"
     / "20270101m_sandbox_broker_receipt_trust_registry.sql"
 )
+KEY_GUARD_MIGRATION = (
+    Path(__file__).resolve().parents[1]
+    / "migrations"
+    / "20270101q_sandbox_broker_receipt_key_immutability.sql"
+)
 
 
 @unittest.skipUnless(DSN, "dedicated ephemeral PostgreSQL test service is not configured")
@@ -43,6 +48,18 @@ class SandboxBrokerReceiptTrustPostgresTests(unittest.IsolatedAsyncioTestCase):
                 "CREATE TABLE IF NOT EXISTS public.sandbox_broker_jobs (job_id TEXT PRIMARY KEY)"
             )
             await self.connection.execute(MIGRATION.read_text(encoding="utf-8"))
+
+        guard_exists = await self.connection.fetchval(
+            """
+            SELECT EXISTS (
+                SELECT 1 FROM pg_catalog.pg_trigger
+                WHERE tgname = 'sandbox_broker_receipt_keys_immutable'
+                  AND NOT tgisinternal
+            )
+            """
+        )
+        if not guard_exists:
+            await self.connection.execute(KEY_GUARD_MIGRATION.read_text(encoding="utf-8"))
 
         await self.connection.execute("DELETE FROM public.sandbox_broker_receipt_nonces")
         await self.connection.execute("DELETE FROM public.sandbox_broker_receipt_keys")
@@ -98,6 +115,71 @@ class SandboxBrokerReceiptTrustPostgresTests(unittest.IsolatedAsyncioTestCase):
             "worker-result", "worker-attempt-0002", "worker-key-01",
         )
         self.assertEqual(key, b"w" * 32)
+
+    async def test_trusted_key_material_is_immutable_and_revocation_is_one_way(self):
+        with self.assertRaises(asyncpg.ObjectNotInPrerequisiteStateError):
+            await self.connection.execute(
+                """
+                UPDATE public.sandbox_broker_receipt_keys
+                SET public_key = $1
+                WHERE purpose = 'worker-result'
+                  AND issuer = 'worker-attempt-0002'
+                  AND key_id = 'worker-key-01'
+                """,
+                b"x" * 32,
+            )
+
+        await self.connection.execute(
+            """
+            UPDATE public.sandbox_broker_receipt_keys
+            SET revoked_at = clock_timestamp()
+            WHERE purpose = 'worker-result'
+              AND issuer = 'worker-attempt-0002'
+              AND key_id = 'worker-key-01'
+            """
+        )
+        with self.assertRaises(asyncpg.ObjectNotInPrerequisiteStateError):
+            await self.connection.execute(
+                """
+                UPDATE public.sandbox_broker_receipt_keys
+                SET revoked_at = NULL
+                WHERE purpose = 'worker-result'
+                  AND issuer = 'worker-attempt-0002'
+                  AND key_id = 'worker-key-01'
+                """
+            )
+        with self.assertRaises(asyncpg.ObjectNotInPrerequisiteStateError):
+            await self.connection.execute(
+                """
+                DELETE FROM public.sandbox_broker_receipt_keys
+                WHERE purpose = 'worker-result'
+                  AND issuer = 'worker-attempt-0002'
+                  AND key_id = 'worker-key-01'
+                """
+            )
+
+        # Rotation is represented by a new key identity, never by replacing
+        # key bytes under an identity which an in-flight verifier may hold.
+        await self.connection.execute(
+            """
+            INSERT INTO public.sandbox_broker_receipt_keys
+                (purpose, issuer, key_id, public_key, not_before, not_after)
+            VALUES (
+                'worker-result', 'worker-attempt-0002', 'worker-key-02',
+                $1, clock_timestamp() - INTERVAL '1 minute',
+                clock_timestamp() + INTERVAL '10 minutes'
+            )
+            """,
+            b"n" * 32,
+        )
+        rotated_key = await self.connection.fetchval(
+            """
+            SELECT public.sandbox_broker_lookup_receipt_key(
+                'worker-result', 'worker-attempt-0002', 'worker-key-02'
+            )
+            """
+        )
+        self.assertEqual(rotated_key, b"n" * 32)
 
     async def test_revoked_keys_are_not_returned(self):
         await self.connection.execute(
