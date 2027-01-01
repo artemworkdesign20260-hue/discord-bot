@@ -176,11 +176,14 @@ class PostgresBrokerSupervisor:
             raise ValueError("Broker worker assignment identity is invalid.") from exc
         token_hash = hashlib.sha256(token_bytes).hexdigest()
         result = await self._pool.fetchval(
-            "SELECT public.sandbox_broker_assign_worker($1, $2, $3, $4, $5, $6)",
+            "SELECT public.sandbox_broker_assign_worker($1, $2, $3, $4, $5, $6, $7, $8, $9)",
             lease.job_id,
             self._supervisor_id,
             token_hash,
             lease.revision,
+            lease.attempt_count,
+            lease.tenant_id,
+            digest,
             worker_id,
             runner_image_digest,
         )
