@@ -353,8 +353,9 @@ mutating the job; signed Worker receipt persistence is still not implemented.
    PostgreSQL integration test exercises key lookup, revocation, replay
    rollback, and supervisor-only access in CI. Migration
    `20270101q_sandbox_broker_receipt_key_immutability.sql` makes key identity
-   and public-key bytes append-only, blocks deletion, and permits only a
-   one-way revocation transition. Rotation must add a new `key_id` and revoke
+   and public-key bytes append-only, blocks row deletion and `TRUNCATE`,
+   and permits only a one-way revocation transition. Rotation must add a new
+   `key_id` and revoke
    the old identity; replacing key bytes under an existing identity is
    rejected. The migration preflights that it runs as a database
    superuser or a member of the dedicated receipt-owner role, because the
