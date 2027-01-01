@@ -527,6 +527,13 @@ BEGIN
             );
         END LOOP;
 
+        -- The supervisor may execute these functions but must never delegate
+        -- that privilege to another role, including after a migration rerun.
+        EXECUTE pg_catalog.format(
+            'REVOKE GRANT OPTION FOR EXECUTE ON FUNCTION public.%I(%s) FROM sandbox_broker_supervisor CASCADE',
+            function_record.proname,
+            function_record.identity_arguments
+        );
         EXECUTE pg_catalog.format(
             'GRANT EXECUTE ON FUNCTION public.%I(%s) TO sandbox_broker_supervisor',
             function_record.proname,
