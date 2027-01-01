@@ -9,6 +9,8 @@ DECLARE
     actual_type TEXT;
     actual_not_null BOOLEAN;
     actual_attnum SMALLINT;
+    required_check RECORD;
+    actual_definition TEXT;
     job_id_attnum SMALLINT;
     attempt_count_attnum SMALLINT;
     worker_id_attnum SMALLINT;
@@ -108,6 +110,37 @@ BEGIN
     ) THEN
         RAISE EXCEPTION 'worker assignment history requires RESTRICT foreign key to broker jobs';
     END IF;
+
+    FOR required_check IN
+        SELECT * FROM (VALUES
+            ('sandbox_broker_worker_assignments_tenant_id_check', ARRAY['tenant_id', '~', 'A-Za-z0-9']::TEXT[]),
+            ('sandbox_broker_worker_assignments_attempt_count_check', ARRAY['attempt_count', '>= 1']::TEXT[]),
+            ('sandbox_broker_worker_assignments_worker_id_check', ARRAY['worker_id', '~', 'A-Za-z0-9']::TEXT[]),
+            ('sandbox_broker_worker_assignments_lease_revision_check', ARRAY['lease_revision', '>= 1']::TEXT[]),
+            ('sandbox_broker_worker_assignments_artifact_sha256_check', ARRAY['artifact_sha256', '~', '0-9a-f']::TEXT[]),
+            ('sandbox_broker_worker_assignments_platform_check', ARRAY['platform', 'Discord']::TEXT[]),
+            ('sandbox_broker_worker_assignments_qa_profile_check', ARRAY['qa_profile', 'discord-offline-v1']::TEXT[]),
+            ('sandbox_broker_worker_assignments_runner_image_digest_check', ARRAY['runner_image_digest', '~', '0-9a-f']::TEXT[]),
+            ('sandbox_broker_worker_assignments_check', ARRAY['assigned_at', '<=', 'lease_deadline_at']::TEXT[])
+        ) AS expected(constraint_name, required_tokens)
+    LOOP
+        SELECT pg_catalog.pg_get_constraintdef(constraint_row.oid)
+        INTO actual_definition
+        FROM pg_catalog.pg_constraint constraint_row
+        WHERE constraint_row.conrelid = history_table_oid
+          AND constraint_row.conname = required_check.constraint_name
+          AND constraint_row.contype = 'c'
+          AND constraint_row.convalidated;
+
+        IF actual_definition IS NULL OR EXISTS (
+            SELECT 1
+            FROM unnest(required_check.required_tokens) AS token(value)
+            WHERE pg_catalog.strpos(actual_definition, token.value) = 0
+        ) THEN
+            RAISE EXCEPTION 'worker assignment history constraint is missing, unvalidated, or has unexpected definition: %',
+                required_check.constraint_name;
+        END IF;
+    END LOOP;
 
     IF (
         SELECT count(*)
