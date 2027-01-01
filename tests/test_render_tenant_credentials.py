@@ -46,7 +46,11 @@ class RenderTenantCredentialHandoffTests(IsolatedAsyncioTestCase):
             if url.endswith("/env-vars") and method == "GET":
                 if any(call[0] == "PUT" for call in calls) and put_readback is not None:
                     return 200, put_readback
-                if any(call[0] == "PUT" for call in calls) and put_status == 200:
+                if (
+                    any(call[0] == "PUT" for call in calls)
+                    and put_error is None
+                    and put_status == 200
+                ):
                     return 200, [{"envVar": {"key": "DATABASE_URL", "value": DATABASE_URL}}]
                 if pages:
                     return 200, pages.pop(0)
@@ -102,7 +106,7 @@ class RenderTenantCredentialHandoffTests(IsolatedAsyncioTestCase):
         lease_check = AsyncMock(side_effect=[True, False])
         with self.assertRaisesRegex(RenderTenantCredentialError, "lost after Render secret delivery"):
             await self.deliver(request, ensure_live_lease=lease_check)
-        self.assertEqual([call[0] for call in calls], ["GET", "GET", "PUT"])
+        self.assertEqual([call[0] for call in calls], ["GET", "GET", "PUT", "GET"])
         self.assertEqual(lease_check.await_count, 2)
 
     async def test_lease_loss_after_ambiguous_put_reconciliation_prevents_success_report(self):
