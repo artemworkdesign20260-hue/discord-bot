@@ -42,6 +42,29 @@ class IsolatedGeneratedProjectQATests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(ValueError):
                     artifact_sha256(files)
 
+    def test_rejects_artifacts_exceeding_resource_limits(self):
+        from isolated_generated_project_qa import (
+            MAX_ARTIFACT_FILES,
+            MAX_ARTIFACT_FILE_BYTES,
+            MAX_ARTIFACT_PATH_BYTES,
+            MAX_ARTIFACT_TOTAL_BYTES,
+        )
+        with self.assertRaisesRegex(ValueError, "too many files"):
+            artifact_sha256({f"f{index}.txt": "" for index in range(MAX_ARTIFACT_FILES + 1)})
+        with self.assertRaisesRegex(ValueError, "overlong path"):
+            artifact_sha256({("a" * (MAX_ARTIFACT_PATH_BYTES + 1)): ""})
+        with self.assertRaisesRegex(ValueError, "oversized file"):
+            artifact_sha256({"large.bin": "x" * (MAX_ARTIFACT_FILE_BYTES + 1)})
+        with self.assertRaisesRegex(ValueError, "total size limit"):
+            artifact_sha256({"a.bin": "x" * (MAX_ARTIFACT_TOTAL_BYTES // 2),
+                             "b.bin": "y" * (MAX_ARTIFACT_TOTAL_BYTES // 2)})
+
+    def test_rejects_unicode_format_controls_in_paths(self):
+        for filename in ("folder/\u202efile.py", "folder/\u2066main.py"):
+            with self.subTest(filename=filename):
+                with self.assertRaisesRegex(ValueError, "invalid path"):
+                    artifact_sha256({filename: "pass"})
+
     def test_artifact_digest_changes_when_any_file_changes(self):
         changed = dict(self.files)
         changed["main.py"] += "# changed\n"
