@@ -87,6 +87,8 @@ class TenantArtifactStore:
         payload = encode_artifact_manifest(normalized)
         object_key = self._object_key(tenant_id, digest)
         inserted = await self._backend.put_if_absent(object_key, payload)
+        if type(inserted) is not bool:
+            raise ArtifactStoreError("Artifact backend returned an invalid write result.")
         if not inserted:
             existing = await self._backend.get(object_key)
             if existing is None or existing != payload:
