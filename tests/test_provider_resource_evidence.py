@@ -92,6 +92,40 @@ class ProviderResourceEvidenceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "expected provider resource identity is invalid"):
             ProviderDestroyReceipt.from_mapping(self.receipt, expected=invalid_expected)
 
+    def test_directly_constructed_invalid_receipt_cannot_confirm_absence(self):
+        invalid = ProviderDestroyReceipt(
+            provider="render",
+            account_scope="account-prod-us",
+            resource_id="srv-abc123",
+            create_operation_id="create-op-123",
+            destroy_operation_id="destroy-op-123",
+            job_id="qa-job-123",
+            tenant_id="tenant-123",
+            attempt_number=True,
+            artifact_sha256="a" * 64,
+            observed_state="ABSENT",
+            observed_at="2026-12-31T12:00:00+00:00",
+            adapter_verification_id="verify-123",
+        )
+        self.assertFalse(receipt_confirms_absence(invalid))
+
+        malformed = ProviderDestroyReceipt(
+            provider="render",
+            account_scope="account-prod-us",
+            resource_id="srv-abc123",
+            create_operation_id="create-op-123",
+            destroy_operation_id="destroy-op-123",
+            job_id="qa-job-123",
+            tenant_id="tenant-123",
+            attempt_number=2,
+            artifact_sha256="not-a-digest",
+            observed_state="ABSENT",
+            observed_at="2026-12-31T12:00:00+00:00",
+            adapter_verification_id="verify-123",
+        )
+        self.assertFalse(receipt_confirms_absence(malformed))
+        self.assertFalse(receipt_confirms_absence({"observed_state": "ABSENT"}))
+
     def test_destroy_operation_must_not_reuse_create_operation_id(self):
         item = dict(
             self.receipt,
