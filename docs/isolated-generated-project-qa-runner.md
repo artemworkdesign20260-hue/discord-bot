@@ -163,7 +163,7 @@ Required state transitions:
 
 ### Current retry API limitation
 
-sandbox_broker_schedule_cleanup_retry currently releases a live cleanup lease and schedules another attempt using only the lease token, revision, retry timestamp, and an error code. It does not require provider-resource identity, a provider operation ID, or an authenticated reconciliation receipt. Consequently, callers must not use it after an ambiguous provider-side delete request. Before any runtime adapter is enabled, replace or gate this path so that retry scheduling requires the durable reconciliation evidence above; add negative tests for timeout, lost response, stale supervisor, cross-tenant resource ID, mismatched attempt/digest, and a still-running provider operation. Until then, the broker remains schema/protocol groundwork and automated cleanup retries must remain disabled.
+sandbox_broker_schedule_cleanup_retry is currently fail-closed: it validates the request shape and then raises an explicit disabled error before mutating the job row. It does not accept provider-resource identity, a provider operation ID, or an authenticated reconciliation receipt, so it cannot safely schedule a retry. Keep this function disabled until the durable evidence contract above is implemented and the function requires an authenticated, exact-resource reconciliation receipt bound to the job, tenant, attempt, and artifact digest. Add negative tests for timeout, lost response, stale supervisor, cross-tenant resource ID, mismatched attempt/digest, and a still-running provider operation.
 
 
 ## Provider evidence validator boundary
