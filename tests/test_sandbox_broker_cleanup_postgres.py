@@ -284,34 +284,44 @@ class SandboxBrokerCleanupPostgresTests(unittest.IsolatedAsyncioTestCase):
         finally:
             await other.close()
 
-    async def test_expired_cleanup_quarantine_serializes_before_concurrent_heartbeat(self):
+    async def test_cleanup_claim_skips_heartbeat_locked_live_lease(self):
         job_id = await self.create_expired_cleanup_job()
         await self.connection.execute(
-            "UPDATE public.sandbox_broker_jobs SET cleanup_revision = 1 WHERE job_id = $1",
+            """
+            UPDATE public.sandbox_broker_jobs
+            SET cleanup_lease_expires_at = clock_timestamp() + interval '2 minutes',
+                cleanup_lease_deadline_at = clock_timestamp() + interval '5 minutes',
+                cleanup_revision = 1
+            WHERE job_id = $1
+            """,
             job_id,
         )
         other = await asyncpg.connect(DSN, database=self.database)
         try:
             async with self.connection.transaction():
-                self.assertIsNone(await self.claim_cleanup(self.connection))
-                heartbeat = asyncio.create_task(
-                    other.fetchval(
-                        """
-                        SELECT public.sandbox_broker_heartbeat_cleanup(
-                            $1, 'supervisor-cleanup-test', $2, 1, 60
-                        )
-                        """,
-                        job_id,
-                        "b" * 64,
-                    )
+                heartbeat = await self.heartbeat_cleanup(
+                    self.connection, job_id, 1, "b" * 64
                 )
-                await self.wait_until_connection_is_lock_blocked(other)
-            self.assertFalse(await asyncio.wait_for(heartbeat, timeout=5))
-            state = await self.connection.fetchval(
-                "SELECT state FROM public.sandbox_broker_jobs WHERE job_id = $1",
+                self.assertTrue(heartbeat)
+                # The quarantine selector uses SKIP LOCKED: it must not wait
+                # behind the active heartbeat transaction or quarantine its
+                # still-live lease from a stale statement snapshot.
+                self.assertIsNone(await self.claim_cleanup(other))
+                state = await other.fetchval(
+                    "SELECT state FROM public.sandbox_broker_jobs WHERE job_id = $1",
+                    job_id,
+                )
+                self.assertEqual(state, "CLEANUP_PENDING")
+
+            state, expires_at = await self.connection.fetchrow(
+                """
+                SELECT state, cleanup_lease_expires_at
+                FROM public.sandbox_broker_jobs WHERE job_id = $1
+                """,
                 job_id,
             )
-            self.assertEqual(state, "NEEDS_RECONCILIATION")
+            self.assertEqual(state, "CLEANUP_PENDING")
+            self.assertGreater(expires_at, datetime.now(timezone.utc))
         finally:
             await other.close()
 
