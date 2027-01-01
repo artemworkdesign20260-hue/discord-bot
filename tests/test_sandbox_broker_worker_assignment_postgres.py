@@ -191,6 +191,57 @@ class SandboxBrokerWorkerAssignmentPostgresTests(unittest.IsolatedAsyncioTestCas
         )
         self.assertEqual(count, 0)
 
+
+    async def test_concurrent_assignment_allows_only_one_worker_for_an_attempt(self):
+        job_id = await self.create_job()
+        other = await asyncpg.connect(DSN)
+        worker_ids = (
+            "worker-" + secrets.token_hex(8),
+            "worker-" + secrets.token_hex(8),
+        )
+
+        async def assign_on(connection, worker_id):
+            return await connection.fetchval(
+                """
+                SELECT public.sandbox_broker_assign_worker(
+                    $1, $2, $3, $4, $5, $6, $7, $8, $9
+                )
+                """,
+                job_id, self.supervisor_id, self.token_hash, 7, 1,
+                self.tenant_id, self.artifact_sha256, worker_id, self.image_digest,
+            )
+
+        try:
+            results = await asyncio.gather(
+                assign_on(self.connection, worker_ids[0]),
+                assign_on(other, worker_ids[1]),
+            )
+        finally:
+            await other.close()
+
+        self.assertEqual(sorted(results), [False, True])
+        assigned = await self.connection.fetchrow(
+            """
+            SELECT assigned_worker_id, assigned_attempt_count
+            FROM public.sandbox_broker_jobs
+            WHERE job_id = $1
+            """,
+            job_id,
+        )
+        self.assertIn(assigned["assigned_worker_id"], worker_ids)
+        self.assertEqual(assigned["assigned_attempt_count"], 1)
+        history = await self.connection.fetch(
+            """
+            SELECT worker_id, attempt_count
+            FROM public.sandbox_broker_worker_assignments
+            WHERE job_id = $1
+            """,
+            job_id,
+        )
+        self.assertEqual(len(history), 1)
+        self.assertEqual(history[0]["worker_id"], assigned["assigned_worker_id"])
+        self.assertEqual(history[0]["attempt_count"], 1)
+
     async def test_unapproved_or_revoked_runner_image_is_rejected(self):
         unapproved_job = await self.create_job()
         with self.assertRaises(asyncpg.CheckViolationError):
