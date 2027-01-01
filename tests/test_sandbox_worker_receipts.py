@@ -204,9 +204,14 @@ class SandboxWorkerReceiptTests(unittest.IsolatedAsyncioTestCase):
 
         class MutatingRegistry(FakeKeyRegistry):
             async def lookup_public_key(inner_self, issuer, key_id, purpose):
-                if purpose == "provider-cleanup":
-                    # Mutate the caller-owned envelope after the Worker signature
-                    # has been checked but before replay identities are consumed.
+                if purpose == "worker-result":
+                    # Both caller-owned envelopes must already be snapshotted
+                    # before the first asynchronous trust lookup.
+                    provider_envelope["payload"]["receipt_id"] = "attackerChosenNonce_123456"
+                    provider_envelope["payload"]["cleanup_status"] = "CLEANUP_PENDING"
+                elif purpose == "provider-cleanup":
+                    # Mutation after the Worker signature check must not change
+                    # the Worker result or the replay identity to be consumed.
                     worker_envelope["payload"]["receipt_id"] = "attackerChosenNonce_123456"
                     worker_envelope["payload"]["status"] = "FAILED"
                 return await super(MutatingRegistry, inner_self).lookup_public_key(
@@ -228,6 +233,18 @@ class SandboxWorkerReceiptTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(
             worker_envelope["payload"]["receipt_id"],
+            "attackerChosenNonce_123456",
+        )
+        self.assertEqual(
+            self.replay.calls[0][0][1][3],
+            "providerCleanupNonce_123456",
+        )
+        self.assertEqual(
+            result.provider_payload_canonical_json,
+            canonical_receipt_bytes(self.provider),
+        )
+        self.assertEqual(
+            provider_envelope["payload"]["receipt_id"],
             "attackerChosenNonce_123456",
         )
 
