@@ -58,6 +58,7 @@ class SandboxBrokerAuthRegistryMigrationTests(unittest.TestCase):
         self.assertIn("credential.revoked_at IS NULL", function)
         self.assertIn("p_credential_version BIGINT", self.sql)
         self.assertIn("credential.credential_version = p_credential_version", function)
+        self.assertEqual(function.count("credential.credential_version = p_credential_version"), 2)
         self.assertIn("FOR SHARE OF credential", function)
         self.assertIn("GET DIAGNOSTICS locked_credential_count = ROW_COUNT", function)
         self.assertLess(function.index("FOR SHARE OF credential"), function.index("INSERT INTO public.sandbox_broker_request_nonces"))
