@@ -1,7 +1,8 @@
 """Fenced PostgreSQL supervisor primitives for the dedicated QA broker.
 
-This module only claims and heartbeats jobs. It does not launch containers,
-execute generated code, attest isolation, or finalize results.
+This module claims jobs, binds a worker/image assignment to the current lease,
+and heartbeats. It does not launch containers, execute generated code, attest
+isolation, or finalize results.
 """
 from __future__ import annotations
 
