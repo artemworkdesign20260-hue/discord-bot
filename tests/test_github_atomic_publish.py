@@ -322,14 +322,16 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
                     )
                 self.assertEqual(session.calls, [])
 
-        session = FakeSession([])
-        with self.assertRaisesRegex(ValueError, "шлях репозиторію"):
-            await publish_files_atomically(
-                session, "https://api.github.com", {"Authorization": "Bearer test"},
-                "owner/../repo", "main", "generated/order_1",
-                {"main.py": "print('ok')"}, "safe commit",
-            )
-        self.assertEqual(session.calls, [])
+        for invalid_repo in ("owner/../repo", "../repo", "owner/.."):
+            with self.subTest(repo=invalid_repo):
+                session = FakeSession([])
+                with self.assertRaisesRegex(ValueError, "шлях репозиторію"):
+                    await publish_files_atomically(
+                        session, "https://api.github.com", {"Authorization": "Bearer test"},
+                        invalid_repo, "main", "generated/order_1",
+                        {"main.py": "print('ok')"}, "safe commit",
+                    )
+                self.assertEqual(session.calls, [])
 
     async def test_publishes_all_files_in_one_tree_and_one_commit(self):
         from github_atomic_publish import publish_files_atomically
