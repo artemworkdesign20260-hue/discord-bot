@@ -76,6 +76,13 @@ class SandboxBrokerCleanupMigrationTests(unittest.TestCase):
         self.assertIn("CLEANUP_LEASE_EXPIRED_REQUIRES_RECONCILIATION", claim)
         self.assertIn("cleanup_revision = cleanup_revision + 1", claim)
 
+    def test_expired_cleanup_quarantine_is_bounded_and_skips_locked_rows(self):
+        claim = self.sql.split("AS $claim_cleanup$", 2)[1].split("$claim_cleanup$;", 2)[0]
+        quarantine = claim.split("SELECT job_id", 1)[0]
+        self.assertIn("LIMIT 100", quarantine)
+        self.assertIn("FOR UPDATE SKIP LOCKED", quarantine)
+        self.assertIn("ORDER BY cleanup_lease_expires_at ASC, job_id ASC", quarantine)
+
     def test_expired_cleanup_lease_is_quarantined_not_reclaimed(self):
         claim = self.sql.split("AS $claim_cleanup$", 2)[1].split("$claim_cleanup$;", 2)[0]
         quarantine = claim.split("SELECT job_id", 1)[0]
