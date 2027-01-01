@@ -1,0 +1,96 @@
+-- Enforce an operator-approved runner image digest at the database boundary.
+-- Dedicated broker database only. NEVER apply to Grox production Neon.
+-- This is an admission control, not proof that the image is isolated or safe.
+BEGIN;
+
+DO $preflight$
+BEGIN
+    IF to_regclass('public.sandbox_broker_jobs') IS NULL
+       OR to_regclass('public.sandbox_broker_worker_assignments') IS NULL THEN
+        RAISE EXCEPTION 'dedicated broker job and assignment history tables are required';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_catalog.pg_roles
+        WHERE rolname = 'sandbox_broker_assignment_owner'
+          AND NOT rolcanlogin AND NOT rolsuper AND NOT rolcreatedb
+          AND NOT rolcreaterole AND NOT rolbypassrls AND NOT rolreplication
+    ) THEN
+        RAISE EXCEPTION 'dedicated unprivileged assignment owner role is required';
+    END IF;
+    IF EXISTS (
+        SELECT 1 FROM pg_catalog.pg_auth_members membership
+        WHERE membership.roleid = (
+            SELECT oid FROM pg_catalog.pg_roles
+            WHERE rolname = 'sandbox_broker_assignment_owner'
+        ) OR membership.member = (
+            SELECT oid FROM pg_catalog.pg_roles
+            WHERE rolname = 'sandbox_broker_assignment_owner'
+        )
+    ) THEN
+        RAISE EXCEPTION 'sandbox_broker_assignment_owner must not participate in role memberships';
+    END IF;
+END;
+$preflight$;
+
+GRANT sandbox_broker_assignment_owner TO CURRENT_USER;
+
+CREATE TABLE IF NOT EXISTS public.sandbox_broker_runner_image_allowlist (
+    platform TEXT NOT NULL CHECK (platform = 'Discord'),
+    qa_profile TEXT NOT NULL CHECK (qa_profile = 'discord-offline-v1'),
+    image_digest CHAR(64) NOT NULL CHECK (image_digest ~ '^[0-9a-f]{64}$'),
+    approved_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    revoked_at TIMESTAMPTZ,
+    PRIMARY KEY (platform, qa_profile, image_digest),
+    CHECK (revoked_at IS NULL OR revoked_at >= approved_at)
+);
+
+ALTER TABLE public.sandbox_broker_runner_image_allowlist
+    OWNER TO sandbox_broker_assignment_owner;
+
+COMMENT ON TABLE public.sandbox_broker_runner_image_allowlist IS
+    'Operator-managed runner image admission list. A digest identifies bytes but does not prove isolation.';
+
+CREATE OR REPLACE FUNCTION public.sandbox_broker_enforce_runner_image_allowlist()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog
+AS $enforce_runner_image$
+BEGIN
+    IF NEW.assigned_worker_id IS DISTINCT FROM OLD.assigned_worker_id
+       AND NEW.assigned_worker_id IS NOT NULL THEN
+        IF NOT EXISTS (
+            SELECT 1
+            FROM public.sandbox_broker_runner_image_allowlist AS approved
+            WHERE approved.platform = NEW.platform
+              AND approved.qa_profile = NEW.qa_profile
+              AND approved.image_digest = NEW.runner_image_digest
+              AND approved.approved_at <= clock_timestamp()
+              AND approved.revoked_at IS NULL
+        ) THEN
+            RAISE EXCEPTION 'runner image digest is not approved for this platform and QA profile'
+                USING ERRCODE = '23514';
+        END IF;
+    END IF;
+    RETURN NEW;
+END;
+$enforce_runner_image$;
+
+ALTER FUNCTION public.sandbox_broker_enforce_runner_image_allowlist()
+    OWNER TO sandbox_broker_assignment_owner;
+
+REVOKE ALL ON TABLE public.sandbox_broker_runner_image_allowlist
+    FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker, sandbox_broker_supervisor CASCADE;
+REVOKE ALL ON FUNCTION public.sandbox_broker_enforce_runner_image_allowlist()
+    FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker, sandbox_broker_supervisor CASCADE;
+
+DROP TRIGGER IF EXISTS sandbox_broker_runner_image_allowlist_guard
+    ON public.sandbox_broker_jobs;
+CREATE TRIGGER sandbox_broker_runner_image_allowlist_guard
+BEFORE UPDATE OF assigned_worker_id, runner_image_digest
+ON public.sandbox_broker_jobs
+FOR EACH ROW
+EXECUTE FUNCTION public.sandbox_broker_enforce_runner_image_allowlist();
+
+REVOKE sandbox_broker_assignment_owner FROM CURRENT_USER;
+COMMIT;
