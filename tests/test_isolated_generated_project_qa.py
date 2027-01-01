@@ -123,8 +123,12 @@ class IsolatedGeneratedProjectQATests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(IsolatedQAUnavailable):
             await run_isolated_generated_project_qa(self.files, platform="Discord")
 
-    def test_accepts_only_complete_proof_for_exact_artifact(self):
-        verify_isolated_qa_result(self.files, self.valid_proof())
+    def test_structurally_valid_boolean_claims_never_authorize_publication(self):
+        # A caller can fabricate every boolean in this mapping. Until an
+        # authenticated receipt verifier exists, even a shape/digest-valid
+        # result must remain fail-closed.
+        with self.assertRaisesRegex(IsolatedQAUnavailable, "Authenticated Worker"):
+            verify_isolated_qa_result(self.files, self.valid_proof())
 
     def test_rejects_proof_for_different_artifact(self):
         proof = self.valid_proof()
