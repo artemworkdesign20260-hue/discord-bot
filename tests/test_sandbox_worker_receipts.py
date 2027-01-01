@@ -139,7 +139,7 @@ class SandboxWorkerReceiptTests(unittest.IsolatedAsyncioTestCase):
     async def test_replay_is_rejected(self):
         await self.verify()
         with self.assertRaisesRegex(ReceiptVerificationError, "already been used"):
-            self.verify()
+            await self.verify()
         self.assertEqual(len(self.replay.calls), 2)
 
     async def test_tenant_attempt_revision_and_artifact_substitution_are_rejected(self):
@@ -201,7 +201,7 @@ class SandboxWorkerReceiptTests(unittest.IsolatedAsyncioTestCase):
         registry = FakeKeyRegistry({})
         worker_envelope, provider_envelope = self.envelopes()
         with self.assertRaises(ReceiptTrustUnavailable):
-            verify_worker_and_cleanup_receipts(
+            await verify_worker_and_cleanup_receipts(
                 self.assignment, worker_envelope, provider_envelope,
                 key_registry=registry, replay_store=self.replay, now=self.now,
             )
@@ -244,7 +244,7 @@ class SandboxWorkerReceiptTests(unittest.IsolatedAsyncioTestCase):
     async def test_unknown_fields_are_rejected(self):
         worker = dict(self.worker, cleanup_succeeded=True)
         with self.assertRaisesRegex(ReceiptVerificationError, "fields"):
-            self.verify(worker=worker)
+            await self.verify(worker=worker)
 
 
 if __name__ == "__main__":
