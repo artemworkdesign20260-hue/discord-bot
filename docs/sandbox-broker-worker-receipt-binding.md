@@ -159,6 +159,27 @@ Any mismatch, missing key, expired/revoked key, replay, timeout, malformed
 receipt, or verifier outage must fail closed and must not create a PASSED
 candidate.
 
+## Current verifier boundary
+
+`verify_worker_and_cleanup_receipts` is a cryptographic claim verifier, not a
+provider lifecycle verifier. It checks the provider signature and the legacy
+`cleanup_status=DELETED` assertion, but it does not query the provider API or
+compare that receipt against a persisted per-attempt provider resource record.
+Accordingly, `VerifiedWorkerReceipt.status == "PASSED"` means only that the
+Worker signed a passing test claim; it is not a terminal broker outcome,
+authoritative cleanup proof, or publication permit.
+
+The current production bot path in `main.py` calls
+`run_isolated_generated_project_qa` before token reservation and publication.
+That function deliberately raises `IsolatedQAUnavailable`; the later
+`verify_isolated_qa_result` also raises because authenticated receipt
+verification is not wired. Neither `main.py` nor
+`sandbox_broker_supervisor.py` calls
+`verify_worker_and_cleanup_receipts`. Thus the current publication path is
+fail-closed, and this standalone verifier must not be wired in as a shortcut
+until the provider identity, resource lifecycle, authoritative absence check,
+and broker outcome transaction are implemented together.
+
 ## Proposed durable provider-resource lifecycle (not implemented)
 
 The provider evidence helper is currently a standalone structural validator.
