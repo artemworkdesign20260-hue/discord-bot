@@ -65,6 +65,7 @@ $owner_preflight$;
 ALTER ROLE sandbox_broker_auth_owner
     NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 GRANT USAGE, CREATE ON SCHEMA public TO sandbox_broker_auth_owner;
+GRANT sandbox_broker_auth_owner TO CURRENT_USER;
 
 CREATE TABLE IF NOT EXISTS public.sandbox_broker_credentials (
     key_id TEXT PRIMARY KEY
@@ -182,4 +183,5 @@ GRANT EXECUTE ON FUNCTION public.sandbox_broker_consume_nonce(TEXT, TEXT, TIMEST
     TO sandbox_broker_api;
 
 REVOKE CREATE ON SCHEMA public FROM sandbox_broker_auth_owner;
+REVOKE sandbox_broker_auth_owner FROM CURRENT_USER;
 COMMIT;
