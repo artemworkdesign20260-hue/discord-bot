@@ -159,19 +159,22 @@ cleanup evidence. If provider state is unknown, the job remains quarantined /
 NEEDS_RECONCILIATION and cannot become PASSED. Preserve the existing
 fail-closed SQL behavior until this evidence path is implemented end-to-end.
 
-## Lifecycle concurrency test gap
+## Lifecycle concurrency test coverage and remaining gap
 
-The current ephemeral PostgreSQL integration tests exercise worker assignment,
-assignment history, image-revocation locking, and receipt trust/replay. The
-outcome-finalization and cleanup-claim migrations are currently guarded by
-static SQL contract tests, not equivalent live PostgreSQL concurrency tests.
-Before enabling a runtime, add database-backed tests for at least: duplicate
-concurrent outcome submission; outcome recording racing the expired execution
-lease sweeper; cleanup heartbeat racing expired-cleanup-lease quarantine; and
-cleanup finalization racing lease expiry. These tests must assert the committed
-job state and lease fields after both transactions settle. Until then, the SQL
-fences are code-reviewed contracts, not claims of independently demonstrated
-concurrency behavior.
+The ephemeral PostgreSQL integration suite now exercises live lifecycle
+concurrency for duplicate outcome submission, cleanup claim behavior when a
+heartbeat holds a row lock, duplicate cleanup finalization, cleanup heartbeat
+versus finalization, and cleanup finalization after lease expiry while waiting
+for a row lock. These tests use independent database connections and verify
+committed state after the competing transactions settle. The cleanup-claim
+test specifically verifies the intended `FOR UPDATE SKIP LOCKED` behavior:
+the claim skips a currently locked live lease rather than waiting on it.
+
+One important lifecycle race remains untested: recording an execution outcome
+concurrently with the expired execution-lease sweeper/reclaimer. Add a live
+PostgreSQL test that holds and releases the relevant row locks in a controlled
+order, then asserts the final job state, execution lease fields, and outcome
+revision. The existing tests do not establish that race's behavior.
 
 ## Implementation gates
 
