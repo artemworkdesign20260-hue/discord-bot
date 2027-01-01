@@ -142,6 +142,22 @@ GRANT USAGE ON SCHEMA public TO sandbox_broker_assignment_owner;
 GRANT INSERT ON public.sandbox_broker_worker_assignments
     TO sandbox_broker_assignment_owner;
 
+-- The prior assignment migration granted table-wide SELECT/UPDATE on jobs.
+-- Narrow the SECURITY DEFINER owner to only the columns needed by this
+-- assignment transaction; it must not read payloads or mutate job lifecycle.
+REVOKE ALL ON TABLE public.sandbox_broker_jobs
+    FROM sandbox_broker_assignment_owner;
+GRANT SELECT (
+    job_id, state, lease_owner, lease_token_hash, revision, attempt_count,
+    tenant_id, artifact_sha256, platform, qa_profile, lease_expires_at,
+    lease_deadline_at, assigned_attempt_count, runner_image_digest,
+    worker_assigned_at
+) ON public.sandbox_broker_jobs TO sandbox_broker_assignment_owner;
+GRANT UPDATE (
+    assigned_worker_id, assigned_attempt_count, runner_image_digest,
+    worker_assigned_at, updated_at
+) ON public.sandbox_broker_jobs TO sandbox_broker_assignment_owner;
+
 -- Replace the previous assignment body with one atomic update + immutable
 -- history insert. The row update locks and validates the exact current lease.
 CREATE OR REPLACE FUNCTION public.sandbox_broker_assign_worker(
