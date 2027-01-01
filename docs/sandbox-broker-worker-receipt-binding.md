@@ -25,9 +25,17 @@ function updates the current job row and inserts this history record in the
 same transaction. Its SECURITY DEFINER owner receives INSERT only on the
 history table, not UPDATE or DELETE. This is still metadata only: claiming a
 job does not itself assign or launch a worker, and no supervisor lifecycle
-currently launches a process from the recorded assignment. The runner image
-digest is recorded as an immutable identifier, not checked against an approved
-image allowlist and not proof of isolation.
+currently launches a process from the recorded assignment. The follow-on runner-image admission migration adds an operator-managed
+allowlist scoped to platform, QA profile, and exact SHA-256 digest. A database
+trigger rejects assignment of unknown or revoked images and rejects changes to
+the assigned worker/image/platform/profile identity unless the new image is
+approved. The allowlist has a separate NOLOGIN owner role; API, Worker, and
+Supervisor runtime roles have no direct read or write access. Approval and
+revocation remain operator-controlled database administration operations; no
+runtime provisioning or image-pull path exists yet. The digest is an admission
+identity, not proof that the image is safe or isolated. A launch-time check
+against current revocation state is still required before a future Worker may
+start.
 
 The legacy terminal result still carries only job ID, status, artifact digest,
 profile, and boolean claims. It is not accepted as authenticated evidence.
@@ -145,14 +153,18 @@ fail-closed SQL behavior until this evidence path is implemented end-to-end.
 
 ## Implementation gates
 
-1. Assignment metadata and durable per-attempt history are implemented
-   by `20270101k_sandbox_broker_worker_assignment.sql`,
-   `20270101l_sandbox_broker_worker_assignment_history.sql`, and the fenced
-   `PostgresBrokerSupervisor.assign_worker` adapter. Still required: provision
-   the separate broker database, independently exercise the migrations against
-   PostgreSQL, add an approved runner-image policy, and wire a supervisor
-   lifecycle that invokes assignment before any worker launch. Never apply
-   these migrations to Grox production Neon.
+1. Assignment metadata, durable per-attempt history, and database-side
+   runner-image admission are implemented by
+   `20270101k_sandbox_broker_worker_assignment.sql`,
+   `20270101l_sandbox_broker_worker_assignment_history.sql`,
+   `20270101n_sandbox_broker_runner_image_allowlist.sql`, and the fenced
+   `PostgresBrokerSupervisor.assign_worker` adapter. PostgreSQL CI exercises
+   assignment, history, unknown/revoked-image rejection, and runtime-role
+   access boundaries. Still required: provision the separate broker database,
+   define and securely operate the approved image inventory, re-check current
+   revocation state at launch, and wire a supervisor lifecycle that invokes
+   assignment before any worker launch. Never apply these migrations to Grox
+   production Neon.
 2. The v1 canonical Worker/provider receipt schema, bounded duplicate-safe JSON
    parser, Ed25519 signature checks, exact assignment binding, and atomic replay
    interface are implemented in `sandbox_worker_receipts.py`.
