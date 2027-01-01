@@ -12,6 +12,7 @@ import asyncpg
 DSN = os.environ.get("GROX_BROKER_TEST_DSN")
 ROOT = Path(__file__).resolve().parents[1]
 MIGRATION_E = ROOT / "migrations" / "20261220e_sandbox_broker_base.sql"
+MIGRATION_G = ROOT / "migrations" / "20261220g_sandbox_broker_job_api.sql"
 MIGRATION_F = ROOT / "migrations" / "20261220f_sandbox_broker_supervisor_cleanup_claim.sql"
 MIGRATION_H = ROOT / "migrations" / "20261231h_sandbox_broker_outcome_finalize.sql"
 
@@ -35,6 +36,7 @@ class SandboxBrokerCleanupPostgresTests(unittest.IsolatedAsyncioTestCase):
             )
 
         await self.connection.execute(MIGRATION_E.read_text(encoding="utf-8"))
+        await self.connection.execute(MIGRATION_G.read_text(encoding="utf-8"))
         await self.connection.execute(MIGRATION_F.read_text(encoding="utf-8"))
         await self.connection.execute(MIGRATION_H.read_text(encoding="utf-8"))
 
@@ -242,6 +244,49 @@ class SandboxBrokerCleanupPostgresTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(state, "RUNNING")
         self.assertEqual(revision, 1)
+
+    async def test_expired_execution_lease_quarantine_wins_over_concurrent_outcome(self):
+        job_id, artifact_sha256, token = await self.create_running_execution_job()
+        await self.connection.execute(
+            """
+            UPDATE public.sandbox_broker_jobs
+            SET lease_expires_at = clock_timestamp() - interval '1 second'
+            WHERE job_id = $1
+            """,
+            job_id,
+        )
+
+        async with self.connection.transaction():
+            await self.connection.fetchval(
+                "SELECT public.sandbox_broker_claim_job('supervisor-sweeper-test', $1, 60)",
+                "9" * 64,
+            )
+            competing = await asyncpg.connect(DSN, database=self.database)
+            outcome_task = asyncio.create_task(
+                self.record_outcome(competing, job_id, artifact_sha256, token)
+            )
+            try:
+                await self.wait_until_connection_is_lock_blocked(competing)
+            finally:
+                # The first transaction commits on context exit; the blocked
+                # outcome must then re-evaluate the RUNNING/live-lease predicate.
+                pass
+
+        accepted = await outcome_task
+        await competing.close()
+        self.assertFalse(accepted)
+        state, revision, owner, lease_hash, candidate = await self.connection.fetchrow(
+            """
+            SELECT state, revision, lease_owner, lease_token_hash, outcome_candidate
+            FROM public.sandbox_broker_jobs WHERE job_id = $1
+            """,
+            job_id,
+        )
+        self.assertEqual(state, "NEEDS_RECONCILIATION")
+        self.assertEqual(revision, 2)
+        self.assertIsNone(owner)
+        self.assertIsNone(lease_hash)
+        self.assertIsNone(candidate)
 
     async def test_concurrent_cleanup_claim_assigns_one_lease_per_job(self):
         job_id, artifact_sha256, execution_token = (
