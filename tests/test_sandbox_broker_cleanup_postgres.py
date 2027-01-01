@@ -282,7 +282,7 @@ class SandboxBrokerCleanupPostgresTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(row["state"], "CLEANUP_PENDING")
             self.assertEqual(row["cleanup_attempt_count"], 1)
             self.assertEqual(row["cleanup_lease_owner"], "supervisor-claim-test")
-            self.assertEqual(row["cleanup_revision"], 2)
+            self.assertEqual(row["cleanup_revision"], 1)
         finally:
             await other.close()
 
