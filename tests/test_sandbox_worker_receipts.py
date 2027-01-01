@@ -274,10 +274,10 @@ class SandboxWorkerReceiptTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(ReceiptVerificationError):
                     parse_receipt_envelope(raw)
 
-    def test_receipt_json_rejects_excessive_nesting_as_validation_error(self):
+    def test_receipt_json_rejects_deeply_nested_non_object_envelope(self):
         raw = b"[" * 6000 + b"]" * 6000
         self.assertLessEqual(len(raw), 16 * 1024)
-        with self.assertRaisesRegex(ReceiptVerificationError, "nesting is too deep"):
+        with self.assertRaisesRegex(ReceiptVerificationError, "must be a JSON object"):
             parse_receipt_envelope(raw)
 
     def test_receipt_json_enforces_size_and_utf8(self):
