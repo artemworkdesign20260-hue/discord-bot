@@ -25,7 +25,8 @@ class SandboxBrokerReceiptKeyImmutabilityMigrationTests(unittest.TestCase):
 
     def test_migration_preflights_trigger_owner_privileges(self):
         preflight = self.sql.split("DO $preflight$", 1)[1].split("$preflight$;", 1)[0]
-        self.assertIn("rolname = CURRENT_USER AND rolsuper", preflight)
+        self.assertIn("rolname = CURRENT_USER", preflight)
+        self.assertIn("rolsuper OR rolname = 'sandbox_broker_receipt_owner'", preflight)
         self.assertIn("pg_catalog.pg_has_role(", preflight)
         self.assertIn("'sandbox_broker_receipt_owner', 'USAGE'", preflight)
         self.assertIn("rolname = 'sandbox_broker_receipt_owner'", preflight)
