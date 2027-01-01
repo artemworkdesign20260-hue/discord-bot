@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 MIGRATION_K = ROOT / "migrations" / "20270101k_sandbox_broker_worker_assignment.sql"
 MIGRATION_L = ROOT / "migrations" / "20270101l_sandbox_broker_worker_assignment_history.sql"
 MIGRATION_N = ROOT / "migrations" / "20270101n_sandbox_broker_runner_image_allowlist.sql"
+MIGRATION_O = ROOT / "migrations" / "20270101o_sandbox_broker_assignment_history_schema_guard.sql"
 
 
 @unittest.skipUnless(DSN, "dedicated ephemeral PostgreSQL test service is not configured")
@@ -51,6 +52,7 @@ class SandboxBrokerWorkerAssignmentPostgresTests(unittest.IsolatedAsyncioTestCas
         await self.connection.execute(MIGRATION_K.read_text(encoding="utf-8"))
         await self.connection.execute(MIGRATION_L.read_text(encoding="utf-8"))
         await self.connection.execute(MIGRATION_N.read_text(encoding="utf-8"))
+        await self.connection.execute(MIGRATION_O.read_text(encoding="utf-8"))
         self.supervisor_id = "supervisor-test-01"
         self.token_hash = "a" * 64
         self.tenant_id = "tenant-test-001"
