@@ -114,6 +114,21 @@ class SandboxBrokerHTTPTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status, 400)
         self.assertEqual(self.enqueued, [])
 
+    async def test_duplicate_json_keys_are_rejected(self):
+        body = (
+            b'{"idempotency_key":"idempotency-key-0001",'
+            b'"idempotency_key":"idempotency-key-0002",'
+            b'"artifact_ref":"sha256:' + b"a" * 64 + b'",'
+            b'"artifact_sha256":"' + b"a" * 64 + b'",'
+            b'"platform":"Discord","qa_profile":"discord-offline-v1",'
+            b'"deadline_seconds":300,"max_attempts":2}'
+        )
+        response = await self.client.post(
+            JOBS_PATH, data=body, headers=self.signed_headers(body)
+        )
+        self.assertEqual(response.status, 400)
+        self.assertEqual(self.enqueued, [])
+
     async def test_duplicate_auth_header_is_rejected_before_nonce_use(self):
         headers = list(self.signed_headers().items())
         headers.append(("X-Grox-Key-Id", self.key_id))
