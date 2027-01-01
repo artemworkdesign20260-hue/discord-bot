@@ -222,6 +222,11 @@ def parse_receipt_envelope(raw: bytes | str) -> Mapping:
         )
     except ReceiptVerificationError:
         raise
+    except RecursionError as error:
+        # A small but deeply nested JSON document can exhaust the parser's
+        # recursion budget even while remaining under the byte-size limit.
+        # Treat that as malformed untrusted input, not an uncaught runtime error.
+        raise ReceiptVerificationError("Receipt envelope nesting is too deep.") from error
     except (json.JSONDecodeError, TypeError, ValueError) as error:
         raise ReceiptVerificationError("Receipt envelope JSON is invalid.") from error
     if not isinstance(value, Mapping):
