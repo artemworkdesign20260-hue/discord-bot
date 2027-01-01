@@ -335,5 +335,56 @@ class SandboxBrokerReceiptTrustPostgresTests(unittest.IsolatedAsyncioTestCase):
             self.assertIs(allowed, True, f"Supervisor cannot execute {function}")
 
 
+    async def test_concurrent_provider_key_revocation_waits_for_receipt_transaction(self):
+        other = await asyncpg.connect(DSN)
+        revoke_task = None
+        try:
+            async with self.connection.transaction():
+                self.assertIs(await self.consume(self.entries()), True)
+                revoke_pid = await other.fetchval("SELECT pg_backend_pid()")
+                revoke_task = asyncio.create_task(
+                    other.execute(
+                        """
+                        UPDATE public.sandbox_broker_receipt_keys
+                        SET revoked_at = clock_timestamp()
+                        WHERE purpose = 'provider-cleanup'
+                          AND issuer = 'cloud-provider'
+                          AND key_id = 'provider-key-01'
+                        """
+                    )
+                )
+                for _ in range(100):
+                    blocked = await self.connection.fetchval(
+                        """
+                        SELECT wait_event_type = 'Lock'
+                        FROM pg_catalog.pg_stat_activity
+                        WHERE pid = $1
+                        """,
+                        revoke_pid,
+                    )
+                    if blocked:
+                        break
+                    await asyncio.sleep(0.05)
+                else:
+                    self.fail("provider-key revocation did not wait on the receipt key lock")
+                self.assertFalse(revoke_task.done())
+            await asyncio.wait_for(revoke_task, timeout=5)
+            revoked = await other.fetchval(
+                """
+                SELECT revoked_at IS NOT NULL
+                FROM public.sandbox_broker_receipt_keys
+                WHERE purpose = 'provider-cleanup'
+                  AND issuer = 'cloud-provider'
+                  AND key_id = 'provider-key-01'
+                """
+            )
+            self.assertIs(revoked, True)
+        finally:
+            if revoke_task is not None and not revoke_task.done():
+                revoke_task.cancel()
+                await asyncio.gather(revoke_task, return_exceptions=True)
+            await other.close()
+
+
 if __name__ == "__main__":
     unittest.main()
