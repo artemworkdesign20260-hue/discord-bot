@@ -64,6 +64,12 @@ class SandboxBrokerReceiptTrustMigrationTests(unittest.TestCase):
         self.assertIn("RETURN FALSE;", body)
         self.assertIn("ON CONFLICT (purpose, issuer, key_id, receipt_id) DO NOTHING", body)
 
+    def test_receipt_consumption_locks_active_keys_against_concurrent_revocation(self):
+        body = self.sql.split("AS $consume_receipt_nonces$", 1)[1].split("$consume_receipt_nonces$;", 1)[0]
+        self.assertIn("FOR SHARE OF key_row", body)
+        self.assertIn("GET DIAGNOSTICS locked_key_count = ROW_COUNT", body)
+        self.assertIn("IF locked_key_count <> 2 THEN", body)
+
     def test_runtime_roles_cannot_read_or_mutate_registry_tables(self):
         self.assertIn(
             "FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker, sandbox_broker_supervisor CASCADE",
