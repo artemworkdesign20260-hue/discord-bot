@@ -117,7 +117,7 @@ class SandboxBrokerRunnerImageAllowlistMigrationTests(unittest.TestCase):
         self.assertIn("job.lease_token_hash = p_lease_token_hash", self.sql)
         self.assertIn("job.assigned_worker_id = p_worker_id", self.sql)
         self.assertIn("job.assigned_attempt_count = p_expected_attempt_count", self.sql)
-        self.assertIn("approved.revoked_at IS NULL", self.sql)
+        self.assertIn("sandbox_broker_runner_image_is_approved_for_assignment", self.sql)
         self.assertIn("job.lease_expires_at > clock_timestamp()", self.sql)
         self.assertIn("job.lease_deadline_at > clock_timestamp()", self.sql)
         self.assertIn("TO sandbox_broker_supervisor", self.sql)
