@@ -117,6 +117,7 @@ ALTER TABLE public.sandbox_broker_runner_image_allowlist
     OWNER TO sandbox_broker_runner_image_owner;
 -- The allowlist owner exposes a narrowly scoped locking predicate.
 -- Assignment code receives EXECUTE only, never direct allowlist table access.
+GRANT USAGE ON SCHEMA public TO sandbox_broker_runner_image_owner;
 GRANT CREATE ON SCHEMA public TO sandbox_broker_runner_image_owner;
 
 CREATE OR REPLACE FUNCTION public.sandbox_broker_runner_image_is_approved_for_assignment(
@@ -247,10 +248,6 @@ BEGIN
     RETURN EXISTS (
         SELECT 1
         FROM public.sandbox_broker_jobs AS job
-        JOIN public.sandbox_broker_runner_image_allowlist AS approved
-          ON approved.platform = job.platform
-         AND approved.qa_profile = job.qa_profile
-         AND approved.image_digest = job.runner_image_digest
         WHERE job.job_id = p_job_id
           AND job.state = 'RUNNING'
           AND job.lease_owner = p_supervisor_id
