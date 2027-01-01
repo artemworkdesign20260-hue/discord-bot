@@ -85,6 +85,10 @@ ALTER TABLE public.sandbox_broker_runner_image_allowlist
     OWNER TO sandbox_broker_runner_image_owner;
 GRANT SELECT ON public.sandbox_broker_runner_image_allowlist
     TO sandbox_broker_assignment_owner;
+-- PostgreSQL requires UPDATE privilege for SELECT ... FOR SHARE; keep it
+-- column-scoped and only on the revocation marker, never on image identity.
+GRANT UPDATE (revoked_at) ON public.sandbox_broker_runner_image_allowlist
+    TO sandbox_broker_assignment_owner;
 
 COMMENT ON TABLE public.sandbox_broker_runner_image_allowlist IS
     'Operator-managed runner image admission list. A digest identifies bytes but does not prove isolation.';
