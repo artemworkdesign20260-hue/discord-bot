@@ -168,6 +168,7 @@ class SandboxBrokerReceiptTrustPostgresTests(unittest.IsolatedAsyncioTestCase):
             async with self.connection.transaction():
                 accepted = await self.consume(self.entries())
                 self.assertIs(accepted, True)
+                revoke_pid = await other.fetchval("SELECT pg_backend_pid()")
                 revoke_task = asyncio.create_task(
                     other.execute(
                         """
@@ -179,9 +180,25 @@ class SandboxBrokerReceiptTrustPostgresTests(unittest.IsolatedAsyncioTestCase):
                         """
                     )
                 )
-                # The receipt function must retain FOR SHARE locks until this
-                # transaction commits, so operator revocation cannot overtake it.
-                await asyncio.sleep(0.1)
+                # Wait until PostgreSQL confirms the UPDATE is blocked on a
+                # lock; this avoids a timing-only assertion that could pass
+                # merely because the second task had not started yet.
+                async def wait_until_blocked():
+                    for _ in range(100):
+                        blocked = await self.connection.fetchval(
+                            """
+                            SELECT wait_event_type = 'Lock'
+                            FROM pg_catalog.pg_stat_activity
+                            WHERE pid = $1
+                            """,
+                            revoke_pid,
+                        )
+                        if blocked:
+                            return
+                        await asyncio.sleep(0.05)
+                    self.fail("concurrent revocation did not wait on the receipt key lock")
+
+                await wait_until_blocked()
                 self.assertFalse(revoke_task.done())
             await asyncio.wait_for(revoke_task, timeout=5)
             revoked = await other.fetchval(
