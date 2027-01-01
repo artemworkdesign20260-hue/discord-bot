@@ -46,7 +46,8 @@ class SandboxBrokerWorkerAssignmentPostgresTests(unittest.IsolatedAsyncioTestCas
                 ADD COLUMN IF NOT EXISTS qa_profile TEXT,
                 ADD COLUMN IF NOT EXISTS lease_expires_at TIMESTAMPTZ,
                 ADD COLUMN IF NOT EXISTS lease_deadline_at TIMESTAMPTZ,
-                ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ
+                ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ,
+                ADD COLUMN IF NOT EXISTS outcome_candidate JSONB
             """
         )
         await self.connection.execute(MIGRATION_K.read_text(encoding="utf-8"))
