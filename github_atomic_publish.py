@@ -233,7 +233,11 @@ async def publish_files_atomically(
         raise ValueError("Некоректне або надто довге повідомлення коміту.")
     if any(unicodedata.category(character) in {"Cc", "Cf"} for character in commit_message):
         raise ValueError("Повідомлення коміту містить керівні символи.")
-    if not isinstance(repo, str) or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
+    if (
+        not isinstance(repo, str)
+        or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo)
+        or any(part in {".", ".."} for part in repo.split("/"))
+    ):
         raise ValueError("Некоректний шлях репозиторію GitHub.")
     if not isinstance(api_url, str) or not api_url.strip():
         raise ValueError("GitHub API URL порожній або некоректний.")
