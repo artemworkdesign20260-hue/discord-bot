@@ -242,6 +242,39 @@ $assign_worker$;
 GRANT sandbox_broker_assignment_owner TO CURRENT_USER;
 GRANT USAGE ON SCHEMA public TO sandbox_broker_assignment_owner;
 
+-- Enforce append-only history even against accidental owner-level DML.
+-- Runtime roles already lack table access; this trigger adds a second guard.
+CREATE OR REPLACE FUNCTION public.sandbox_broker_reject_worker_assignment_history_mutation()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog
+AS $immutable_history$
+BEGIN
+    RAISE EXCEPTION 'worker assignment history is append-only'
+        USING ERRCODE = '55000';
+END;
+$immutable_history$;
+
+ALTER FUNCTION public.sandbox_broker_reject_worker_assignment_history_mutation()
+    OWNER TO sandbox_broker_assignment_owner;
+REVOKE ALL ON FUNCTION public.sandbox_broker_reject_worker_assignment_history_mutation()
+    FROM PUBLIC;
+
+DROP TRIGGER IF EXISTS sandbox_broker_worker_assignments_no_update_delete
+    ON public.sandbox_broker_worker_assignments;
+CREATE TRIGGER sandbox_broker_worker_assignments_no_update_delete
+    BEFORE UPDATE OR DELETE ON public.sandbox_broker_worker_assignments
+    FOR EACH ROW
+    EXECUTE FUNCTION public.sandbox_broker_reject_worker_assignment_history_mutation();
+
+DROP TRIGGER IF EXISTS sandbox_broker_worker_assignments_no_truncate
+    ON public.sandbox_broker_worker_assignments;
+CREATE TRIGGER sandbox_broker_worker_assignments_no_truncate
+    BEFORE TRUNCATE ON public.sandbox_broker_worker_assignments
+    FOR EACH STATEMENT
+    EXECUTE FUNCTION public.sandbox_broker_reject_worker_assignment_history_mutation();
+
 ALTER FUNCTION public.sandbox_broker_assign_worker(
     TEXT, TEXT, TEXT, BIGINT, INTEGER, TEXT, TEXT, TEXT, TEXT
 ) OWNER TO sandbox_broker_assignment_owner;
