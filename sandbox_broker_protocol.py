@@ -108,7 +108,10 @@ class QATerminalResult:
             raise ValueError("QA result is not in an allowed terminal state.")
         if not isinstance(value["artifact_sha256"], str) or not _SHA256.fullmatch(value["artifact_sha256"]):
             raise ValueError("QA result artifact digest is invalid.")
-        if value["qa_profile"] != "discord-offline-v1":
+        if (
+            not isinstance(value["qa_profile"], str)
+            or value["qa_profile"] != "discord-offline-v1"
+        ):
             raise ValueError("QA result profile is unsupported.")
         for field in (
             "worker_isolation_confirmed", "checks_passed",
