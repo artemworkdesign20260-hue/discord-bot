@@ -1,0 +1,191 @@
+import os
+import secrets
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import asyncpg
+
+
+DSN = os.environ.get("GROX_BROKER_TEST_DSN")
+ROOT = Path(__file__).resolve().parents[1]
+MIGRATION_K = ROOT / "migrations" / "20270101k_sandbox_broker_worker_assignment.sql"
+MIGRATION_L = ROOT / "migrations" / "20270101l_sandbox_broker_worker_assignment_history.sql"
+
+
+@unittest.skipUnless(DSN, "dedicated ephemeral PostgreSQL test service is not configured")
+class SandboxBrokerWorkerAssignmentPostgresTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.connection = await asyncpg.connect(DSN)
+        for role in ("sandbox_broker_api", "sandbox_broker_worker", "sandbox_broker_supervisor"):
+            await self.connection.execute(
+                f"DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{role}') "
+                f"THEN CREATE ROLE {role} NOLOGIN; END IF; END $$"
+            )
+        await self.connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS public.sandbox_broker_jobs (
+                job_id TEXT PRIMARY KEY
+            )
+            """
+        )
+        await self.connection.execute(
+            """
+            ALTER TABLE public.sandbox_broker_jobs
+                ADD COLUMN IF NOT EXISTS state TEXT,
+                ADD COLUMN IF NOT EXISTS lease_owner TEXT,
+                ADD COLUMN IF NOT EXISTS lease_token_hash CHAR(64),
+                ADD COLUMN IF NOT EXISTS revision BIGINT,
+                ADD COLUMN IF NOT EXISTS attempt_count INTEGER,
+                ADD COLUMN IF NOT EXISTS tenant_id TEXT,
+                ADD COLUMN IF NOT EXISTS artifact_sha256 CHAR(64),
+                ADD COLUMN IF NOT EXISTS platform TEXT,
+                ADD COLUMN IF NOT EXISTS qa_profile TEXT,
+                ADD COLUMN IF NOT EXISTS lease_expires_at TIMESTAMPTZ,
+                ADD COLUMN IF NOT EXISTS lease_deadline_at TIMESTAMPTZ,
+                ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ
+            """
+        )
+        await self.connection.execute(MIGRATION_K.read_text(encoding="utf-8"))
+        await self.connection.execute(MIGRATION_L.read_text(encoding="utf-8"))
+        self.supervisor_id = "supervisor-test-01"
+        self.token_hash = "a" * 64
+        self.tenant_id = "tenant-test-001"
+        self.artifact_sha256 = "b" * 64
+        self.image_digest = "c" * 64
+        self.now = datetime.now(timezone.utc)
+
+    async def asyncTearDown(self):
+        await self.connection.close()
+
+    async def create_job(self, *, lease_expires_at=None):
+        job_id = "job-test-" + secrets.token_hex(8)
+        expires = lease_expires_at or self.now + timedelta(minutes=2)
+        await self.connection.execute(
+            """
+            INSERT INTO public.sandbox_broker_jobs (
+                job_id, state, lease_owner, lease_token_hash, revision,
+                attempt_count, tenant_id, artifact_sha256, platform, qa_profile,
+                lease_expires_at, lease_deadline_at, updated_at
+            ) VALUES ($1, 'RUNNING', $2, $3, 7, 1, $4, $5, 'Discord',
+                      'discord-offline-v1', $6, $7, $8)
+            """,
+            job_id, self.supervisor_id, self.token_hash, self.tenant_id,
+            self.artifact_sha256, expires, self.now + timedelta(minutes=3), self.now,
+        )
+        return job_id
+
+    async def assign(self, job_id, worker_id, *, revision=7, attempt=1,
+                     tenant_id=None, artifact_sha256=None, image_digest=None):
+        return await self.connection.fetchval(
+            """
+            SELECT public.sandbox_broker_assign_worker(
+                $1, $2, $3, $4, $5, $6, $7, $8, $9
+            )
+            """,
+            job_id, self.supervisor_id, self.token_hash, revision, attempt,
+            tenant_id or self.tenant_id, artifact_sha256 or self.artifact_sha256,
+            worker_id, image_digest or self.image_digest,
+        )
+
+    async def test_assignment_and_immutable_history_commit_atomically(self):
+        job_id = await self.create_job()
+        worker_id = "worker-" + secrets.token_hex(8)
+        await self.connection.execute("SET ROLE sandbox_broker_supervisor")
+        try:
+            self.assertIs(await self.assign(job_id, worker_id), True)
+            self.assertIs(await self.assign(job_id, worker_id), False)
+            with self.assertRaises(asyncpg.InsufficientPrivilegeError):
+                await self.connection.fetch(
+                    "SELECT * FROM public.sandbox_broker_worker_assignments"
+                )
+            with self.assertRaises(asyncpg.InsufficientPrivilegeError):
+                await self.connection.fetch(
+                    "SELECT * FROM public.sandbox_broker_jobs"
+                )
+        finally:
+            await self.connection.execute("RESET ROLE")
+
+        job = await self.connection.fetchrow(
+            """
+            SELECT assigned_worker_id, assigned_attempt_count, runner_image_digest,
+                   worker_assigned_at
+            FROM public.sandbox_broker_jobs WHERE job_id = $1
+            """,
+            job_id,
+        )
+        history = await self.connection.fetchrow(
+            """
+            SELECT worker_id, attempt_count, lease_revision, artifact_sha256,
+                   runner_image_digest
+            FROM public.sandbox_broker_worker_assignments
+            WHERE job_id = $1
+            """,
+            job_id,
+        )
+        self.assertEqual(job["assigned_worker_id"], worker_id)
+        self.assertEqual(job["assigned_attempt_count"], 1)
+        self.assertEqual(job["runner_image_digest"].strip(), self.image_digest)
+        self.assertIsNotNone(job["worker_assigned_at"])
+        self.assertEqual(history["worker_id"], worker_id)
+        self.assertEqual(history["attempt_count"], 1)
+        self.assertEqual(history["lease_revision"], 7)
+        self.assertEqual(history["artifact_sha256"].strip(), self.artifact_sha256)
+        self.assertEqual(history["runner_image_digest"].strip(), self.image_digest)
+
+    async def test_stale_lease_or_assignment_binding_is_rejected(self):
+        job_id = await self.create_job()
+        self.assertIs(await self.assign(job_id, "worker-" + secrets.token_hex(8), revision=8), False)
+        self.assertIs(
+            await self.assign(
+                job_id, "worker-" + secrets.token_hex(8),
+                tenant_id="tenant-other-001",
+            ),
+            False,
+        )
+        self.assertIs(
+            await self.assign(
+                job_id, "worker-" + secrets.token_hex(8),
+                artifact_sha256="d" * 64,
+            ),
+            False,
+        )
+        expired_job = await self.create_job(
+            lease_expires_at=self.now - timedelta(seconds=1)
+        )
+        self.assertIs(
+            await self.assign(expired_job, "worker-" + secrets.token_hex(8)),
+            False,
+        )
+        count = await self.connection.fetchval(
+            "SELECT count(*) FROM public.sandbox_broker_worker_assignments"
+        )
+        self.assertEqual(count, 0)
+
+    async def test_worker_identity_cannot_be_reused_across_jobs(self):
+        first_job = await self.create_job()
+        second_job = await self.create_job()
+        worker_id = "worker-" + secrets.token_hex(8)
+        self.assertIs(await self.assign(first_job, worker_id), True)
+        with self.assertRaises(asyncpg.UniqueViolationError):
+            await self.assign(second_job, worker_id)
+        second = await self.connection.fetchrow(
+            """
+            SELECT assigned_worker_id, assigned_attempt_count, runner_image_digest,
+                   worker_assigned_at
+            FROM public.sandbox_broker_jobs WHERE job_id = $1
+            """,
+            second_job,
+        )
+        self.assertIsNone(second["assigned_worker_id"])
+        self.assertIsNone(second["assigned_attempt_count"])
+        self.assertIsNone(second["runner_image_digest"])
+        self.assertIsNone(second["worker_assigned_at"])
+        count = await self.connection.fetchval(
+            "SELECT count(*) FROM public.sandbox_broker_worker_assignments"
+        )
+        self.assertEqual(count, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
