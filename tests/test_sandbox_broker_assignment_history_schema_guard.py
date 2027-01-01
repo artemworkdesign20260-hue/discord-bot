@@ -53,9 +53,9 @@ class SandboxBrokerAssignmentHistorySchemaGuardTests(unittest.TestCase):
             "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
             "^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$",
             "^[0-9a-f]{64}$",
-            "platform = ''Discord''::text",
-            "qa_profile = ''discord-offline-v1''::text",
-            "assigned_at <= lease_deadline_at",
+            "platform=''Discord''::text",
+            "qa_profile=''discord-offline-v1''::text",
+            "assigned_at<=lease_deadline_at",
         ):
             with self.subTest(expected=expected):
                 self.assertIn(expected, self.sql)
