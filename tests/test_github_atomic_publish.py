@@ -150,6 +150,18 @@ class GitHubAtomicPublishTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             generated_project_branch("generated_projects//order_1_x")
 
+    def test_generated_branch_rejects_unsafe_project_root_segments(self):
+        for root in (
+            "generated/CON",
+            "generated/trailing.",
+            "generated/trailing ",
+            "generated/stream:name",
+            "generated/cafe\u0301",
+        ):
+            with self.subTest(root=root):
+                with self.assertRaises(ValueError):
+                    generated_project_branch(root)
+
     def test_rejects_unsafe_branch_prefix(self):
         with self.assertRaises(ValueError):
             generated_project_branch("generated_projects/order_1_ab12cd", "../main")
