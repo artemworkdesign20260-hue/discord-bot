@@ -68,6 +68,8 @@ class SandboxBrokerRunnerImageAllowlistMigrationTests(unittest.TestCase):
             "NEW.qa_profile IS DISTINCT FROM OLD.qa_profile",
             "approved.revoked_at IS NULL",
             "approved.approved_at <= clock_timestamp()",
+            "FOR SHARE",
+            "IF NOT FOUND THEN",
         ):
             with self.subTest(predicate=predicate):
                 self.assertIn(predicate, body)
