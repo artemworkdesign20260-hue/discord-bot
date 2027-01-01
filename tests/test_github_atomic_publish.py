@@ -290,7 +290,7 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
     async def test_rejects_invalid_commit_message_before_api_calls(self):
         from github_atomic_publish import publish_files_atomically
 
-        for message in (" ", "x" * 501, None):
+        for message in (" ", "x" * 501, None, "release\u202e malicious"):
             with self.subTest(message=repr(message)):
                 session = FakeSession([])
                 with self.assertRaisesRegex(ValueError, "повідомлення коміту"):
