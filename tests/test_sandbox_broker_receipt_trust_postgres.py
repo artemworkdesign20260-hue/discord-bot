@@ -105,7 +105,8 @@ class SandboxBrokerReceiptTrustPostgresTests(unittest.IsolatedAsyncioTestCase):
         await self.connection.execute(
             """
             UPDATE public.sandbox_broker_receipt_keys
-            SET not_before = clock_timestamp() + INTERVAL '1 hour'
+            SET not_before = clock_timestamp() + INTERVAL '1 hour',
+                not_after = clock_timestamp() + INTERVAL '2 hours'
             WHERE purpose = 'worker-result'
             """
         )
