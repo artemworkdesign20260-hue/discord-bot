@@ -78,6 +78,14 @@ class ProviderResourceEvidenceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "expected provider resource identity"):
             ProviderDestroyReceipt.from_mapping(self.receipt, expected=None)
 
+    def test_destroy_operation_must_not_reuse_create_operation_id(self):
+        item = dict(
+            self.receipt,
+            destroy_operation_id=self.identity.create_operation_id,
+        )
+        with self.assertRaisesRegex(ValueError, "must differ from the create operation"):
+            ProviderDestroyReceipt.from_mapping(item, expected=self.identity)
+
     def test_timestamp_must_be_timezone_aware(self):
         item = dict(self.receipt, observed_at="2026-12-31T12:00:00")
         with self.assertRaisesRegex(ValueError, "timezone"):
