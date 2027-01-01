@@ -262,6 +262,8 @@ ALTER FUNCTION public.sandbox_broker_reject_worker_assignment_history_mutation()
     OWNER TO sandbox_broker_assignment_owner;
 REVOKE ALL ON FUNCTION public.sandbox_broker_reject_worker_assignment_history_mutation()
     FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.sandbox_broker_reject_worker_assignment_history_mutation()
+    TO CURRENT_USER;
 
 DROP TRIGGER IF EXISTS sandbox_broker_worker_assignments_no_update_delete
     ON public.sandbox_broker_worker_assignments;
@@ -276,6 +278,9 @@ CREATE TRIGGER sandbox_broker_worker_assignments_no_truncate
     BEFORE TRUNCATE ON public.sandbox_broker_worker_assignments
     FOR EACH STATEMENT
     EXECUTE FUNCTION public.sandbox_broker_reject_worker_assignment_history_mutation();
+
+REVOKE EXECUTE ON FUNCTION public.sandbox_broker_reject_worker_assignment_history_mutation()
+    FROM CURRENT_USER;
 
 ALTER FUNCTION public.sandbox_broker_assign_worker(
     TEXT, TEXT, TEXT, BIGINT, INTEGER, TEXT, TEXT, TEXT, TEXT
