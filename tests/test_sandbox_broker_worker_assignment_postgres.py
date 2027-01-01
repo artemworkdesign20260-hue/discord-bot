@@ -734,6 +734,10 @@ class SandboxBrokerWorkerAssignmentPostgresTests(unittest.IsolatedAsyncioTestCas
                 ) AS can_read_lease_token_hash,
                 has_column_privilege(
                     'sandbox_broker_assignment_owner',
+                    'public.sandbox_broker_jobs', 'assigned_worker_id', 'SELECT'
+                ) AS can_read_assigned_worker_id,
+                has_column_privilege(
+                    'sandbox_broker_assignment_owner',
                     'public.sandbox_broker_jobs', 'outcome_candidate', 'SELECT'
                 ) AS can_read_outcome_candidate,
                 has_column_privilege(
@@ -749,6 +753,7 @@ class SandboxBrokerWorkerAssignmentPostgresTests(unittest.IsolatedAsyncioTestCas
         self.assertIs(job_acl["table_select"], False)
         self.assertIs(job_acl["table_update"], False)
         self.assertIs(job_acl["can_read_lease_token_hash"], True)
+        self.assertIs(job_acl["can_read_assigned_worker_id"], True)
         self.assertIs(job_acl["can_read_outcome_candidate"], False)
         self.assertIs(job_acl["can_update_assignment"], True)
         self.assertIs(job_acl["can_update_state"], False)
