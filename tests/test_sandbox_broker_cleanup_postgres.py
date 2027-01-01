@@ -171,6 +171,36 @@ class SandboxBrokerCleanupPostgresTests(unittest.IsolatedAsyncioTestCase):
             revision,
         )
 
+    async def test_passed_outcome_requires_authenticated_worker_receipt(self):
+        job_id, artifact_sha256, token = await self.create_running_execution_job()
+        with self.assertRaisesRegex(
+            asyncpg.PostgresError,
+            "PASSED outcome requires authenticated Worker receipt integration",
+        ):
+            await self.connection.fetchval(
+                """
+                SELECT public.sandbox_broker_record_outcome(
+                    $1, 'supervisor-outcome-test', $2, 1, $3,
+                    'PASSED', TRUE, TRUE, TRUE
+                )
+                """,
+                job_id, token, artifact_sha256,
+            )
+        row = await self.connection.fetchrow(
+            """
+            SELECT state, revision, outcome_candidate, lease_owner,
+                   lease_token_hash, assigned_worker_id
+            FROM public.sandbox_broker_jobs WHERE job_id = $1
+            """,
+            job_id,
+        )
+        self.assertEqual(row["state"], "RUNNING")
+        self.assertEqual(row["revision"], 1)
+        self.assertIsNone(row["outcome_candidate"])
+        self.assertEqual(row["lease_owner"], "supervisor-outcome-test")
+        self.assertEqual(row["lease_token_hash"].strip(), token)
+        self.assertIsNotNone(row["assigned_worker_id"])
+
     async def test_missing_worker_assignment_cannot_record_outcome(self):
         job_id, artifact_sha256, token = await self.create_running_execution_job(assign=False)
         accepted = await self.record_outcome(
