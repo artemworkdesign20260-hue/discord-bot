@@ -1,0 +1,146 @@
+import os
+import secrets
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import asyncpg
+
+
+DSN = os.environ.get("GROX_BROKER_TEST_DSN")
+ROOT = Path(__file__).resolve().parents[1]
+MIGRATION_E = ROOT / "migrations" / "20261220e_sandbox_broker_base.sql"
+MIGRATION_F = ROOT / "migrations" / "20261220f_sandbox_broker_supervisor_cleanup_claim.sql"
+MIGRATION_H = ROOT / "migrations" / "20261231h_sandbox_broker_outcome_finalize.sql"
+
+
+@unittest.skipUnless(DSN, "dedicated ephemeral PostgreSQL test service is not configured")
+class SandboxBrokerCleanupPostgresTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.database = "grox_cleanup_" + secrets.token_hex(6)
+        self.admin = await asyncpg.connect(DSN)
+        await self.admin.execute(f'CREATE DATABASE "{self.database}"')
+        self.connection = await asyncpg.connect(DSN, database=self.database)
+
+        for role in (
+            "sandbox_broker_api",
+            "sandbox_broker_worker",
+            "sandbox_broker_supervisor",
+        ):
+            await self.admin.execute(
+                f"DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles "
+                f"WHERE rolname = '{role}') THEN CREATE ROLE {role} NOLOGIN; END IF; END $$"
+            )
+
+        await self.connection.execute(MIGRATION_E.read_text(encoding="utf-8"))
+        await self.connection.execute(MIGRATION_F.read_text(encoding="utf-8"))
+        await self.connection.execute(MIGRATION_H.read_text(encoding="utf-8"))
+
+    async def asyncTearDown(self):
+        if getattr(self, "connection", None) is not None:
+            await self.connection.close()
+        if getattr(self, "admin", None) is not None:
+            await self.admin.execute(
+                """
+                SELECT pg_catalog.pg_terminate_backend(pid)
+                FROM pg_catalog.pg_stat_activity
+                WHERE datname = $1 AND pid <> pg_backend_pid()
+                """,
+                self.database,
+            )
+            await self.admin.execute(f'DROP DATABASE IF EXISTS "{self.database}"')
+            await self.admin.close()
+
+    async def create_expired_cleanup_job(self):
+        job_id = "cleanup-" + secrets.token_hex(8)
+        now = datetime.now(timezone.utc)
+        expired = now - timedelta(minutes=1)
+        await self.connection.execute(
+            """
+            INSERT INTO public.sandbox_broker_jobs (
+                job_id, idempotency_key, tenant_id, artifact_ref,
+                artifact_sha256, platform, qa_profile, state, deadline_at,
+                cleanup_lease_owner, cleanup_lease_token_hash,
+                cleanup_lease_expires_at, cleanup_lease_deadline_at
+            ) VALUES (
+                $1, $2, 'tenant-cleanup-test', 'sha256:' || $3, $3,
+                'Discord', 'discord-offline-v1', 'CLEANUP_PENDING', $4,
+                'supervisor-cleanup-test', $5, $6, $6
+            )
+            """,
+            job_id,
+            "idem-" + secrets.token_hex(12),
+            "a" * 64,
+            now + timedelta(hours=1),
+            "b" * 64,
+            expired,
+        )
+        return job_id
+
+    async def claim_cleanup(self, connection=None):
+        connection = connection or self.connection
+        return await connection.fetchval(
+            """
+            SELECT public.sandbox_broker_claim_cleanup(
+                'supervisor-claim-test', $1, 60
+            )
+            """,
+            "c" * 64,
+        )
+
+    async def test_expired_cleanup_quarantine_processes_at_most_one_hundred_rows(self):
+        job_ids = [await self.create_expired_cleanup_job() for _ in range(101)]
+
+        self.assertIsNone(await self.claim_cleanup())
+        counts = await self.connection.fetchrow(
+            """
+            SELECT
+                count(*) FILTER (WHERE state = 'NEEDS_RECONCILIATION') AS quarantined,
+                count(*) FILTER (WHERE state = 'CLEANUP_PENDING') AS pending
+            FROM public.sandbox_broker_jobs
+            WHERE job_id = ANY($1::text[])
+            """,
+            job_ids,
+        )
+        self.assertEqual(counts["quarantined"], 100)
+        self.assertEqual(counts["pending"], 1)
+
+        self.assertIsNone(await self.claim_cleanup())
+        remaining = await self.connection.fetchval(
+            """
+            SELECT count(*) FROM public.sandbox_broker_jobs
+            WHERE job_id = ANY($1::text[]) AND state = 'NEEDS_RECONCILIATION'
+            """,
+            job_ids,
+        )
+        self.assertEqual(remaining, 101)
+
+    async def test_quarantine_skips_rows_locked_by_another_transaction(self):
+        job_id = await self.create_expired_cleanup_job()
+        other = await asyncpg.connect(DSN, database=self.database)
+        try:
+            async with self.connection.transaction():
+                await self.connection.fetchrow(
+                    "SELECT job_id FROM public.sandbox_broker_jobs WHERE job_id = $1 FOR UPDATE",
+                    job_id,
+                )
+                result = await self.claim_cleanup(other)
+                self.assertIsNone(result)
+                state = await other.fetchval(
+                    "SELECT state FROM public.sandbox_broker_jobs WHERE job_id = $1",
+                    job_id,
+                )
+                self.assertEqual(state, "CLEANUP_PENDING")
+
+            self.assertIsNone(await self.claim_cleanup(other))
+            state = await other.fetchval(
+                "SELECT state FROM public.sandbox_broker_jobs WHERE job_id = $1",
+                job_id,
+            )
+            self.assertEqual(state, "NEEDS_RECONCILIATION")
+        finally:
+            await other.close()
+
+
+if __name__ == "__main__":
+    unittest.main()
