@@ -121,7 +121,7 @@ def build_github_tree_entries(root_dir: str, files: dict[str, str]) -> list[dict
             raise ValueError(f"Файл {filename!r} містить некоректний Unicode.") from error
         if len(content_bytes) > MAX_PROJECT_FILE_BYTES:
             raise ValueError(f"Файл {filename!r} перевищує допустимий розмір.")
-        total_bytes += len(filename_bytes) + len(content_bytes)
+        total_bytes += len(full_path.encode("utf-8")) + len(content_bytes)
         if total_bytes > MAX_PROJECT_TOTAL_BYTES:
             raise ValueError("Загальний розмір проєкту перевищує допустиму межу.")
         seen.add(full_path)
