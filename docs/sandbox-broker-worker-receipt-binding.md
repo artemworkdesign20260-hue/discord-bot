@@ -135,7 +135,13 @@ no NaN/Infinity, exact field allowlists, and a 16 KiB parser limit. The bounded
 parser rejects duplicate keys and invalid UTF-8. The verifier rejects unknown
 or missing fields, malformed identifiers, stale or future timestamps, invalid
 signatures, and mismatched assignment fields. Receipt times are integer Unix
-seconds rather than timezone-naive datetime strings.
+seconds rather than timezone-naive datetime strings. After successful signature
+and replay checks, `VerifiedWorkerReceipt` now retains the exact canonical JSON
+bytes and decoded Ed25519 signature bytes for both receipts. This preserves the
+signed material for a future durable audit write without treating the in-memory
+dataclass as persisted evidence, an authoritative cleanup observation, or a
+publication permit. The PostgreSQL nonce function still stores replay identities
+only; no receipt-evidence persistence or atomic outcome binding is implemented.
 
 ## Supervisor acceptance rules
 
