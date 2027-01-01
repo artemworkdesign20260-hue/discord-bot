@@ -35,6 +35,28 @@ class GitHubAtomicPublishTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             build_github_tree_entries("generated_projects/order_1_x", {"sub\\main.py": "bad"})
 
+    def test_rejects_paths_disallowed_by_qa_artifact_policy(self):
+        invalid_paths = (
+            "folder/CON.txt",
+            "folder/PRN",
+            "folder/AUX.log",
+            "folder/NUL",
+            "folder/COM1.txt",
+            "folder/LPT9",
+            "folder/trailing./file.py",
+            "folder/trailing /file.py",
+            "folder/stream:name.py",
+            "folder/control\x01name.py",
+            "folder/delete\x7fname.py",
+            "cafe\u0301.py",
+        )
+        for filename in invalid_paths:
+            with self.subTest(filename=filename):
+                with self.assertRaises(ValueError):
+                    build_github_tree_entries(
+                        "generated/order_1_x", {filename: "bad"}
+                    )
+
     def test_rejects_non_text_content(self):
         with self.assertRaises(ValueError):
             build_github_tree_entries("generated_projects/order_1_x", {"main.py": b"bytes"})
