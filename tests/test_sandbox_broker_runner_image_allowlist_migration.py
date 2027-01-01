@@ -1,0 +1,83 @@
+import re
+import unittest
+from pathlib import Path
+
+
+MIGRATION = (
+    Path(__file__).resolve().parents[1]
+    / "migrations"
+    / "20270101n_sandbox_broker_runner_image_allowlist.sql"
+)
+
+
+class SandboxBrokerRunnerImageAllowlistMigrationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.sql = MIGRATION.read_text(encoding="utf-8")
+
+    def test_migration_is_atomic_and_dedicated_broker_only(self):
+        lines = [
+            line.strip() for line in self.sql.splitlines()
+            if line.strip() and not line.lstrip().startswith("--")
+        ]
+        self.assertEqual(lines[0], "BEGIN;")
+        self.assertEqual(lines[-1], "COMMIT;")
+        self.assertIn("NEVER apply to Grox production Neon", self.sql)
+        self.assertIn("sandbox_broker_jobs", self.sql)
+        self.assertIn("sandbox_broker_worker_assignments", self.sql)
+
+    def test_allowlist_is_scoped_to_platform_profile_and_digest(self):
+        table = self.sql.split(
+            "CREATE TABLE IF NOT EXISTS public.sandbox_broker_runner_image_allowlist",
+            1,
+        )[1].split(");", 1)[0]
+        self.assertIn("platform TEXT NOT NULL CHECK (platform = 'Discord')", table)
+        self.assertIn("qa_profile TEXT NOT NULL CHECK (qa_profile = 'discord-offline-v1')", table)
+        self.assertIn("image_digest CHAR(64) NOT NULL CHECK (image_digest ~ '^[0-9a-f]{64}$')", table)
+        self.assertIn("revoked_at TIMESTAMPTZ", table)
+        self.assertIn("PRIMARY KEY (platform, qa_profile, image_digest)", table)
+
+    def test_allowlist_has_separate_nologin_owner_and_runtime_roles_cannot_read(self):
+        self.assertIn("sandbox_broker_runner_image_owner NOLOGIN", self.sql)
+        self.assertIn("runner image allowlist owner role has unsafe attributes", self.sql)
+        self.assertIn("must not participate in role memberships", self.sql)
+        self.assertIn("OWNER TO sandbox_broker_runner_image_owner", self.sql)
+        self.assertIn("GRANT SELECT ON public.sandbox_broker_runner_image_allowlist", self.sql)
+        self.assertIn(
+            "FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker, sandbox_broker_supervisor CASCADE",
+            self.sql,
+        )
+        self.assertIn("REVOKE sandbox_broker_runner_image_owner FROM CURRENT_USER", self.sql)
+
+    def test_trigger_checks_allowlist_on_assignment_and_identity_mutation(self):
+        match = re.search(
+            r"CREATE OR REPLACE FUNCTION public\.sandbox_broker_enforce_runner_image_allowlist\(\).*?AS \$enforce_runner_image\$",
+            self.sql,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(match)
+        header = match.group(0)
+        self.assertIn("SECURITY DEFINER", header)
+        self.assertIn("SET search_path = pg_catalog", header)
+        body = self.sql.split("AS $enforce_runner_image$", 1)[1].split("$enforce_runner_image$;", 1)[0]
+        for predicate in (
+            "NEW.assigned_worker_id IS NOT NULL",
+            "NEW.assigned_worker_id IS DISTINCT FROM OLD.assigned_worker_id",
+            "NEW.runner_image_digest IS DISTINCT FROM OLD.runner_image_digest",
+            "NEW.platform IS DISTINCT FROM OLD.platform",
+            "NEW.qa_profile IS DISTINCT FROM OLD.qa_profile",
+            "approved.revoked_at IS NULL",
+            "approved.approved_at <= clock_timestamp()",
+        ):
+            with self.subTest(predicate=predicate):
+                self.assertIn(predicate, body)
+        self.assertIn("BEFORE UPDATE", self.sql)
+        self.assertIn("ON public.sandbox_broker_jobs", self.sql)
+
+    def test_digest_is_admission_identity_not_isolation_evidence(self):
+        self.assertIn("does not prove isolation", self.sql)
+        self.assertNotIn("CREATE EXTENSION", self.sql)
+
+
+if __name__ == "__main__":
+    unittest.main()
