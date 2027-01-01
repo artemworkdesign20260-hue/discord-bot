@@ -177,6 +177,38 @@ CREATE INDEX IF NOT EXISTS sandbox_broker_jobs_deadline_idx
 -- The runtime roles must use only the narrowly scoped SECURITY DEFINER APIs.
 REVOKE ALL ON TABLE public.sandbox_broker_jobs
     FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker, sandbox_broker_supervisor;
+-- Remove legacy direct table grants to every role except the table owner and
+-- the two dedicated NOLOGIN SECURITY DEFINER owners. PUBLIC and runtime-role
+-- grants are revoked explicitly above; this also clears unknown stale grantees.
+DO $table_acl_hardening$
+DECLARE
+    grantee_record RECORD;
+BEGIN
+    FOR grantee_record IN
+        SELECT DISTINCT role.rolname
+        FROM pg_catalog.pg_class relation
+        CROSS JOIN LATERAL pg_catalog.aclexplode(
+            COALESCE(
+                relation.relacl,
+                pg_catalog.acldefault('r', relation.relowner)
+            )
+        ) privilege
+        JOIN pg_catalog.pg_roles role ON role.oid = privilege.grantee
+        WHERE relation.oid = 'public.sandbox_broker_jobs'::regclass
+          AND privilege.grantee <> relation.relowner
+          AND role.rolname NOT IN (
+              'sandbox_broker_job_api_owner',
+              'sandbox_broker_cleanup_owner'
+          )
+    LOOP
+        EXECUTE pg_catalog.format(
+            'REVOKE ALL ON TABLE public.sandbox_broker_jobs FROM %I',
+            grantee_record.rolname
+        );
+    END LOOP;
+END;
+$table_acl_hardening$;
+
 
 -- The worker receives no database credentials and must never connect here.
 
