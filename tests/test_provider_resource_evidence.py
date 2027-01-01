@@ -150,6 +150,10 @@ class ProviderResourceEvidenceTests(unittest.TestCase):
         value["artifact_sha256"] = "not-a-digest"
         with self.assertRaisesRegex(ValueError, "artifact digest"):
             ProviderResourceIdentity.from_mapping(value)
+        value = self.identity.to_mapping()
+        value["resource_type"] = "Bad Type"
+        with self.assertRaisesRegex(ValueError, "resource type"):
+            ProviderResourceIdentity.from_mapping(value)
 
 
 if __name__ == "__main__":
