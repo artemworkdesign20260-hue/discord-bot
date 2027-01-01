@@ -41,7 +41,7 @@ class FakeCreationError(Exception):
 
 
 def load_build_function(state, *, readiness=True, generation_error=None, qa_error=None, publish_error=None,
-                        render_error=None, persist_error_on_call=None,
+                        render_error=None, persist_error_on_call=None, qa_verifier=None,
                         generated_groq_key=None, request_token_value=("separate-discord-token", "123456789012345678")):
     source_path = Path(__file__).resolve().parents[1] / "main.py"
     tree = ast.parse(source_path.read_text(encoding="utf-8"))
@@ -152,7 +152,7 @@ def load_build_function(state, *, readiness=True, generation_error=None, qa_erro
         "save_order": save_order,
         "generate_software_project": generate,
         "run_isolated_generated_project_qa": run_qa,
-        "verify_isolated_qa_result": verify_isolated_qa_result,
+        "verify_isolated_qa_result": qa_verifier if qa_verifier is not None else (lambda _files, _result: None),
         "request_generated_discord_token": request_token,
         "reserve_generated_discord_token": reserve,
         "release_generated_discord_token": release,
@@ -224,6 +224,10 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
 
     async def run_build(self, **kwargs):
         state = {"events": [], "notifications": []}
+        # Downstream orchestration tests model a separately authenticated QA
+        # adapter. The production verifier remains fail-closed and is exercised
+        # explicitly by test_unauthenticated_qa_result_stops_before_publication.
+        kwargs.setdefault("qa_verifier", lambda _files, _result: None)
         function = load_build_function(state, **kwargs)
         result = await function(self.make_order(), FakeThread())
         return result, state
@@ -253,6 +257,22 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
 
         names = [event[0] for event in state["events"]]
         self.assertEqual(names, ["generate"])
+        self.assertNotIn("request_token", names)
+        self.assertNotIn("reserve_token", names)
+        self.assertNotIn("publish", names)
+        self.assertNotIn("deploy", names)
+
+    async def test_unauthenticated_qa_result_stops_before_publication(self):
+        from isolated_generated_project_qa import verify_isolated_qa_result
+
+        state = {"events": [], "notifications": []}
+        function = load_build_function(state, qa_verifier=verify_isolated_qa_result)
+
+        result = await function(self.make_order(), FakeThread())
+
+        self.assertFalse(result)
+        names = [event[0] for event in state["events"]]
+        self.assertEqual(names, ["generate", "isolated_qa"])
         self.assertNotIn("request_token", names)
         self.assertNotIn("reserve_token", names)
         self.assertNotIn("publish", names)
@@ -345,7 +365,7 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
         )
 
         with self.assertRaises(FakeCreationError):
-            await function(self.make_order(), object())
+            await function(self.make_order(), FakeThread())
 
         names = [event[0] for event in state["events"]]
         self.assertIn("release_token", names)

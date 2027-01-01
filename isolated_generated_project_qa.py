@@ -126,10 +126,13 @@ async def run_isolated_generated_project_qa(
 
 
 def verify_isolated_qa_result(files: dict[str, str], result: Mapping) -> None:
-    """Validate result shape and artifact digest; this does not authenticate provenance.
+    """Validate shape/digest, then refuse unauthenticated results.
 
-    Callers must authenticate the broker receipt and bind its job, tenant, attempt,
-    worker identity, and cleanup evidence before treating these fields as proof.
+    No authenticated broker/worker/provider receipt verifier is wired yet. A
+    structurally valid mapping with boolean claims is not evidence, so this
+    function deliberately never authorizes publication until that verifier
+    exists and binds the receipt to the exact job, tenant, attempt, worker,
+    lease revision, artifact, and provider cleanup receipt.
     """
     try:
         proof = QATerminalResult.from_mapping(result)
@@ -140,3 +143,6 @@ def verify_isolated_qa_result(files: dict[str, str], result: Mapping) -> None:
         raise ValueError("Isolated QA did not return PASSED.")
     if proof.artifact_sha256 != expected_digest:
         raise ValueError("Isolated QA artifact digest does not match the project being published.")
+    raise IsolatedQAUnavailable(
+        "Authenticated Worker and provider cleanup receipt verification is not configured; publication is blocked."
+    )
