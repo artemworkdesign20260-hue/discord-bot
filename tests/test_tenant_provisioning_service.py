@@ -367,6 +367,7 @@ class TenantProvisioningServiceTests(unittest.IsolatedAsyncioTestCase):
             kwargs = provisioner.provision_project.await_args.kwargs
             self.assertFalse(kwargs["allow_create"])
             self.assertIsNone(kwargs["before_create"])
+            self.assertTrue(callable(kwargs["ensure_live_lease"]))
             intent.assert_not_awaited()
             reconcile.assert_awaited_once()
             release.assert_awaited_once()
