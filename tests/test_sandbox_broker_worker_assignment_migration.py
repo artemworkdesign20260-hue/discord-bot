@@ -56,6 +56,10 @@ class SandboxBrokerWorkerAssignmentMigrationTests(unittest.TestCase):
         header = match.group(0)
         self.assertIn("SECURITY DEFINER", header)
         self.assertIn("SET search_path = pg_catalog", header)
+        self.assertIn("p_expected_attempt_count INTEGER", header)
+        self.assertIn("p_expected_tenant_id TEXT", header)
+        self.assertIn("p_expected_artifact_sha256 TEXT", header)
+        self.assertIn("DROP FUNCTION IF EXISTS public.sandbox_broker_assign_worker(TEXT, TEXT, TEXT, BIGINT, TEXT, TEXT)", self.sql)
 
     def test_assignment_requires_current_live_fenced_lease(self):
         function = self.sql.split("AS $assign_worker$", 1)[1].split("$assign_worker$;", 1)[0]
@@ -64,6 +68,11 @@ class SandboxBrokerWorkerAssignmentMigrationTests(unittest.TestCase):
             "lease_owner = p_supervisor_id",
             "lease_token_hash = p_lease_token_hash",
             "revision = p_expected_revision",
+            "attempt_count = p_expected_attempt_count",
+            "tenant_id = p_expected_tenant_id",
+            "artifact_sha256 = p_expected_artifact_sha256",
+            "platform = 'Discord'",
+            "qa_profile = 'discord-offline-v1'",
             "lease_expires_at > clock_timestamp()",
             "lease_deadline_at > clock_timestamp()",
             "assigned_attempt_count IS DISTINCT FROM attempt_count",
