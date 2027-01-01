@@ -109,6 +109,12 @@ class VerifiedWorkerReceipt:
     test_report_sha256: str
     provider_resource_id: str
     cleanup_observed_at: int
+    # Preserve the exact canonical signed material for a later durable audit
+    # write. These are evidence bytes, not a second verification or publish grant.
+    worker_payload_canonical_json: bytes
+    worker_signature_bytes: bytes
+    provider_payload_canonical_json: bytes
+    provider_signature_bytes: bytes
 
 
 def canonical_receipt_bytes(payload: Mapping) -> bytes:
@@ -364,6 +370,10 @@ async def verify_worker_and_cleanup_receipts(
         test_report_sha256=worker["test_report_sha256"],
         provider_resource_id=provider["resource_id"],
         cleanup_observed_at=provider["issued_at"],
+        worker_payload_canonical_json=canonical_receipt_bytes(worker),
+        worker_signature_bytes=_signature_bytes(worker_signature),
+        provider_payload_canonical_json=canonical_receipt_bytes(provider),
+        provider_signature_bytes=_signature_bytes(provider_signature),
     )
 
 
