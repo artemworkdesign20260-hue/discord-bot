@@ -348,8 +348,14 @@ class NeonTenantProjectProvisioner:
         timeout_seconds: float = 300,
         poll_interval_seconds: float = 2,
         sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
+        ensure_live_lease: Callable[[], Awaitable[bool]] | None = None,
     ) -> tuple[str, ...]:
-        """Wait for known Neon operations; never treat unknown states as success."""
+        """Wait for known Neon operations; never treat unknown states as success.
+
+        When supplied, the fencing callback is checked before every polling
+        round. A lost or unverifiable lease stops polling immediately; callers
+        must reconcile rather than continue under a stale tenant claim.
+        """
         if not isinstance(project_id, str) or not re.fullmatch(r"[a-z0-9-]{1,60}", project_id):
             raise ValueError("project_id is invalid.")
         if not isinstance(operation_ids, (tuple, list)):
@@ -377,6 +383,8 @@ class NeonTenantProjectProvisioner:
             raise ValueError("poll_interval_seconds must be between 0.1 and 30.")
         if not callable(sleep):
             raise TypeError("sleep must be an async callable.")
+        if ensure_live_lease is not None and not callable(ensure_live_lease):
+            raise TypeError("ensure_live_lease must be an async callable when supplied.")
         if not normalized_ids:
             return ()
 
@@ -388,6 +396,19 @@ class NeonTenantProjectProvisioner:
         completed: dict[str, str] = {}
 
         while len(completed) < len(normalized_ids):
+            if ensure_live_lease is not None:
+                try:
+                    lease_is_live = await ensure_live_lease()
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    raise NeonProvisioningReconciliationRequired(
+                        "The tenant lease could not be verified while waiting for Neon operations."
+                    ) from None
+                if lease_is_live is not True:
+                    raise NeonProvisioningReconciliationRequired(
+                        "The tenant lease was lost while waiting for Neon operations."
+                    )
             for operation_id in normalized_ids:
                 if operation_id in completed:
                     continue
