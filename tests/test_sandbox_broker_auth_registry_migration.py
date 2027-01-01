@@ -56,7 +56,9 @@ class SandboxBrokerAuthRegistryMigrationTests(unittest.TestCase):
         self.assertIn("ON CONFLICT (key_id, nonce) DO NOTHING", function)
         self.assertIn("RETURN FOUND", function)
         self.assertIn("credential.revoked_at IS NULL", function)
-        self.assertIn("DELETE FROM public.sandbox_broker_request_nonces", function)
+        self.assertIn("DELETE FROM public.sandbox_broker_request_nonces AS nonce_row", function)
+        self.assertIn("LIMIT 500", function)
+        self.assertIn("FOR UPDATE SKIP LOCKED", function)
         self.assertIn("INTERVAL '15 minutes'", function)
 
     def test_runtime_roles_receive_only_narrow_function_execution(self):
