@@ -34,6 +34,18 @@ BEGIN
         RAISE EXCEPTION
             'receipt key immutability migration requires effective owner-role privileges or a database superuser';
     END IF;
+
+    -- CREATE FUNCTION requires CREATE on the target schema, while CREATE
+    -- TRIGGER requires TRIGGER on the table and EXECUTE on the trigger
+    -- function. The owner role deliberately has no CREATE on public, so
+    -- owner-role inheritance alone cannot satisfy the full DDL contract.
+    IF NOT pg_catalog.has_schema_privilege(CURRENT_USER, 'public', 'CREATE')
+       OR NOT pg_catalog.has_table_privilege(
+           CURRENT_USER, 'public.sandbox_broker_receipt_keys', 'TRIGGER'
+       ) THEN
+        RAISE EXCEPTION
+            'receipt key immutability migration requires CREATE on public and TRIGGER on the receipt key table';
+    END IF;
 END;
 $preflight$;
 
