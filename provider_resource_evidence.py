@@ -45,7 +45,7 @@ class ProviderResourceIdentity:
     @classmethod
     def from_mapping(cls, value: dict) -> "ProviderResourceIdentity":
         fields = {
-            "provider", "account_scope", "resource_id", "create_operation_id",
+            "provider", "account_scope", "resource_type", "resource_id", "create_operation_id",
             "job_id", "tenant_id", "attempt_number", "artifact_sha256",
         }
         if not isinstance(value, dict) or set(value) != fields:
