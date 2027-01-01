@@ -214,7 +214,7 @@ class SandboxWorkerReceiptTests(unittest.IsolatedAsyncioTestCase):
 
         worker_envelope, provider_envelope = self.envelopes()
         with self.assertRaises(ReceiptTrustUnavailable):
-            verify_worker_and_cleanup_receipts(
+            await verify_worker_and_cleanup_receipts(
                 self.assignment, worker_envelope, provider_envelope,
                 key_registry=self.registry, replay_store=BrokenReplayStore(), now=self.now,
             )
