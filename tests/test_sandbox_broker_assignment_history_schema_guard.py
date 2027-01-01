@@ -48,7 +48,7 @@ class SandboxBrokerAssignmentHistorySchemaGuardTests(unittest.TestCase):
     def test_guard_compares_complete_check_expressions(self):
         self.assertIn("pg_catalog.pg_get_expr(constraint_row.conbin, constraint_row.conrelid)", self.sql)
         self.assertIn("actual_definition IS DISTINCT FROM pg_catalog.regexp_replace(", self.sql)
-        .replace("required_check.expected_expression,","required_check.expected_expression,", "g")
+        self.assertIn("'[[:space:]]+', '', 'g'", self.sql)
         self.assertNotIn("required_check.required_tokens", self.sql)
         for expected in (
             "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
