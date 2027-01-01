@@ -340,7 +340,9 @@ functions.
    atomically through narrowly scoped SECURITY DEFINER functions. The current
    nonce function stores replay identities only; it does not persist the signed
    payload or create a PASSED outcome.
-5. The verifier supports a separately provider-signed cleanup receipt
+5. The standalone receipt verifier now requires the caller to supply the configured `expected_provider_issuer`; a valid signature from some other registered provider is rejected before replay consumption. This narrows issuer substitution, but it does not establish provider account scope or bind the receipt to a persisted resource lifecycle record. Those remain separate, unimplemented requirements.
+
+The verifier supports a separately provider-signed cleanup receipt
    bound to the job/tenant/attempt/lease, artifact/profile/image fields and
    Worker identity. This is not yet sufficient to authorize cleanup: the
    persisted assignment and signed receipt schema still need an expected provider
