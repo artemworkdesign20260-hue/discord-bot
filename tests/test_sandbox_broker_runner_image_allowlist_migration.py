@@ -52,8 +52,15 @@ class SandboxBrokerRunnerImageAllowlistMigrationTests(unittest.TestCase):
         self.assertIn("runner image allowlist owner role has unsafe attributes", self.sql)
         self.assertIn("must not participate in role memberships", self.sql)
         self.assertIn("OWNER TO sandbox_broker_runner_image_owner", self.sql)
-        self.assertIn("GRANT SELECT ON public.sandbox_broker_runner_image_allowlist", self.sql)
         self.assertIn(
+            "sandbox_broker_runner_image_is_approved_for_assignment",
+            self.sql,
+        )
+        self.assertNotIn(
+            "GRANT SELECT ON public.sandbox_broker_runner_image_allowlist",
+            self.sql,
+        )
+        self.assertNotIn(
             "GRANT UPDATE (revoked_at) ON public.sandbox_broker_runner_image_allowlist",
             self.sql,
         )
@@ -105,6 +112,34 @@ class SandboxBrokerRunnerImageAllowlistMigrationTests(unittest.TestCase):
         self.assertIn("job.lease_expires_at > clock_timestamp()", self.sql)
         self.assertIn("job.lease_deadline_at > clock_timestamp()", self.sql)
         self.assertIn("TO sandbox_broker_supervisor", self.sql)
+
+    def test_assignment_owner_uses_locked_definer_predicate_without_allowlist_dml(self):
+        helper = self.sql.split(
+            "CREATE OR REPLACE FUNCTION public.sandbox_broker_runner_image_is_approved_for_assignment",
+            1,
+        )[1].split("$approved_image_lock$;", 1)[0]
+        self.assertIn("SECURITY DEFINER", helper)
+        self.assertIn("SET search_path = pg_catalog", helper)
+        self.assertIn("FOR SHARE", helper)
+        self.assertIn("approved.revoked_at", helper)
+        self.assertIn("OWNER TO sandbox_broker_runner_image_owner", self.sql)
+        self.assertIn(
+            "TO sandbox_broker_assignment_owner",
+            self.sql.split(
+                "GRANT EXECUTE ON FUNCTION public.sandbox_broker_runner_image_is_approved_for_assignment",
+                1,
+            )[1].split(";", 1)[0],
+        )
+        self.assertIn(
+            "public.sandbox_broker_runner_image_is_approved_for_assignment(",
+            self.sql,
+        )
+        launch = self.sql.split(
+            "CREATE OR REPLACE FUNCTION public.sandbox_broker_worker_launch_is_authorized",
+            1,
+        )[1].split("$worker_launch_authorized$;", 1)[0]
+        self.assertIn("sandbox_broker_runner_image_is_approved_for_assignment", launch)
+        self.assertNotIn("JOIN public.sandbox_broker_runner_image_allowlist", launch)
 
     def test_digest_is_admission_identity_not_isolation_evidence(self):
         self.assertIn("does not prove isolation", self.sql)
