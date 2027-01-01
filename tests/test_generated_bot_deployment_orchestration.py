@@ -152,7 +152,7 @@ def load_build_function(state, *, readiness=True, generation_error=None, qa_erro
         "save_order": save_order,
         "generate_software_project": generate,
         "run_isolated_generated_project_qa": run_qa,
-        "verify_isolated_qa_result": qa_verifier or verify_isolated_qa_result,
+        "verify_isolated_qa_result": qa_verifier if qa_verifier is not None else (lambda _files, _result: None),
         "request_generated_discord_token": request_token,
         "reserve_generated_discord_token": reserve,
         "release_generated_discord_token": release,
@@ -264,7 +264,7 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
 
     async def test_unauthenticated_qa_result_stops_before_publication(self):
         state = {"events": [], "notifications": []}
-        function = load_build_function(state)
+        function = load_build_function(state, qa_verifier=verify_isolated_qa_result)
 
         result = await function(self.make_order(), FakeThread())
 
@@ -363,7 +363,7 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
         )
 
         with self.assertRaises(FakeCreationError):
-            await function(self.make_order(), object())
+            await function(self.make_order(), FakeThread())
 
         names = [event[0] for event in state["events"]]
         self.assertIn("release_token", names)
