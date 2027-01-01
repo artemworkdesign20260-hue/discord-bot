@@ -159,6 +159,29 @@ class SandboxBrokerWorkerAssignmentPostgresTests(unittest.IsolatedAsyncioTestCas
                 job_id, "d" * 64,
             )
 
+        with self.assertRaises(asyncpg.CheckViolationError):
+            await self.connection.execute(
+                """
+                UPDATE public.sandbox_broker_jobs
+                SET assigned_worker_id = NULL,
+                    assigned_attempt_count = NULL,
+                    runner_image_digest = NULL,
+                    worker_assigned_at = NULL
+                WHERE job_id = $1
+                """,
+                job_id,
+            )
+
+        with self.assertRaises(asyncpg.CheckViolationError):
+            await self.connection.execute(
+                """
+                UPDATE public.sandbox_broker_jobs
+                SET assigned_attempt_count = 2
+                WHERE job_id = $1
+                """,
+                job_id,
+            )
+
     async def test_stale_lease_or_assignment_binding_is_rejected(self):
         job_id = await self.create_job()
         self.assertIs(await self.assign(job_id, "worker-" + secrets.token_hex(8), revision=8), False)
