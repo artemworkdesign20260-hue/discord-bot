@@ -287,6 +287,20 @@ class FakeSession:
 
 
 class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
+    async def test_rejects_invalid_commit_message_before_api_calls(self):
+        from github_atomic_publish import publish_files_atomically
+
+        for message in (" ", "x" * 501, None):
+            with self.subTest(message=repr(message)):
+                session = FakeSession([])
+                with self.assertRaisesRegex(ValueError, "повідомлення коміту"):
+                    await publish_files_atomically(
+                        session, "https://api.github.com", {"Authorization": "Bearer test"},
+                        "owner/repo", "main", "generated/order_1",
+                        {"main.py": "print('ok')"}, message,
+                    )
+                self.assertEqual(session.calls, [])
+
     async def test_publishes_all_files_in_one_tree_and_one_commit(self):
         from github_atomic_publish import publish_files_atomically
 
