@@ -63,6 +63,10 @@ ALTER TABLE public.sandbox_broker_jobs
     ADD COLUMN IF NOT EXISTS deadline_seconds INTEGER NOT NULL DEFAULT 300
     CHECK (deadline_seconds BETWEEN 30 AND 900);
 
+-- Reassert the no-direct-table-access boundary on upgrades and reruns.
+REVOKE ALL ON TABLE public.sandbox_broker_jobs
+    FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker, sandbox_broker_supervisor;
+
 DO $owner_role$
 BEGIN
     IF NOT EXISTS (
