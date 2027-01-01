@@ -25,7 +25,13 @@ class NeonOwnerSqlSession:
     ) -> None:
         if not isinstance(connection_uri, str) or len(connection_uri) > 8192:
             raise ValueError("A valid in-memory Neon owner URI is required.")
-        if not isinstance(expected_hostname, str) or not expected_hostname.endswith(".neon.tech"):
+        if (
+            not isinstance(expected_hostname, str)
+            or not re.fullmatch(
+                r"ep-[a-z0-9-]+(?:-pooler)?\\.[a-z0-9-]+\\.aws\\.neon\\.tech",
+                expected_hostname,
+            )
+        ):
             raise ValueError("The expected Neon hostname is invalid.")
         if not isinstance(expected_database, str) or not expected_database:
             raise ValueError("The expected database is invalid.")
