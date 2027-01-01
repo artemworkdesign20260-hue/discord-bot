@@ -64,6 +64,7 @@ class SandboxBrokerAuthRegistryMigrationTests(unittest.TestCase):
         self.assertIn("REVOKE ALL ON TABLE public.sandbox_broker_credentials", self.sql)
         self.assertIn("REVOKE ALL ON FUNCTION public.sandbox_broker_get_credential(TEXT)", self.sql)
         self.assertIn("TO sandbox_broker_api", self.sql)
+        self.assertIn("GRANT USAGE ON SCHEMA public TO sandbox_broker_api", self.sql)
         self.assertIn("FROM PUBLIC, sandbox_broker_worker, sandbox_broker_supervisor", self.sql)
         self.assertNotIn("GRANT SELECT ON public.sandbox_broker_credentials", self.sql)
 
