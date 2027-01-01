@@ -88,6 +88,11 @@ BEGIN
 END;
 $guard_receipt_key$;
 
+-- Keep the guard function under the same dedicated NOLOGIN owner as the
+-- immutable trust registry; the migration executor must not remain its owner.
+ALTER FUNCTION public.sandbox_broker_guard_receipt_key_mutation()
+    OWNER TO sandbox_broker_receipt_owner;
+
 REVOKE ALL ON FUNCTION public.sandbox_broker_guard_receipt_key_mutation()
     FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker, sandbox_broker_supervisor CASCADE;
 
