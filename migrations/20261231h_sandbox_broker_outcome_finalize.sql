@@ -227,43 +227,25 @@ BEGIN
         RAISE EXCEPTION 'stored broker outcome candidate is malformed';
     END IF;
 
-    IF p_cleanup_succeeded THEN
-        UPDATE public.sandbox_broker_jobs
-        SET state = candidate_status,
-            result_status = candidate_status,
-            cleanup_succeeded = TRUE,
-            worker_isolation_confirmed = isolation_ok,
-            checks_passed = checks_ok,
-            health_check_passed = health_ok,
-            finished_at = clock_timestamp(),
-            cleanup_lease_owner = NULL,
-            cleanup_lease_token_hash = NULL,
-            cleanup_lease_expires_at = NULL,
-            cleanup_lease_deadline_at = NULL,
-            cleanup_revision = cleanup_revision + 1,
-            cleanup_last_error_code = NULL,
-            updated_at = clock_timestamp()
-        WHERE job_id = p_job_id;
-    ELSE
-        -- A failed destroy is not a terminal QA result and must be quarantined.
-        -- Preserve the candidate for operator reconciliation; never mark PASSED.
-        UPDATE public.sandbox_broker_jobs
-        SET state = 'NEEDS_RECONCILIATION',
-            cleanup_succeeded = FALSE,
-            worker_isolation_confirmed = isolation_ok,
-            checks_passed = checks_ok,
-            health_check_passed = health_ok,
-            cleanup_manual_review_required = TRUE,
-            cleanup_lease_owner = NULL,
-            cleanup_lease_token_hash = NULL,
-            cleanup_lease_expires_at = NULL,
-            cleanup_lease_deadline_at = NULL,
-            cleanup_revision = cleanup_revision + 1,
-            cleanup_last_error_code = COALESCE(p_error_code, 'CLEANUP_UNCONFIRMED'),
-            last_error_code = COALESCE(p_error_code, 'CLEANUP_UNCONFIRMED'),
-            updated_at = clock_timestamp()
-        WHERE job_id = p_job_id;
-    END IF;
+    -- The success path is intentionally unavailable until an authenticated
+    -- provider receipt is persisted and checked. Only quarantine is reachable.
+    -- Preserve the candidate for operator reconciliation; never mark PASSED.
+    UPDATE public.sandbox_broker_jobs
+    SET state = 'NEEDS_RECONCILIATION',
+        cleanup_succeeded = FALSE,
+        worker_isolation_confirmed = isolation_ok,
+        checks_passed = checks_ok,
+        health_check_passed = health_ok,
+        cleanup_manual_review_required = TRUE,
+        cleanup_lease_owner = NULL,
+        cleanup_lease_token_hash = NULL,
+        cleanup_lease_expires_at = NULL,
+        cleanup_lease_deadline_at = NULL,
+        cleanup_revision = cleanup_revision + 1,
+        cleanup_last_error_code = COALESCE(p_error_code, 'CLEANUP_UNCONFIRMED'),
+        last_error_code = COALESCE(p_error_code, 'CLEANUP_UNCONFIRMED'),
+        updated_at = clock_timestamp()
+    WHERE job_id = p_job_id;
     RETURN TRUE;
 END;
 $finish_cleanup$;
