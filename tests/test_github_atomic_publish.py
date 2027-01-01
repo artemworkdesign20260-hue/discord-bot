@@ -35,6 +35,28 @@ class GitHubAtomicPublishTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             build_github_tree_entries("generated_projects/order_1_x", {"sub\\main.py": "bad"})
 
+    def test_rejects_paths_disallowed_by_qa_artifact_policy(self):
+        invalid_paths = (
+            "folder/CON.txt",
+            "folder/PRN",
+            "folder/AUX.log",
+            "folder/NUL",
+            "folder/COM1.txt",
+            "folder/LPT9",
+            "folder/trailing./file.py",
+            "folder/trailing /file.py",
+            "folder/stream:name.py",
+            "folder/control\x01name.py",
+            "folder/delete\x7fname.py",
+            "cafe\u0301.py",
+        )
+        for filename in invalid_paths:
+            with self.subTest(filename=filename):
+                with self.assertRaises(ValueError):
+                    build_github_tree_entries(
+                        "generated/order_1_x", {filename: "bad"}
+                    )
+
     def test_rejects_non_text_content(self):
         with self.assertRaises(ValueError):
             build_github_tree_entries("generated_projects/order_1_x", {"main.py": b"bytes"})
@@ -52,6 +74,28 @@ class GitHubAtomicPublishTests(unittest.TestCase):
             build_github_tree_entries("generated_projects\\\\order_1_x", {"main.py": "bad"})
 
 
+
+    def test_rejects_case_collisions_and_casefolded_parent_conflicts(self):
+        for files in (
+            {"Readme.md": "one", "README.md": "two"},
+            {"Config.py": "file", "config.py/settings.json": "{}"},
+            {"config.py/settings.json": "{}", "CONFIG.PY": "file"},
+        ):
+            with self.subTest(files=files):
+                with self.assertRaises(ValueError):
+                    build_github_tree_entries("generated/order_1_x", files)
+
+    def test_rejects_unsafe_project_root_segments(self):
+        for root in (
+            "generated/CON",
+            "generated/trailing.",
+            "generated/trailing ",
+            "generated/stream:name",
+            "generated/cafe\u0301",
+        ):
+            with self.subTest(root=root):
+                with self.assertRaises(ValueError):
+                    build_github_tree_entries(root, {"main.py": "pass"})
 
     def test_rejects_file_directory_path_conflict(self):
         with self.assertRaisesRegex(ValueError, "Конфлікт файлу й каталогу"):
@@ -105,6 +149,18 @@ class GitHubAtomicPublishTests(unittest.TestCase):
     def test_generated_branch_rejects_empty_segment_in_project_root(self):
         with self.assertRaises(ValueError):
             generated_project_branch("generated_projects//order_1_x")
+
+    def test_generated_branch_rejects_unsafe_project_root_segments(self):
+        for root in (
+            "generated/CON",
+            "generated/trailing.",
+            "generated/trailing ",
+            "generated/stream:name",
+            "generated/cafe\u0301",
+        ):
+            with self.subTest(root=root):
+                with self.assertRaises(ValueError):
+                    generated_project_branch(root)
 
     def test_rejects_unsafe_branch_prefix(self):
         with self.assertRaises(ValueError):
@@ -253,6 +309,86 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
                 "sha": "commit-new",
             },
         )
+
+    async def test_creates_clean_orphan_project_branch_without_inheriting_base_tree(self):
+        from github_atomic_publish import publish_files_atomically
+
+        session = FakeSession([
+            FakeResponse(404, {"message": "Not Found"}),
+            FakeResponse(201, {"sha": "tree-clean"}),
+            FakeResponse(201, {"sha": "commit-root"}),
+            FakeResponse(201, {"ref": "refs/heads/generated-projects/order_1_ab12cd"}),
+        ])
+        result = await publish_files_atomically(
+            session,
+            "https://api.github.com",
+            {"Authorization": "Bearer test"},
+            "owner/repo",
+            "generated-projects/order_1_ab12cd",
+            "generated_projects/order_1_ab12cd",
+            {"main.py": "print('isolated')", "requirements.txt": "discord.py"},
+            "publish isolated project",
+            create_branch_if_missing=True,
+            orphan_new_branch=True,
+        )
+
+        self.assertTrue(result["branch_created"])
+        self.assertEqual(result["commit"], "commit-root")
+        self.assertEqual(
+            [call[0] for call in session.calls],
+            ["GET", "POST", "POST", "POST"],
+        )
+        tree_payload = session.calls[1][2]["json"]
+        self.assertNotIn("base_tree", tree_payload)
+        self.assertEqual(
+            [entry["path"] for entry in tree_payload["tree"]],
+            [
+                "generated_projects/order_1_ab12cd/main.py",
+                "generated_projects/order_1_ab12cd/requirements.txt",
+            ],
+        )
+        commit_payload = session.calls[2][2]["json"]
+        self.assertNotIn("parents", commit_payload)
+        self.assertEqual(commit_payload["tree"], "tree-clean")
+
+    async def test_refuses_to_reuse_existing_branch_in_orphan_mode(self):
+        from github_atomic_publish import publish_files_atomically
+
+        session = FakeSession([
+            FakeResponse(200, {"object": {"sha": "existing-commit"}}),
+        ])
+        with self.assertRaisesRegex(RuntimeError, "Ізольована гілка проєкту вже існує"):
+            await publish_files_atomically(
+                session,
+                "https://api.github.com",
+                {"Authorization": "Bearer test"},
+                "owner/repo",
+                "generated-projects/order_1_ab12cd",
+                "generated_projects/order_1_ab12cd",
+                {"main.py": "print('isolated')"},
+                "publish isolated project",
+                create_branch_if_missing=True,
+                orphan_new_branch=True,
+            )
+        self.assertEqual([call[0] for call in session.calls], ["GET"])
+
+    async def test_orphan_mode_requires_new_branch_creation(self):
+        from github_atomic_publish import publish_files_atomically
+
+        session = FakeSession([])
+        with self.assertRaisesRegex(ValueError, "Ізольована публікація"):
+            await publish_files_atomically(
+                session,
+                "https://api.github.com",
+                {"Authorization": "Bearer test"},
+                "owner/repo",
+                "generated-projects/order_1_ab12cd",
+                "generated_projects/order_1_ab12cd",
+                {"main.py": "print('isolated')"},
+                "publish isolated project",
+                orphan_new_branch=True,
+            )
+        self.assertEqual(session.calls, [])
 
     async def test_recovers_when_existing_branch_update_succeeded_but_response_failed(self):
         from github_atomic_publish import publish_files_atomically
