@@ -124,6 +124,7 @@ class SandboxWorkerReceiptTests(unittest.IsolatedAsyncioTestCase):
             provider_envelope,
             key_registry=self.registry,
             replay_store=self.replay,
+            expected_provider_issuer="cloud-provider",
             now=self.now,
         )
 
@@ -169,6 +170,12 @@ class SandboxWorkerReceiptTests(unittest.IsolatedAsyncioTestCase):
                     await self.verify(provider=provider)
         self.assertEqual(self.replay.calls, [])
 
+    async def test_provider_issuer_must_match_configured_provider(self):
+        provider = dict(self.provider, issuer="other-cloud-provider")
+        with self.assertRaisesRegex(ReceiptVerificationError, "configured provider"):
+            await self.verify(provider=provider)
+        self.assertEqual(self.replay.calls, [])
+
     async def test_provider_cleanup_must_follow_worker_execution(self):
         provider = dict(self.provider, issued_at=self.now - 30)
         with self.assertRaisesRegex(ReceiptVerificationError, "execution window"):
@@ -193,7 +200,7 @@ class SandboxWorkerReceiptTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ReceiptVerificationError):
             await verify_worker_and_cleanup_receipts(
                 self.assignment, worker_envelope, provider_envelope,
-                key_registry=self.registry, replay_store=self.replay, now=self.now,
+                key_registry=self.registry, replay_store=self.replay, expected_provider_issuer="cloud-provider", now=self.now,
             )
         self.assertEqual(self.replay.calls, [])
 
@@ -203,7 +210,7 @@ class SandboxWorkerReceiptTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ReceiptTrustUnavailable):
             await verify_worker_and_cleanup_receipts(
                 self.assignment, worker_envelope, provider_envelope,
-                key_registry=registry, replay_store=self.replay, now=self.now,
+                key_registry=registry, replay_store=self.replay, expected_provider_issuer="cloud-provider", now=self.now,
             )
         self.assertEqual(self.replay.calls, [])
 
@@ -216,7 +223,7 @@ class SandboxWorkerReceiptTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ReceiptTrustUnavailable):
             await verify_worker_and_cleanup_receipts(
                 self.assignment, worker_envelope, provider_envelope,
-                key_registry=self.registry, replay_store=BrokenReplayStore(), now=self.now,
+                key_registry=self.registry, replay_store=BrokenReplayStore(), expected_provider_issuer="cloud-provider", now=self.now,
             )
 
 
