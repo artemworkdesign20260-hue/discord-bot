@@ -150,8 +150,8 @@ REVOKE ALL ON TABLE public.sandbox_broker_jobs
 GRANT SELECT (
     job_id, state, lease_owner, lease_token_hash, revision, attempt_count,
     tenant_id, artifact_sha256, platform, qa_profile, lease_expires_at,
-    lease_deadline_at, assigned_attempt_count, runner_image_digest,
-    worker_assigned_at
+    lease_deadline_at, assigned_worker_id, assigned_attempt_count,
+    runner_image_digest, worker_assigned_at
 ) ON public.sandbox_broker_jobs TO sandbox_broker_assignment_owner;
 GRANT UPDATE (
     assigned_worker_id, assigned_attempt_count, runner_image_digest,
