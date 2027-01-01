@@ -56,6 +56,10 @@ def build_github_tree_entries(root_dir: str, files: dict[str, str]) -> list[dict
     for filename, content in sorted(file_items, key=lambda item: item[0]):
         if not isinstance(filename, str) or not filename.strip():
             raise ValueError("Назва файлу проєкту порожня або некоректна.")
+        try:
+            filename_bytes = filename.encode("utf-8", errors="strict")
+        except UnicodeEncodeError as error:
+            raise ValueError("Назва файлу проєкту містить некоректний Unicode.") from error
         raw_parts = filename.split("/")
         relative = PurePosixPath(filename)
         reserved_windows_names = {
@@ -79,7 +83,7 @@ def build_github_tree_entries(root_dir: str, files: dict[str, str]) -> list[dict
                 unicodedata.category(character) in {"Cc", "Cf"}
                 for character in filename
             )
-            or len(filename.encode("utf-8", errors="strict")) > MAX_PROJECT_PATH_BYTES
+            or len(filename_bytes) > MAX_PROJECT_PATH_BYTES
         ):
             raise ValueError(f"Некоректний шлях файлу проєкту: {filename!r}.")
         full_path = str(root / relative)
@@ -106,7 +110,7 @@ def build_github_tree_entries(root_dir: str, files: dict[str, str]) -> list[dict
             raise ValueError(f"Файл {filename!r} містить некоректний Unicode.") from error
         if len(content_bytes) > MAX_PROJECT_FILE_BYTES:
             raise ValueError(f"Файл {filename!r} перевищує допустимий розмір.")
-        total_bytes += len(filename.encode("utf-8")) + len(content_bytes)
+        total_bytes += len(filename_bytes) + len(content_bytes)
         if total_bytes > MAX_PROJECT_TOTAL_BYTES:
             raise ValueError("Загальний розмір проєкту перевищує допустиму межу.")
         seen.add(full_path)
