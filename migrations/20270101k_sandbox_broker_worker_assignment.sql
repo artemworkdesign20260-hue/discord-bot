@@ -210,7 +210,6 @@ BEGIN
     END LOOP;
 
     EXECUTE 'REVOKE GRANT OPTION FOR EXECUTE ON FUNCTION public.sandbox_broker_assign_worker(TEXT, TEXT, TEXT, BIGINT, TEXT, TEXT) FROM sandbox_broker_supervisor CASCADE';
-    EXECUTE 'GRANT EXECUTE ON FUNCTION public.sandbox_broker_assign_worker(TEXT, TEXT, TEXT, BIGINT, TEXT, TEXT) TO sandbox_broker_supervisor';
 END;
 $function_acl_hardening$;
 
