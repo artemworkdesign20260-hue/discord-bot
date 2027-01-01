@@ -316,7 +316,8 @@ class PostgresBrokerSupervisorTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("sandbox_broker_assign_worker", query)
         self.assertEqual(args, (
             "job-broker-001", "supervisor-a",
-            hashlib.sha256(token.encode()).hexdigest(), 9,
+            hashlib.sha256(token.encode()).hexdigest(), 9, 2,
+            "tenant-alpha-01", "a" * 64,
             "worker-attempt-0002", "b" * 64,
         ))
         self.assertNotIn(token, repr(args))
