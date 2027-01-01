@@ -115,12 +115,48 @@ CREATE TABLE IF NOT EXISTS public.sandbox_broker_runner_image_allowlist (
 
 ALTER TABLE public.sandbox_broker_runner_image_allowlist
     OWNER TO sandbox_broker_runner_image_owner;
-GRANT SELECT ON public.sandbox_broker_runner_image_allowlist
-    TO sandbox_broker_assignment_owner;
--- PostgreSQL requires UPDATE privilege for SELECT ... FOR SHARE; keep it
--- column-scoped and only on the revocation marker, never on image identity.
-GRANT UPDATE (revoked_at) ON public.sandbox_broker_runner_image_allowlist
-    TO sandbox_broker_assignment_owner;
+-- The allowlist owner exposes a narrowly scoped locking predicate.
+-- Assignment code receives EXECUTE only, never direct allowlist table access.
+GRANT CREATE ON SCHEMA public TO sandbox_broker_runner_image_owner;
+
+CREATE OR REPLACE FUNCTION public.sandbox_broker_runner_image_is_approved_for_assignment(
+    p_platform TEXT,
+    p_qa_profile TEXT,
+    p_image_digest TEXT
+)
+RETURNS BOOLEAN
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog
+AS $approved_image_lock$
+DECLARE
+    approved_at TIMESTAMPTZ;
+    revoked_at TIMESTAMPTZ;
+BEGIN
+    SELECT approved.approved_at, approved.revoked_at
+    INTO approved_at, revoked_at
+    FROM public.sandbox_broker_runner_image_allowlist AS approved
+    WHERE approved.platform = p_platform
+      AND approved.qa_profile = p_qa_profile
+      AND approved.image_digest = p_image_digest
+    FOR SHARE;
+
+    RETURN FOUND
+       AND approved_at <= clock_timestamp()
+       AND revoked_at IS NULL;
+END;
+$approved_image_lock$;
+
+ALTER FUNCTION public.sandbox_broker_runner_image_is_approved_for_assignment(
+    TEXT, TEXT, TEXT
+) OWNER TO sandbox_broker_runner_image_owner;
+REVOKE ALL ON FUNCTION public.sandbox_broker_runner_image_is_approved_for_assignment(
+    TEXT, TEXT, TEXT
+) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.sandbox_broker_runner_image_is_approved_for_assignment(
+    TEXT, TEXT, TEXT
+) TO sandbox_broker_assignment_owner;
+REVOKE CREATE ON SCHEMA public FROM sandbox_broker_runner_image_owner;
 
 COMMENT ON TABLE public.sandbox_broker_runner_image_allowlist IS
     'Operator-managed runner image admission list. A digest identifies bytes but does not prove isolation.';
@@ -162,15 +198,9 @@ BEGIN
         -- revoke either commits first (and this check fails) or waits until
         -- this assignment transaction commits; it cannot slip between the
         -- allowlist check and the assignment write.
-        PERFORM 1
-        FROM public.sandbox_broker_runner_image_allowlist AS approved
-        WHERE approved.platform = NEW.platform
-          AND approved.qa_profile = NEW.qa_profile
-          AND approved.image_digest = NEW.runner_image_digest
-          AND approved.approved_at <= clock_timestamp()
-          AND approved.revoked_at IS NULL
-        FOR SHARE;
-        IF NOT FOUND THEN
+        IF NOT public.sandbox_broker_runner_image_is_approved_for_assignment(
+            NEW.platform, NEW.qa_profile, NEW.runner_image_digest
+        ) THEN
             RAISE EXCEPTION 'runner image digest is not approved for this platform and QA profile'
                 USING ERRCODE = '23514';
         END IF;
@@ -236,8 +266,9 @@ BEGIN
           AND job.runner_image_digest = p_runner_image_digest
           AND job.lease_expires_at > clock_timestamp()
           AND job.lease_deadline_at > clock_timestamp()
-          AND approved.approved_at <= clock_timestamp()
-          AND approved.revoked_at IS NULL
+          AND public.sandbox_broker_runner_image_is_approved_for_assignment(
+              job.platform, job.qa_profile, job.runner_image_digest
+          )
     );
 END;
 $worker_launch_authorized$;
