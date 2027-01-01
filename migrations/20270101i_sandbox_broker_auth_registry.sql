@@ -139,6 +139,7 @@ $get_credential$;
 CREATE OR REPLACE FUNCTION public.sandbox_broker_consume_nonce(
     p_key_id TEXT,
     p_nonce TEXT,
+    p_credential_version BIGINT,
     p_expires_at TIMESTAMPTZ
 )
 RETURNS BOOLEAN
@@ -151,6 +152,8 @@ DECLARE
 BEGIN
     IF COALESCE(p_key_id, '') !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{2,127}$'
        OR COALESCE(p_nonce, '') !~ '^[A-Za-z0-9_-]{22,128}$'
+       OR p_credential_version IS NULL
+       OR p_credential_version < 1
        OR p_expires_at IS NULL
        OR p_expires_at <= clock_timestamp()
        OR p_expires_at > clock_timestamp() + INTERVAL '15 minutes' THEN
@@ -165,6 +168,7 @@ BEGIN
     FROM public.sandbox_broker_credentials AS credential
     WHERE credential.key_id = p_key_id
       AND credential.revoked_at IS NULL
+      AND credential.credential_version = p_credential_version
     FOR SHARE OF credential;
 
     GET DIAGNOSTICS locked_credential_count = ROW_COUNT;
@@ -191,6 +195,7 @@ BEGIN
     FROM public.sandbox_broker_credentials AS credential
     WHERE credential.key_id = p_key_id
       AND credential.revoked_at IS NULL
+      AND credential.credential_version = p_credential_version
     ON CONFLICT (key_id, nonce) DO NOTHING;
 
     RETURN FOUND;
@@ -199,7 +204,7 @@ $consume_nonce$;
 
 ALTER FUNCTION public.sandbox_broker_get_credential(TEXT)
     OWNER TO sandbox_broker_auth_owner;
-ALTER FUNCTION public.sandbox_broker_consume_nonce(TEXT, TEXT, TIMESTAMPTZ)
+ALTER FUNCTION public.sandbox_broker_consume_nonce(TEXT, TEXT, BIGINT, TIMESTAMPTZ)
     OWNER TO sandbox_broker_auth_owner;
 
 REVOKE ALL ON TABLE public.sandbox_broker_credentials,
@@ -207,11 +212,11 @@ REVOKE ALL ON TABLE public.sandbox_broker_credentials,
     FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker, sandbox_broker_supervisor CASCADE;
 REVOKE ALL ON FUNCTION public.sandbox_broker_get_credential(TEXT)
     FROM PUBLIC, sandbox_broker_worker, sandbox_broker_supervisor CASCADE;
-REVOKE ALL ON FUNCTION public.sandbox_broker_consume_nonce(TEXT, TEXT, TIMESTAMPTZ)
+REVOKE ALL ON FUNCTION public.sandbox_broker_consume_nonce(TEXT, TEXT, BIGINT, TIMESTAMPTZ)
     FROM PUBLIC, sandbox_broker_worker, sandbox_broker_supervisor CASCADE;
 GRANT EXECUTE ON FUNCTION public.sandbox_broker_get_credential(TEXT)
     TO sandbox_broker_api;
-GRANT EXECUTE ON FUNCTION public.sandbox_broker_consume_nonce(TEXT, TEXT, TIMESTAMPTZ)
+GRANT EXECUTE ON FUNCTION public.sandbox_broker_consume_nonce(TEXT, TEXT, BIGINT, TIMESTAMPTZ)
     TO sandbox_broker_api;
 
 -- API must resolve the SECURITY DEFINER entry points in the public schema.
