@@ -85,6 +85,24 @@ class SandboxBrokerWorkerAssignmentHistoryMigrationTests(unittest.TestCase):
         self.assertIn("REVOKE GRANT OPTION FOR EXECUTE ON FUNCTION", self.sql)
         self.assertIn("expected exactly one broker worker assignment function", self.sql)
 
+    def test_assignment_history_is_protected_from_update_delete_and_truncate(self):
+        self.assertIn(
+            "sandbox_broker_reject_worker_assignment_history_mutation",
+            self.sql,
+        )
+        self.assertIn(
+            "BEFORE UPDATE OR DELETE ON public.sandbox_broker_worker_assignments",
+            self.sql,
+        )
+        self.assertIn(
+            "BEFORE TRUNCATE ON public.sandbox_broker_worker_assignments",
+            self.sql,
+        )
+        self.assertIn(
+            "worker assignment history is append-only",
+            self.sql,
+        )
+
     def test_assignment_function_owner_has_column_scoped_job_access(self):
         self.assertIn(
             "REVOKE ALL ON TABLE public.sandbox_broker_jobs\n"
