@@ -74,6 +74,17 @@ class SandboxBrokerRunnerImageAllowlistMigrationTests(unittest.TestCase):
         self.assertIn("BEFORE UPDATE", self.sql)
         self.assertIn("ON public.sandbox_broker_jobs", self.sql)
 
+    def test_launch_gate_rechecks_live_assignment_and_revocation(self):
+        self.assertIn("sandbox_broker_worker_launch_is_authorized", self.sql)
+        self.assertIn("SECURITY DEFINER", self.sql)
+        self.assertIn("job.lease_token_hash = p_lease_token_hash", self.sql)
+        self.assertIn("job.assigned_worker_id = p_worker_id", self.sql)
+        self.assertIn("job.assigned_attempt_count = p_expected_attempt_count", self.sql)
+        self.assertIn("approved.revoked_at IS NULL", self.sql)
+        self.assertIn("job.lease_expires_at > clock_timestamp()", self.sql)
+        self.assertIn("job.lease_deadline_at > clock_timestamp()", self.sql)
+        self.assertIn("TO sandbox_broker_supervisor", self.sql)
+
     def test_digest_is_admission_identity_not_isolation_evidence(self):
         self.assertIn("does not prove isolation", self.sql)
         self.assertNotIn("CREATE EXTENSION", self.sql)
