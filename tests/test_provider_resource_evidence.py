@@ -84,6 +84,7 @@ class ProviderResourceEvidenceTests(unittest.TestCase):
         invalid_expected = ProviderResourceIdentity(
             provider="render",
             account_scope="account-prod-us",
+            resource_type="service",
             resource_id="srv-abc123",
             create_operation_id="create-op-123",
             job_id="qa-job-123",
@@ -98,6 +99,7 @@ class ProviderResourceEvidenceTests(unittest.TestCase):
         invalid = ProviderDestroyReceipt(
             provider="render",
             account_scope="account-prod-us",
+            resource_type="service",
             resource_id="srv-abc123",
             create_operation_id="create-op-123",
             destroy_operation_id="destroy-op-123",
@@ -114,6 +116,7 @@ class ProviderResourceEvidenceTests(unittest.TestCase):
         malformed = ProviderDestroyReceipt(
             provider="render",
             account_scope="account-prod-us",
+            resource_type="service",
             resource_id="srv-abc123",
             create_operation_id="create-op-123",
             destroy_operation_id="destroy-op-123",
