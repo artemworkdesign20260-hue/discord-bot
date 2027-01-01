@@ -43,8 +43,8 @@ class BrokerAuthHeaders:
     signature: str
 
 
-CredentialLookup = Callable[[str], Awaitable[tuple[bytes, str] | None]]
-NonceConsumer = Callable[[str, str, int], Awaitable[bool]]
+CredentialLookup = Callable[[str], Awaitable[tuple[bytes, str, int] | None]]
+NonceConsumer = Callable[[str, str, int, int], Awaitable[bool]]
 
 
 def canonical_request(
@@ -103,7 +103,7 @@ async def authenticate_broker_request(
 ) -> BrokerPrincipal:
     """Authenticate signature, freshness, and replay atomically; never trust body tenant IDs.
 
-    consume_nonce(key_id, nonce, expires_at) must be a durable atomic insert
+    consume_nonce(key_id, nonce, credential_version, expires_at) must be a durable atomic insert
     that returns False when that key/nonce pair was already consumed.
     """
     if not isinstance(headers, BrokerAuthHeaders):
@@ -143,15 +143,17 @@ async def authenticate_broker_request(
         raise ValueError("Broker credentials are invalid.")
     if (
         not isinstance(credential, tuple)
-        or len(credential) != 2
+        or len(credential) != 3
     ):
         raise ValueError("Broker credential record is invalid.")
-    secret, tenant_id = credential
+    secret, tenant_id, credential_version = credential
     if (
         not isinstance(secret, bytes)
         or len(secret) < 32
         or not isinstance(tenant_id, str)
         or not _KEY_ID.fullmatch(tenant_id)
+        or type(credential_version) is not int
+        or credential_version < 1
     ):
         raise ValueError("Broker credential record is invalid.")
 
@@ -161,7 +163,8 @@ async def authenticate_broker_request(
 
     try:
         accepted = await consume_nonce(
-            headers.key_id, headers.nonce, request_time + _NONCE_TTL_SECONDS
+            headers.key_id, headers.nonce, credential_version,
+            request_time + _NONCE_TTL_SECONDS
         )
     except Exception:
         # A replay-store outage is never permission to accept the request.
