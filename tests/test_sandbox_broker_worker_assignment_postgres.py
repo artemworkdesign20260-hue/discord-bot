@@ -758,6 +758,35 @@ class SandboxBrokerWorkerAssignmentPostgresTests(unittest.IsolatedAsyncioTestCas
         self.assertIs(job_acl["can_update_assignment"], True)
         self.assertIs(job_acl["can_update_state"], False)
 
+        job_id = await self.create_job()
+        worker_id = "worker-" + secrets.token_hex(8)
+        self.assertIs(await self.assign(job_id, worker_id), True)
+        with self.assertRaises(asyncpg.PostgresError):
+            await self.connection.execute(
+                """
+                UPDATE public.sandbox_broker_worker_assignments
+                SET worker_id = $2
+                WHERE job_id = $1
+                """,
+                job_id, "worker-" + secrets.token_hex(8),
+            )
+        with self.assertRaises(asyncpg.PostgresError):
+            await self.connection.execute(
+                "DELETE FROM public.sandbox_broker_worker_assignments WHERE job_id = $1",
+                job_id,
+            )
+        with self.assertRaises(asyncpg.PostgresError):
+            await self.connection.execute(
+                "TRUNCATE public.sandbox_broker_worker_assignments"
+            )
+        self.assertEqual(
+            await self.connection.fetchval(
+                "SELECT count(*) FROM public.sandbox_broker_worker_assignments WHERE job_id = $1",
+                job_id,
+            ),
+            1,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
