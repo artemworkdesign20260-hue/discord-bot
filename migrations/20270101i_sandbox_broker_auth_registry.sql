@@ -187,6 +187,10 @@ GRANT EXECUTE ON FUNCTION public.sandbox_broker_get_credential(TEXT)
 GRANT EXECUTE ON FUNCTION public.sandbox_broker_consume_nonce(TEXT, TEXT, TIMESTAMPTZ)
     TO sandbox_broker_api;
 
+-- API must resolve the SECURITY DEFINER entry points in the public schema.
+-- USAGE does not grant table access or object creation.
+GRANT USAGE ON SCHEMA public TO sandbox_broker_api;
+
 REVOKE CREATE ON SCHEMA public FROM sandbox_broker_auth_owner;
 REVOKE sandbox_broker_auth_owner FROM CURRENT_USER;
 COMMIT;
