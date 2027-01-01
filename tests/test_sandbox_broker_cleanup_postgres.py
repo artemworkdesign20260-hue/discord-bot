@@ -171,6 +171,52 @@ class SandboxBrokerCleanupPostgresTests(unittest.IsolatedAsyncioTestCase):
             revision,
         )
 
+    async def test_outcome_function_and_assignment_ledger_use_narrow_privileges(self):
+        privileges = await self.connection.fetchrow(
+            """
+            SELECT
+                has_table_privilege(
+                    'sandbox_broker_cleanup_owner',
+                    'public.sandbox_broker_worker_assignments', 'SELECT'
+                ) AS cleanup_owner_can_select,
+                has_table_privilege(
+                    'sandbox_broker_cleanup_owner',
+                    'public.sandbox_broker_worker_assignments', 'INSERT'
+                ) AS cleanup_owner_can_insert,
+                has_table_privilege(
+                    'sandbox_broker_cleanup_owner',
+                    'public.sandbox_broker_worker_assignments', 'UPDATE'
+                ) AS cleanup_owner_can_update,
+                has_table_privilege(
+                    'sandbox_broker_cleanup_owner',
+                    'public.sandbox_broker_worker_assignments', 'DELETE'
+                ) AS cleanup_owner_can_delete,
+                has_table_privilege(
+                    'sandbox_broker_supervisor',
+                    'public.sandbox_broker_worker_assignments', 'SELECT'
+                ) AS supervisor_can_select,
+                has_function_privilege(
+                    'sandbox_broker_supervisor',
+                    'public.sandbox_broker_record_outcome(text,text,text,bigint,text,text,boolean,boolean,boolean)',
+                    'EXECUTE'
+                ) AS supervisor_can_record,
+                has_function_privilege(
+                    'sandbox_broker_api',
+                    'public.sandbox_broker_record_outcome(text,text,text,bigint,text,text,boolean,boolean,boolean)',
+                    'EXECUTE'
+                ) AS api_can_record,
+                has_function_privilege(
+                    'sandbox_broker_worker',
+                    'public.sandbox_broker_record_outcome(text,text,text,bigint,text,text,boolean,boolean,boolean)',
+                    'EXECUTE'
+                ) AS worker_can_record
+            """
+        )
+        self.assertEqual(
+            tuple(privileges.values()),
+            (True, False, False, False, False, True, False, False),
+        )
+
     async def test_passed_outcome_requires_authenticated_worker_receipt(self):
         job_id, artifact_sha256, token = await self.create_running_execution_job()
         with self.assertRaisesRegex(
