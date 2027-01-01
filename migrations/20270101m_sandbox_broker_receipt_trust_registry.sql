@@ -113,7 +113,7 @@ AS $lookup_receipt_key$
 DECLARE
     result BYTEA;
 BEGIN
-    IF p_purpose NOT IN ('worker-result', 'provider-cleanup')
+    IF COALESCE(p_purpose, '') NOT IN ('worker-result', 'provider-cleanup')
        OR COALESCE(p_issuer, '') !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{2,127}$'
        OR COALESCE(p_key_id, '') !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{2,127}$'
        OR (p_purpose = 'worker-result' AND p_issuer !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$') THEN
@@ -147,8 +147,11 @@ AS $consume_receipt_nonces$
 DECLARE
     inserted_count INTEGER;
 BEGIN
-    IF jsonb_typeof(p_entries) <> 'array'
-       OR jsonb_array_length(p_entries) <> 2
+    IF p_entries IS NULL OR jsonb_typeof(p_entries) <> 'array' THEN
+        RAISE EXCEPTION 'receipt replay entries must be an array'
+            USING ERRCODE = '22023';
+    END IF;
+    IF jsonb_array_length(p_entries) <> 2
        OR p_expires_at IS NULL
        OR p_expires_at <= clock_timestamp()
        OR p_expires_at > clock_timestamp() + INTERVAL '15 minutes' THEN
