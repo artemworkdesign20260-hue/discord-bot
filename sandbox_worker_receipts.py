@@ -50,12 +50,12 @@ class ReceiptTrustUnavailable(RuntimeError):
 
 
 class ReceiptKeyRegistry(Protocol):
-    def lookup_public_key(self, issuer: str, key_id: str, purpose: str) -> bytes | None:
+    async def lookup_public_key(self, issuer: str, key_id: str, purpose: str) -> bytes | None:
         """Return a raw 32-byte Ed25519 key from a trusted server-side registry."""
 
 
 class ReceiptReplayStore(Protocol):
-    def consume_many(
+    async def consume_many(
         self,
         entries: tuple[tuple[str, str, str, str], ...],
         *,
@@ -128,10 +128,10 @@ def _signature_bytes(value: object) -> bytes:
     return decoded
 
 
-def _verify_signature(payload: Mapping, signature: object, issuer: str, key_id: str,
-                      purpose: str, registry: ReceiptKeyRegistry) -> None:
+async def _verify_signature(payload: Mapping, signature: object, issuer: str, key_id: str,
+                             purpose: str, registry: ReceiptKeyRegistry) -> None:
     try:
-        public_key = registry.lookup_public_key(issuer, key_id, purpose)
+        public_key = await registry.lookup_public_key(issuer, key_id, purpose)
     except Exception as error:
         raise ReceiptTrustUnavailable("Trusted receipt key lookup failed.") from error
     if not isinstance(public_key, bytes) or len(public_key) != 32:
@@ -221,7 +221,7 @@ def parse_receipt_envelope(raw: bytes | str) -> Mapping:
     return value
 
 
-def verify_worker_and_cleanup_receipts(
+async def verify_worker_and_cleanup_receipts(
     assignment: WorkerAssignment,
     worker_envelope: Mapping,
     provider_envelope: Mapping,
@@ -301,17 +301,17 @@ def verify_worker_and_cleanup_receipts(
     ):
         raise ReceiptVerificationError("PASSED requires successful checks and health verification.")
 
-    _verify_signature(worker, worker_envelope["signature"], assignment.worker_id,
-                      worker["key_id"], "worker-result", key_registry)
-    _verify_signature(provider, provider_envelope["signature"], provider["issuer"],
-                      provider["key_id"], "provider-cleanup", key_registry)
+    await _verify_signature(worker, worker_envelope["signature"], assignment.worker_id,
+                            worker["key_id"], "worker-result", key_registry)
+    await _verify_signature(provider, provider_envelope["signature"], provider["issuer"],
+                            provider["key_id"], "provider-cleanup", key_registry)
 
     entries = (
         ("worker-result", assignment.worker_id, worker["key_id"], worker["receipt_id"]),
         ("provider-cleanup", provider["issuer"], provider["key_id"], provider["receipt_id"]),
     )
     try:
-        consumed = replay_store.consume_many(
+        consumed = await replay_store.consume_many(
             entries, expires_at=min(worker["expires_at"], provider["expires_at"]), now=current
         )
     except Exception as error:
