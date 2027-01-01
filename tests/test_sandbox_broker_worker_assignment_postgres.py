@@ -645,5 +645,76 @@ class SandboxBrokerWorkerAssignmentPostgresTests(unittest.IsolatedAsyncioTestCas
         self.assertEqual(count, 1)
 
 
+    async def test_assignment_history_table_and_function_are_least_privilege(self):
+        table = "public.sandbox_broker_worker_assignments"
+        owner = await self.connection.fetchrow(
+            """
+            SELECT
+                has_table_privilege(
+                    'sandbox_broker_assignment_owner', $1, 'INSERT'
+                ) AS can_insert,
+                has_table_privilege(
+                    'sandbox_broker_assignment_owner', $1, 'SELECT'
+                ) AS can_select,
+                has_table_privilege(
+                    'sandbox_broker_assignment_owner', $1, 'UPDATE'
+                ) AS can_update,
+                has_table_privilege(
+                    'sandbox_broker_assignment_owner', $1, 'DELETE'
+                ) AS can_delete
+            """,
+            table,
+        )
+        self.assertIs(owner["can_insert"], True)
+        self.assertIs(owner["can_select"], False)
+        self.assertIs(owner["can_update"], False)
+        self.assertIs(owner["can_delete"], False)
+
+        for role in (
+            "sandbox_broker_api",
+            "sandbox_broker_worker",
+            "sandbox_broker_supervisor",
+        ):
+            privileges = await self.connection.fetchrow(
+                """
+                SELECT
+                    has_table_privilege($1, $2, 'SELECT') AS can_select,
+                    has_table_privilege($1, $2, 'INSERT') AS can_insert,
+                    has_table_privilege($1, $2, 'UPDATE') AS can_update,
+                    has_table_privilege($1, $2, 'DELETE') AS can_delete
+                """,
+                role,
+                table,
+            )
+            with self.subTest(role=role):
+                self.assertEqual(
+                    tuple(privileges.values()),
+                    (False, False, False, False),
+                )
+
+        function = (
+            "public.sandbox_broker_assign_worker("
+            "text,text,text,bigint,integer,text,text,text,text)"
+        )
+        function_acl = await self.connection.fetchrow(
+            """
+            SELECT
+                has_function_privilege(
+                    'sandbox_broker_supervisor', $1, 'EXECUTE'
+                ) AS supervisor_can_execute,
+                has_function_privilege(
+                    'sandbox_broker_api', $1, 'EXECUTE'
+                ) AS api_can_execute,
+                has_function_privilege(
+                    'sandbox_broker_worker', $1, 'EXECUTE'
+                ) AS worker_can_execute
+            """,
+            function,
+        )
+        self.assertIs(function_acl["supervisor_can_execute"], True)
+        self.assertIs(function_acl["api_can_execute"], False)
+        self.assertIs(function_acl["worker_can_execute"], False)
+
+
 if __name__ == "__main__":
     unittest.main()
