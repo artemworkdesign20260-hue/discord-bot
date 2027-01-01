@@ -26,6 +26,34 @@ TERMINAL_STATES = frozenset({
 })
 
 
+def _validate_submission(value: Mapping) -> None:
+    if not isinstance(value, Mapping):
+        raise ValueError("QA submission must be an object.")
+    if set(value) != _ALLOWED_SUBMISSION_FIELDS:
+        raise ValueError("QA submission contains missing or unsupported fields.")
+    digest = value["artifact_sha256"]
+    if not isinstance(digest, str) or not _SHA256.fullmatch(digest):
+        raise ValueError("QA artifact digest must be a lowercase SHA-256 value.")
+    artifact_ref = value["artifact_ref"]
+    if not isinstance(artifact_ref, str) or artifact_ref != f"sha256:{digest}":
+        raise ValueError("QA artifact reference must be the immutable digest reference.")
+    if not isinstance(value["idempotency_key"], str) or not _SAFE_ID.fullmatch(value["idempotency_key"]):
+        raise ValueError("QA idempotency key is invalid.")
+    if (
+        not isinstance(value["platform"], str)
+        or not isinstance(value["qa_profile"], str)
+        or value["platform"] != "Discord"
+        or value["qa_profile"] != "discord-offline-v1"
+    ):
+        raise ValueError("Unsupported QA platform or profile.")
+    deadline = value["deadline_seconds"]
+    attempts = value["max_attempts"]
+    if type(deadline) is not int or not 30 <= deadline <= 900:
+        raise ValueError("QA deadline must be between 30 and 900 seconds.")
+    if type(attempts) is not int or not 1 <= attempts <= 3:
+        raise ValueError("QA max attempts must be between 1 and 3.")
+
+
 @dataclass(frozen=True, slots=True)
 class QAJobSubmission:
     idempotency_key: str
@@ -36,42 +64,22 @@ class QAJobSubmission:
     deadline_seconds: int = 300
     max_attempts: int = 2
 
+    def __post_init__(self) -> None:
+        # Direct dataclass construction must obey the same contract as wire input.
+        _validate_submission({
+            "idempotency_key": self.idempotency_key,
+            "artifact_ref": self.artifact_ref,
+            "artifact_sha256": self.artifact_sha256,
+            "platform": self.platform,
+            "qa_profile": self.qa_profile,
+            "deadline_seconds": self.deadline_seconds,
+            "max_attempts": self.max_attempts,
+        })
+
     @classmethod
     def from_mapping(cls, value: Mapping) -> "QAJobSubmission":
-        if not isinstance(value, Mapping):
-            raise ValueError("QA submission must be an object.")
-        if set(value) != _ALLOWED_SUBMISSION_FIELDS:
-            raise ValueError("QA submission contains missing or unsupported fields.")
-        digest = value["artifact_sha256"]
-        if not isinstance(digest, str) or not _SHA256.fullmatch(digest):
-            raise ValueError("QA artifact digest must be a lowercase SHA-256 value.")
-        artifact_ref = value["artifact_ref"]
-        if not isinstance(artifact_ref, str) or artifact_ref != f"sha256:{digest}":
-            raise ValueError("QA artifact reference must be the immutable digest reference.")
-        if not isinstance(value["idempotency_key"], str) or not _SAFE_ID.fullmatch(value["idempotency_key"]):
-            raise ValueError("QA idempotency key is invalid.")
-        if (
-            not isinstance(value["platform"], str)
-            or not isinstance(value["qa_profile"], str)
-            or value["platform"] != "Discord"
-            or value["qa_profile"] != "discord-offline-v1"
-        ):
-            raise ValueError("Unsupported QA platform or profile.")
-        deadline = value["deadline_seconds"]
-        attempts = value["max_attempts"]
-        if type(deadline) is not int or not 30 <= deadline <= 900:
-            raise ValueError("QA deadline must be between 30 and 900 seconds.")
-        if type(attempts) is not int or not 1 <= attempts <= 3:
-            raise ValueError("QA max attempts must be between 1 and 3.")
-        return cls(
-            idempotency_key=value["idempotency_key"],
-            artifact_ref=value["artifact_ref"],
-            artifact_sha256=digest,
-            platform=value["platform"],
-            qa_profile=value["qa_profile"],
-            deadline_seconds=deadline,
-            max_attempts=attempts,
-        )
+        _validate_submission(value)
+        return cls(**dict(value))
 
     def to_mapping(self) -> dict:
         return {
