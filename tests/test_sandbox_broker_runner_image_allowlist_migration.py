@@ -92,13 +92,22 @@ class SandboxBrokerRunnerImageAllowlistMigrationTests(unittest.TestCase):
             "NEW.runner_image_digest IS DISTINCT FROM OLD.runner_image_digest",
             "NEW.platform IS DISTINCT FROM OLD.platform",
             "NEW.qa_profile IS DISTINCT FROM OLD.qa_profile",
-            "approved.revoked_at IS NULL",
-            "approved.approved_at <= clock_timestamp()",
-            "FOR SHARE",
-            "IF NOT FOUND THEN",
+            "IF NOT public.sandbox_broker_runner_image_is_approved_for_assignment(",
         ):
             with self.subTest(predicate=predicate):
                 self.assertIn(predicate, body)
+        lock_helper = self.sql.split(
+            "CREATE OR REPLACE FUNCTION public.sandbox_broker_runner_image_is_approved_for_assignment",
+            1,
+        )[1].split("$approved_image_lock$;", 1)[0]
+        for predicate in (
+            "approved.revoked_at IS NULL",
+            "approved.approved_at <= clock_timestamp()",
+            "FOR SHARE",
+            "RETURN FOUND",
+        ):
+            with self.subTest(lock_predicate=predicate):
+                self.assertIn(predicate, lock_helper)
         self.assertIn("BEFORE UPDATE", self.sql)
         self.assertIn("ON public.sandbox_broker_jobs", self.sql)
 
