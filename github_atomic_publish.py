@@ -6,6 +6,7 @@ updated only after GitHub has accepted the complete commit.
 from pathlib import PurePosixPath
 from urllib.parse import quote
 import re
+import unicodedata
 
 
 def build_github_tree_entries(root_dir: str, files: dict[str, str]) -> list[dict[str, str]]:
@@ -33,11 +34,27 @@ def build_github_tree_entries(root_dir: str, files: dict[str, str]) -> list[dict
             raise ValueError("Назва файлу проєкту порожня або некоректна.")
         raw_parts = filename.split("/")
         relative = PurePosixPath(filename)
+        reserved_windows_names = {
+            "CON", "PRN", "AUX", "NUL",
+            *(f"COM{index}" for index in range(1, 10)),
+            *(f"LPT{index}" for index in range(1, 10)),
+        }
         if (
             not relative.parts
             or relative.is_absolute()
             or "\\" in filename
-            or any(part in {"", ".", ".."} for part in raw_parts)
+            or ":" in filename
+            or unicodedata.normalize("NFC", filename) != filename
+            or any(
+                part in {"", ".", ".."}
+                or part.endswith((".", " "))
+                or part.split(".", 1)[0].upper() in reserved_windows_names
+                for part in raw_parts
+            )
+            or any(
+                ord(character) < 32 or ord(character) == 127
+                for character in filename
+            )
         ):
             raise ValueError(f"Некоректний шлях файлу проєкту: {filename!r}.")
         full_path = str(root / relative)
