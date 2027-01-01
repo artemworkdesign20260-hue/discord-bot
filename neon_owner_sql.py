@@ -28,7 +28,7 @@ class NeonOwnerSqlSession:
         if (
             not isinstance(expected_hostname, str)
             or not re.fullmatch(
-                r"ep-[a-z0-9-]+(?:-pooler)?\\.[a-z0-9-]+\\.aws\\.neon\\.tech",
+                r"ep-[a-z0-9-]+(?:-pooler)?\.[a-z0-9-]+\.aws\.neon\.tech",
                 expected_hostname,
             )
         ):
