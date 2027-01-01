@@ -162,7 +162,7 @@ class SandboxBrokerAuthTests(unittest.IsolatedAsyncioTestCase):
         used = set()
 
         async def lookup(_key_id):
-            return self.secret, self.tenant_id
+            return self.secret, self.tenant_id, 7
 
         async def consume(key_id, nonce, _credential_version, _expires_at):
             marker = (key_id, nonce)
