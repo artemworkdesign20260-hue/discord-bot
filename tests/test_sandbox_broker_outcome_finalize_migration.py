@@ -79,7 +79,7 @@ class SandboxBrokerOutcomeFinalizeMigrationTests(unittest.TestCase):
             self.assertIn(predicate, body)
         self.assertIn("FOR UPDATE", body)
 
-    def test_only_successful_cleanup_can_finalize_pass(self):
+    def test_successful_cleanup_is_rejected_before_read_and_no_success_mutation_exists(self):
         body = self.function_body("finish_cleanup")
         self.assertIn("IF p_cleanup_succeeded THEN", body)
         self.assertIn("successful cleanup finalization requires authenticated provider evidence", body)
@@ -87,17 +87,37 @@ class SandboxBrokerOutcomeFinalizeMigrationTests(unittest.TestCase):
             body.index("successful cleanup finalization requires authenticated provider evidence"),
             body.index("SELECT outcome_candidate, artifact_sha256"),
         )
-        self.assertIn("SET state = candidate_status", body)
-        self.assertIn("cleanup_succeeded = TRUE", body)
-        self.assertIn("state = 'NEEDS_RECONCILIATION'", body)
+        self.assertNotIn("SET state = candidate_status", body)
+        self.assertNotIn("cleanup_succeeded = TRUE", body)
+        self.assertIn("SET state = 'NEEDS_RECONCILIATION'", body)
+        self.assertIn("cleanup_succeeded = FALSE", body)
         self.assertIn("candidate_status IS NULL", body)
         self.assertIn("artifact_sha256", body)
         self.assertIn("IS DISTINCT FROM", body)
         self.assertIn("IS DISTINCT FROM expected_artifact_sha256", body)
         self.assertIn("expected_artifact_sha256", body)
-        self.assertIn("!~ '^[0-9a-f]{64}$' THEN", body)
+        self.assertIn("!~ '^[0-9a-f]{64}
+
+    def test_cleanup_failure_preserves_candidate_and_quarantines_job(self):
+        body = self.function_body("finish_cleanup")
+        self.assertNotIn("outcome_candidate = NULL", body)
+        self.assertIn("'CLEANUP_UNCONFIRMED'", body)
+        self.assertIn("cleanup_manual_review_required = TRUE", body)
+
+    def test_function_acl_is_supervisor_only(self):
+        self.assertIn("TO sandbox_broker_supervisor", self.sql)
+        self.assertIn("FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker", self.sql)
+        self.assertIn("REVOKE sandbox_broker_cleanup_owner FROM CURRENT_USER", self.sql)
+
+    def test_no_secret_or_production_configuration_fields(self):
+        for forbidden in ("discord_token", "render_api_key", "groq_api_key", "gemini_api_key", "DATABASE_URL"):
+            self.assertNotIn(forbidden.lower(), self.sql.lower())
+
+
+if __name__ == "__main__":
+    unittest.main()
+ THEN", body)
         self.assertIn("RAISE EXCEPTION 'stored broker outcome candidate is malformed';", body)
-        self.assertIn("END IF;", body)
         self.assertIn("cleanup_manual_review_required = TRUE", body)
 
     def test_cleanup_failure_preserves_candidate_and_quarantines_job(self):
