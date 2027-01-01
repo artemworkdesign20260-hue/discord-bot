@@ -199,6 +199,13 @@ class SandboxBrokerCleanupMigrationTests(unittest.TestCase):
         self.assertIn("must not have elevated attributes", preflight)
         self.assertIn("must not participate in role memberships", preflight)
 
+    def test_cleanup_migration_reasserts_no_direct_runtime_table_access(self):
+        self.assertIn("REVOKE ALL ON TABLE public.sandbox_broker_jobs", self.sql)
+        revoke = self.sql.split("REVOKE ALL ON TABLE public.sandbox_broker_jobs", 1)[1].split(";", 1)[0]
+        for role in ("PUBLIC", "sandbox_broker_api", "sandbox_broker_worker", "sandbox_broker_supervisor"):
+            with self.subTest(role=role):
+                self.assertIn(role, revoke)
+
     def test_cleanup_owner_membership_is_temporary_for_function_ownership(self):
         grant = self.sql.index("GRANT sandbox_broker_cleanup_owner TO CURRENT_USER")
         first_owner_change = self.sql.index("OWNER TO sandbox_broker_cleanup_owner")
