@@ -179,6 +179,48 @@ class PostgresBrokerSupervisorTests(unittest.IsolatedAsyncioTestCase):
             await supervisor.heartbeat(lease)
         self.assertEqual(pool.calls, [])
 
+    async def test_heartbeat_rejects_forged_lease_fields_before_database(self):
+        pool = FakeSupervisorPool()
+        supervisor = PostgresBrokerSupervisor(pool=pool, supervisor_id="supervisor-a")
+        lease = BrokerLease(
+            supervisor_id="supervisor-a",
+            job_id="job-broker-001",
+            tenant_id="tenant-alpha-01",
+            artifact_ref="sha256:" + "b" * 64,
+            artifact_sha256="a" * 64,
+            platform="Discord",
+            qa_profile="discord-offline-v1",
+            attempt_count=1,
+            revision=1,
+            deadline_at="deadline",
+            lease_expires_at="expiry",
+            _lease_token="T" * 48,
+        )
+        with self.assertRaises(ValueError):
+            await supervisor.heartbeat(lease)
+        self.assertEqual(pool.calls, [])
+
+    async def test_heartbeat_rejects_boolean_revision_before_database(self):
+        pool = FakeSupervisorPool()
+        supervisor = PostgresBrokerSupervisor(pool=pool, supervisor_id="supervisor-a")
+        lease = BrokerLease(
+            supervisor_id="supervisor-a",
+            job_id="job-broker-001",
+            tenant_id="tenant-alpha-01",
+            artifact_ref="sha256:" + "a" * 64,
+            artifact_sha256="a" * 64,
+            platform="Discord",
+            qa_profile="discord-offline-v1",
+            attempt_count=1,
+            revision=True,
+            deadline_at="deadline",
+            lease_expires_at="expiry",
+            _lease_token="T" * 48,
+        )
+        with self.assertRaises(ValueError):
+            await supervisor.heartbeat(lease)
+        self.assertEqual(pool.calls, [])
+
     async def test_invalid_supervisor_identity_rejected(self):
         with self.assertRaises(ValueError):
             PostgresBrokerSupervisor(pool=FakeSupervisorPool(), supervisor_id="../bad")
