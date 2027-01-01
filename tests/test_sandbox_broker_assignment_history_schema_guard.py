@@ -45,6 +45,21 @@ class SandboxBrokerAssignmentHistorySchemaGuardTests(unittest.TestCase):
         self.assertIn("ARRAY[job_id_attnum, attempt_count_attnum]", self.sql)
         self.assertIn("ARRAY[worker_id_attnum]", self.sql)
 
+    def test_guard_compares_complete_check_expressions(self):
+        self.assertIn("pg_catalog.pg_get_expr(constraint_row.conbin, constraint_row.conrelid)", self.sql)
+        self.assertIn("actual_definition IS DISTINCT FROM required_check.expected_expression", self.sql)
+        self.assertNotIn("required_check.required_tokens", self.sql)
+        for expected in (
+            "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+            "^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$",
+            "^[0-9a-f]{64}$",
+            "platform = ''Discord''::text",
+            "qa_profile = ''discord-offline-v1''::text",
+            "assigned_at <= lease_deadline_at",
+        ):
+            with self.subTest(expected=expected):
+                self.assertIn(expected, self.sql)
+
     def test_guard_rejects_missing_check_constraints_and_rls(self):
         self.assertIn("relation.relrowsecurity", self.sql)
         self.assertIn("constraint_row.contype = 'c'", self.sql)
