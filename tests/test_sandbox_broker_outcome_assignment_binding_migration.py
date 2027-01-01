@@ -30,6 +30,15 @@ class SandboxBrokerOutcomeAssignmentBindingMigrationTests(unittest.TestCase):
         self.assertIn("OWNER TO sandbox_broker_cleanup_owner", sql)
         self.assertIn("TO sandbox_broker_supervisor", sql)
 
+    def test_passed_claim_is_rejected_without_authenticated_worker_receipt(self):
+        sql = MIGRATION.read_text(encoding="utf-8")
+        self.assertIn("IF p_result_status = 'PASSED' THEN", sql)
+        self.assertIn(
+            "PASSED outcome requires authenticated Worker receipt integration",
+            sql,
+        )
+        self.assertIn("USING ERRCODE = '55000'", sql)
+
     def test_outcome_still_requires_live_fenced_execution_lease(self):
         sql = MIGRATION.read_text(encoding="utf-8")
         for predicate in (
