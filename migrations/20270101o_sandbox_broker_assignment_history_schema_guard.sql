@@ -113,7 +113,33 @@ BEGIN
 
     FOR required_check IN
         SELECT * FROM (VALUES
-            ('sandbox_broker_worker_assignments_tenant_id_check', $expr$(tenant_id ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}
+            ('sandbox_broker_worker_assignments_tenant_id_check', '(tenant_id ~ ''^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$''::text)'),
+            ('sandbox_broker_worker_assignments_attempt_count_check', '(attempt_count >= 1)'),
+            ('sandbox_broker_worker_assignments_worker_id_check', '(worker_id ~ ''^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$''::text)'),
+            ('sandbox_broker_worker_assignments_lease_revision_check', '(lease_revision >= 1)'),
+            ('sandbox_broker_worker_assignments_artifact_sha256_check', '(artifact_sha256 ~ ''^[0-9a-f]{64}$''::text)'),
+            ('sandbox_broker_worker_assignments_platform_check', '(platform = ''Discord''::text)'),
+            ('sandbox_broker_worker_assignments_qa_profile_check', '(qa_profile = ''discord-offline-v1''::text)'),
+            ('sandbox_broker_worker_assignments_runner_image_digest_check', '(runner_image_digest ~ ''^[0-9a-f]{64}$''::text)'),
+            ('sandbox_broker_worker_assignments_check', '(assigned_at <= lease_deadline_at)')
+        ) AS expected(constraint_name, expected_expression)
+    LOOP
+        SELECT pg_catalog.regexp_replace(
+                   pg_catalog.pg_get_expr(constraint_row.conbin, constraint_row.conrelid),
+                   '[[:space:]]+', '', 'g'
+               )
+        INTO actual_definition
+        FROM pg_catalog.pg_constraint constraint_row
+        WHERE constraint_row.conrelid = history_table_oid
+          AND constraint_row.conname = required_check.constraint_name
+          AND constraint_row.contype = 'c'
+          AND constraint_row.convalidated;
+
+        IF actual_definition IS DISTINCT FROM required_check.expected_expression THEN
+            RAISE EXCEPTION 'worker assignment history constraint is missing, unvalidated, or has unexpected definition: %',
+                required_check.constraint_name;
+        END IF;
+    END LOOP;
 
     IF (
         SELECT count(*)
