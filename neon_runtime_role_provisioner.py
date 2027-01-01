@@ -241,6 +241,9 @@ async def provision_neon_runtime_role(
         if not _connection_uri_matches(uri, role_name, database_name):
             raise NeonRuntimeRoleError("Neon returned a connection URI with an unexpected identity.")
 
+        # The self-test may perform database writes. Fence it immediately
+        # before connecting so a stale worker cannot mutate tenant data.
+        await require_live_lease()
         if await verify_connection(uri) is not True:
             raise NeonRuntimeRoleError("Runtime database read/write self-test failed.")
         if await ensure_live_lease() is not True:
