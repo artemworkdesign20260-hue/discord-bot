@@ -58,8 +58,8 @@ class IsolatedGeneratedProjectQATests(unittest.IsolatedAsyncioTestCase):
 
     def test_rejects_invalid_unicode_in_paths_and_contents(self):
         for files in (
-            {"bad\\ud800.py": "pass"},
-            {"main.py": "bad\\udfff"},
+            {"bad" + chr(0xD800) + ".py": "pass"},
+            {"main.py": "bad" + chr(0xDFFF)},
         ):
             with self.subTest(files=files):
                 with self.assertRaisesRegex(ValueError, "invalid Unicode"):
