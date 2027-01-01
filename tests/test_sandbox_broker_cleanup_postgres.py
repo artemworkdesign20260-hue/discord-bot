@@ -15,6 +15,11 @@ MIGRATION_E = ROOT / "migrations" / "20261220e_sandbox_broker_base.sql"
 MIGRATION_G = ROOT / "migrations" / "20261220g_sandbox_broker_job_api.sql"
 MIGRATION_F = ROOT / "migrations" / "20261220f_sandbox_broker_supervisor_cleanup_claim.sql"
 MIGRATION_H = ROOT / "migrations" / "20261231h_sandbox_broker_outcome_finalize.sql"
+MIGRATION_K = ROOT / "migrations" / "20270101k_sandbox_broker_worker_assignment.sql"
+MIGRATION_L = ROOT / "migrations" / "20270101l_sandbox_broker_worker_assignment_history.sql"
+MIGRATION_N = ROOT / "migrations" / "20270101n_sandbox_broker_runner_image_allowlist.sql"
+MIGRATION_O = ROOT / "migrations" / "20270101o_sandbox_broker_assignment_history_schema_guard.sql"
+MIGRATION_P = ROOT / "migrations" / "20270101p_sandbox_broker_outcome_assignment_binding.sql"
 
 
 @unittest.skipUnless(DSN, "dedicated ephemeral PostgreSQL test service is not configured")
@@ -39,6 +44,22 @@ class SandboxBrokerCleanupPostgresTests(unittest.IsolatedAsyncioTestCase):
         await self.connection.execute(MIGRATION_G.read_text(encoding="utf-8"))
         await self.connection.execute(MIGRATION_F.read_text(encoding="utf-8"))
         await self.connection.execute(MIGRATION_H.read_text(encoding="utf-8"))
+        await self.connection.execute(MIGRATION_K.read_text(encoding="utf-8"))
+        await self.connection.execute(MIGRATION_L.read_text(encoding="utf-8"))
+        await self.connection.execute(MIGRATION_N.read_text(encoding="utf-8"))
+        await self.connection.execute(MIGRATION_O.read_text(encoding="utf-8"))
+        self.image_digest = "c" * 64
+        await self.connection.execute(
+            """
+            INSERT INTO public.sandbox_broker_runner_image_allowlist (
+                platform, qa_profile, image_digest
+            ) VALUES ('Discord', 'discord-offline-v1', $1)
+            ON CONFLICT (platform, qa_profile, image_digest) DO UPDATE
+                SET revoked_at = NULL
+            """,
+            self.image_digest,
+        )
+        await self.connection.execute(MIGRATION_P.read_text(encoding="utf-8"))
 
     async def asyncTearDown(self):
         if getattr(self, "connection", None) is not None:
@@ -92,7 +113,19 @@ class SandboxBrokerCleanupPostgresTests(unittest.IsolatedAsyncioTestCase):
             "c" * 64,
         )
 
-    async def create_running_execution_job(self):
+    async def assign_worker(self, job_id, artifact_sha256):
+        worker_id = "worker-" + secrets.token_hex(8)
+        return await self.connection.fetchval(
+            """
+            SELECT public.sandbox_broker_assign_worker(
+                $1, 'supervisor-outcome-test', $2, 1, 1,
+                'tenant-outcome-test', $3, $4, $5
+            )
+            """,
+            job_id, "e" * 64, artifact_sha256, worker_id, self.image_digest,
+        )
+
+    async def create_running_execution_job(self, *, assign=True):
         job_id = "running-" + secrets.token_hex(8)
         artifact_sha256 = "d" * 64
         execution_token = "e" * 64
@@ -120,6 +153,8 @@ class SandboxBrokerCleanupPostgresTests(unittest.IsolatedAsyncioTestCase):
             now + timedelta(minutes=10),
             now,
         )
+        if assign:
+            self.assertTrue(await self.assign_worker(job_id, artifact_sha256))
         return job_id, artifact_sha256, execution_token
 
     async def record_outcome(self, connection, job_id, artifact_sha256, token):
@@ -163,6 +198,7 @@ class SandboxBrokerCleanupPostgresTests(unittest.IsolatedAsyncioTestCase):
             now + timedelta(minutes=10),
             now,
         )
+        self.assertTrue(await self.assign_worker(job_id, artifact_sha256))
         recorded = await self.connection.fetchval(
             """
             SELECT public.sandbox_broker_record_outcome(
