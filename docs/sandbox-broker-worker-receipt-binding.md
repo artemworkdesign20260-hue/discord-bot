@@ -1,10 +1,12 @@
 # Worker receipt binding contract
 
-Status: design specification with partial assignment metadata implementation.
-The broker assignment migrations do not implement a Worker, signature verifier,
-trusted key registry, provider adapter, or runtime. The isolated QA entry point
-must remain fail-closed until all prerequisites below are implemented and
-independently tested.
+Status: design specification with partial assignment metadata and receipt
+verification primitives. `sandbox_worker_receipts.py` now provides a bounded
+JSON parser, Ed25519 verification for separate Worker and provider receipts,
+exact assignment binding, and an atomic replay-store interface. It does not
+provide the trusted key registry, durable replay-store adapter, provider API,
+Worker runtime, or publication integration. The isolated QA entry point remains
+fail-closed until those pieces are deployed and independently tested.
 
 ## Audit finding
 
@@ -27,10 +29,10 @@ currently launches a process from the recorded assignment. The runner image
 digest is recorded as an immutable identifier, not checked against an approved
 image allowlist and not proof of isolation.
 
-The current terminal result still carries only job ID, status, artifact digest,
-profile, and boolean claims. It omits tenant, attempt, worker identity, lease
-revision, runner image identity, and receipt freshness/replay identity; the
-result envelope is not yet cryptographically bound to the persisted assignment.
+The legacy terminal result still carries only job ID, status, artifact digest,
+profile, and boolean claims. It is not accepted as authenticated evidence.
+The new receipt verifier is a separate primitive and is not yet wired to the
+legacy terminal-result path or a persisted database assignment lookup.
 
 Consequently, a structurally valid result is not proof that the assigned worker
 ran the exact attempt. A boolean such as `worker_isolation_confirmed` or
@@ -61,8 +63,8 @@ allowed to record an outcome.
 
 ## Worker execution receipt
 
-The worker result envelope should contain exactly the following identity and
-evidence fields (plus a versioned signature envelope):
+The implemented v1 primitive expects exactly the following worker payload
+fields (plus a detached Ed25519 signature envelope):
 
 - protocol version and unique receipt ID;
 - job, tenant, attempt, worker, and lease revision;
@@ -72,16 +74,22 @@ evidence fields (plus a versioned signature envelope):
 - isolation profile identifier and runtime-reported isolation evidence;
 - signing key ID and detached signature over canonical bytes.
 
-Use an asymmetric signature scheme (Ed25519 is the proposed baseline) so the
+The verifier uses Ed25519 via the pinned `cryptography` dependency so the
 Supervisor can verify with a trusted public key without giving the worker a
-shared signing secret. Do not implement ad-hoc cryptography or use a public key
-supplied by the receipt itself.
+shared signing secret. Key lookup is an injected `ReceiptKeyRegistry` contract;
+the module does not ship a registry or trust a public key supplied by a receipt.
+A separate provider-signed receipt binds the same assignment and worker ID,
+asserts an isolation-attestation digest, and records `cleanup_status=DELETED`.
+The provider signature authenticates the provider's statement; it does not
+independently prove that a provider API was queried or that the attestation
+format is sound.
 
-Canonicalization must be versioned and deterministic: UTF-8 JSON, sorted keys,
-no insignificant whitespace, no duplicate keys, no floats, no NaN/Infinity,
-and exact field allowlists. Reject unknown or missing fields, invalid Unicode,
-non-canonical encodings, oversized receipts, malformed identifiers, and
-timezone-naive timestamps. Verify the signature before trusting any claim.
+Canonicalization is deterministic JSON: UTF-8, sorted keys, compact separators,
+no NaN/Infinity, exact field allowlists, and a 16 KiB parser limit. The bounded
+parser rejects duplicate keys and invalid UTF-8. The verifier rejects unknown
+or missing fields, malformed identifiers, stale or future timestamps, invalid
+signatures, and mismatched assignment fields. Receipt times are integer Unix
+seconds rather than timezone-naive datetime strings.
 
 ## Supervisor acceptance rules
 
@@ -128,16 +136,22 @@ fail-closed SQL behavior until this evidence path is implemented end-to-end.
    PostgreSQL, add an approved runner-image policy, and wire a supervisor
    lifecycle that invokes assignment before any worker launch. Never apply
    these migrations to Grox production Neon.
-2. Define the canonical receipt schema and bounded parser with adversarial
-   tests for cross-tenant, cross-attempt, stale revision, wrong worker, wrong
-   image, replay, duplicate JSON keys, malformed timestamps, and oversized input.
-3. Implement a vetted Ed25519 verifier and trusted key registry adapter. Add
-   key rotation/revocation and outage tests. Never trust a key embedded in a
-   receipt.
+2. The v1 canonical Worker/provider receipt schema, bounded duplicate-safe JSON
+   parser, Ed25519 signature checks, exact assignment binding, and atomic replay
+   store interface are implemented in `sandbox_worker_receipts.py`. Unit tests
+   cover cross-tenant/attempt/revision/artifact/image substitution, wrong
+   Worker, provider cleanup/isolation mismatch, replay, invalid signatures,
+   duplicate keys, invalid UTF-8, oversized input, and unavailable trust services.
+3. Still required: deploy the trusted key registry with key rotation/revocation
+   and a durable atomic replay-store adapter; add integration tests for revoked
+   keys, transaction rollback, and service outages. Never trust a key embedded
+   in a receipt.
 4. Persist the verified receipt and its exact assignment binding atomically
    through narrowly scoped SECURITY DEFINER functions.
-5. Implement provider cleanup receipts separately and bind them to the same
-   immutable attempt/resource identity.
+5. The verifier supports a separately provider-signed cleanup receipt bound
+   to the same assignment and Worker identity. Still required: implement the
+   provider adapter, independently query resource state, and persist cleanup
+   evidence tied to the exact account scope and resource lifecycle.
 6. Wire a real isolated worker lifecycle with resource limits, network policy,
    process supervision, logs, cancellation, timeout enforcement, and verified
    destruction.

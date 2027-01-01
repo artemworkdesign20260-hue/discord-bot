@@ -4,7 +4,7 @@ on:
   push:
     branches: ["fix/**", "feat/**"]
   pull_request:
-    branches: [main, "fix/**"]
+    branches: [main, "fix/**", "feat/**"]
 
 jobs:
   generated-project-tests:
@@ -22,6 +22,6 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - name: Install runtime dependencies used by tests
-        run: pip install "google-genai==1.75.0" "aiohttp==3.14.5"
+        run: pip install "google-genai==1.75.0" "aiohttp==3.14.5" "cryptography==46.0.3"
       - name: Run generated-project validation tests
         run: python -m unittest discover -s tests -v

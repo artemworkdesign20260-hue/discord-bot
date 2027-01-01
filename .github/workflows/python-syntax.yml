@@ -2,7 +2,7 @@ name: Python syntax check
 
 on:
   pull_request:
-    branches: [main, "fix/**"]
+    branches: [main, "fix/**", "feat/**"]
   push:
     branches: [main, "grox/**", "fix/**", "feat/**"]
   workflow_dispatch:
