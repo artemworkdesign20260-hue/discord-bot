@@ -152,5 +152,14 @@ class SandboxBrokerOutcomeFinalizeMigrationTests(unittest.TestCase):
         self.assertIn("rolname = 'sandbox_broker_worker' AND rolcanlogin", preflight)
         self.assertIn("worker role must be NOLOGIN", preflight)
 
+
+    def test_table_acl_removes_unknown_legacy_grantees(self):
+        self.assertIn("DO $table_acl_hardening$", self.sql)
+        self.assertIn("pg_catalog.aclexplode", self.sql)
+        self.assertIn("REVOKE ALL ON TABLE public.sandbox_broker_jobs FROM %I", self.sql)
+        self.assertIn("'sandbox_broker_job_api_owner'", self.sql)
+        self.assertIn("'sandbox_broker_cleanup_owner'", self.sql)
+        self.assertIn("privilege.grantee <> relation.relowner", self.sql)
+
 if __name__ == "__main__":
     unittest.main()
