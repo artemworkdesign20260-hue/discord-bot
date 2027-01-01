@@ -301,6 +301,36 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
                     )
                 self.assertEqual(session.calls, [])
 
+    async def test_rejects_unsafe_api_destinations_and_repository_paths(self):
+        from github_atomic_publish import publish_files_atomically
+
+        invalid_urls = (
+            "http://api.github.com",
+            "https://user:secret@api.github.com",
+            "https://api.github.com?redirect=evil",
+            "https://api.github.com/../evil",
+            "https://api.github.com#fragment",
+        )
+        for api_url in invalid_urls:
+            with self.subTest(api_url=api_url):
+                session = FakeSession([])
+                with self.assertRaises(ValueError):
+                    await publish_files_atomically(
+                        session, api_url, {"Authorization": "Bearer test"},
+                        "owner/repo", "main", "generated/order_1",
+                        {"main.py": "print('ok')"}, "safe commit",
+                    )
+                self.assertEqual(session.calls, [])
+
+        session = FakeSession([])
+        with self.assertRaisesRegex(ValueError, "шлях репозиторію"):
+            await publish_files_atomically(
+                session, "https://api.github.com", {"Authorization": "Bearer test"},
+                "owner/../repo", "main", "generated/order_1",
+                {"main.py": "print('ok')"}, "safe commit",
+            )
+        self.assertEqual(session.calls, [])
+
     async def test_publishes_all_files_in_one_tree_and_one_commit(self):
         from github_atomic_publish import publish_files_atomically
 
