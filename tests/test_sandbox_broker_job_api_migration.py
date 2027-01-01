@@ -115,6 +115,8 @@ class SandboxBrokerJobApiMigrationTests(unittest.TestCase):
         self.assertIn("privilege.grantee NOT IN", self.sql)
         self.assertIn("function_record.proowner", self.sql)
         self.assertIn("function_record.allowed_role_oid", self.sql)
+        self.assertIn("REVOKE GRANT OPTION FOR EXECUTE ON FUNCTION", self.sql)
+        self.assertIn("FROM %I CASCADE", self.sql)
         self.assertIn("sandbox_broker_enqueue_job' THEN 'sandbox_broker_api'", self.sql)
         self.assertIn("sandbox_broker_claim_job' THEN 'sandbox_broker_supervisor'", self.sql)
         self.assertIn("sandbox_broker_heartbeat_job' THEN 'sandbox_broker_supervisor'", self.sql)
