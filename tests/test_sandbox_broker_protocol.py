@@ -58,6 +58,21 @@ class SandboxBrokerProtocolTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "max attempts"):
             QAJobSubmission.from_mapping(value)
 
+    def test_direct_submission_construction_cannot_bypass_validation(self):
+        invalid_values = (
+            {"artifact_ref": "https://example.invalid/artifact.zip"},
+            {"deadline_seconds": True},
+            {"max_attempts": False},
+            {"platform": "Telegram"},
+            {"idempotency_key": "short"},
+        )
+        for overrides in invalid_values:
+            with self.subTest(overrides=overrides):
+                value = dict(self.submission)
+                value.update(overrides)
+                with self.assertRaises(ValueError):
+                    QAJobSubmission(**value)
+
     def valid_result(self):
         return {
             "job_id": "qa-job-123",
