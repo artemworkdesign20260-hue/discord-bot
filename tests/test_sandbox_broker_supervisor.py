@@ -1,5 +1,11 @@
 import hashlib
 import unittest
+from datetime import datetime, timedelta, timezone
+
+
+NOW = datetime.now(timezone.utc)
+DEADLINE = NOW + timedelta(minutes=10)
+EXPIRY = NOW + timedelta(minutes=1)
 
 from sandbox_broker_supervisor import BrokerLease, PostgresBrokerSupervisor
 
@@ -30,8 +36,8 @@ class PostgresBrokerSupervisorTests(unittest.IsolatedAsyncioTestCase):
             "qa_profile": "discord-offline-v1",
             "attempt_count": 1,
             "revision": 7,
-            "deadline_at": "deadline",
-            "lease_expires_at": "expiry",
+            "deadline_at": DEADLINE,
+            "lease_expires_at": EXPIRY,
         }
         lease = await supervisor.claim_one()
         self.assertEqual(lease.job_id, "job-broker-001")
@@ -71,8 +77,8 @@ class PostgresBrokerSupervisorTests(unittest.IsolatedAsyncioTestCase):
             "qa_profile": "discord-offline-v1",
             "attempt_count": 1,
             "revision": 7,
-            "deadline_at": "deadline",
-            "lease_expires_at": "expiry",
+            "deadline_at": DEADLINE,
+            "lease_expires_at": EXPIRY,
         }
         lease = await supervisor.claim_one()
         pool.result = True
@@ -99,8 +105,8 @@ class PostgresBrokerSupervisorTests(unittest.IsolatedAsyncioTestCase):
             "qa_profile": "discord-offline-v1",
             "attempt_count": 1,
             "revision": 7,
-            "deadline_at": "deadline",
-            "lease_expires_at": "expiry",
+            "deadline_at": DEADLINE,
+            "lease_expires_at": EXPIRY,
         }
         lease = await supervisor.claim_one()
         pool.result = False
@@ -120,8 +126,8 @@ class PostgresBrokerSupervisorTests(unittest.IsolatedAsyncioTestCase):
             qa_profile="discord-offline-v1",
             attempt_count=1,
             revision=1,
-            deadline_at="deadline",
-            lease_expires_at="expiry",
+            deadline_at=DEADLINE,
+            lease_expires_at=EXPIRY,
             _lease_token="T" * 48,
         )
         with self.assertRaises(RuntimeError):
@@ -140,8 +146,8 @@ class PostgresBrokerSupervisorTests(unittest.IsolatedAsyncioTestCase):
             qa_profile="discord-offline-v1",
             attempt_count=1,
             revision=1,
-            deadline_at="deadline",
-            lease_expires_at="expiry",
+            deadline_at=DEADLINE,
+            lease_expires_at=EXPIRY,
             _lease_token="T" * 48,
         )
         with self.assertRaises(ValueError):
@@ -171,8 +177,8 @@ class PostgresBrokerSupervisorTests(unittest.IsolatedAsyncioTestCase):
             qa_profile="discord-offline-v1",
             attempt_count=1,
             revision=1,
-            deadline_at="deadline",
-            lease_expires_at="expiry",
+            deadline_at=DEADLINE,
+            lease_expires_at=EXPIRY,
             _lease_token="é" * 40,
         )
         with self.assertRaises(ValueError):
@@ -192,8 +198,8 @@ class PostgresBrokerSupervisorTests(unittest.IsolatedAsyncioTestCase):
             qa_profile="discord-offline-v1",
             attempt_count=1,
             revision=1,
-            deadline_at="deadline",
-            lease_expires_at="expiry",
+            deadline_at=DEADLINE,
+            lease_expires_at=EXPIRY,
             _lease_token="T" * 48,
         )
         with self.assertRaises(ValueError):
@@ -213,8 +219,8 @@ class PostgresBrokerSupervisorTests(unittest.IsolatedAsyncioTestCase):
             qa_profile="discord-offline-v1",
             attempt_count=1,
             revision=True,
-            deadline_at="deadline",
-            lease_expires_at="expiry",
+            deadline_at=DEADLINE,
+            lease_expires_at=EXPIRY,
             _lease_token="T" * 48,
         )
         with self.assertRaises(ValueError):
@@ -231,6 +237,53 @@ class PostgresBrokerSupervisorTests(unittest.IsolatedAsyncioTestCase):
                 pool=FakeSupervisorPool(), supervisor_id="supervisor-a", lease_seconds=5
             )
 
+
+    async def test_claim_rejects_naive_or_inverted_lease_timestamps(self):
+        for deadline, expiry in (
+            (DEADLINE.replace(tzinfo=None), EXPIRY),
+            (DEADLINE, DEADLINE + timedelta(seconds=1)),
+            ("not-a-timestamp", EXPIRY),
+        ):
+            pool = FakeSupervisorPool()
+            supervisor = PostgresBrokerSupervisor(
+                pool=pool, supervisor_id="supervisor-a",
+                token_factory=lambda n: "T" * 48,
+            )
+            pool.result = {
+                "job_id": "job-broker-001",
+                "tenant_id": "tenant-alpha-01",
+                "artifact_ref": "sha256:" + "a" * 64,
+                "artifact_sha256": "a" * 64,
+                "platform": "Discord",
+                "qa_profile": "discord-offline-v1",
+                "attempt_count": 1,
+                "revision": 7,
+                "deadline_at": deadline,
+                "lease_expires_at": expiry,
+            }
+            with self.assertRaises(RuntimeError):
+                await supervisor.claim_one()
+
+    async def test_heartbeat_rejects_inverted_lease_timestamps_before_database(self):
+        pool = FakeSupervisorPool()
+        supervisor = PostgresBrokerSupervisor(pool=pool, supervisor_id="supervisor-a")
+        lease = BrokerLease(
+            supervisor_id="supervisor-a",
+            job_id="job-broker-001",
+            tenant_id="tenant-alpha-01",
+            artifact_ref="sha256:" + "a" * 64,
+            artifact_sha256="a" * 64,
+            platform="Discord",
+            qa_profile="discord-offline-v1",
+            attempt_count=1,
+            revision=1,
+            deadline_at=EXPIRY,
+            lease_expires_at=DEADLINE,
+            _lease_token="T" * 48,
+        )
+        with self.assertRaises(ValueError):
+            await supervisor.heartbeat(lease)
+        self.assertEqual(pool.calls, [])
 
 if __name__ == "__main__":
     unittest.main()

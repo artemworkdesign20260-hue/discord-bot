@@ -6,6 +6,7 @@ execute generated code, attest isolation, or finalize results.
 from __future__ import annotations
 
 import hashlib
+from datetime import datetime
 import re
 import secrets
 from collections.abc import Mapping
@@ -15,6 +16,20 @@ from typing import Protocol
 _JOB_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{2,127}$")
 _TENANT_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{2,127}$")
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
+def _valid_lease_times(deadline_at: object, lease_expires_at: object) -> bool:
+    """Require timezone-aware DB timestamps with expiry no later than deadline."""
+    if not isinstance(deadline_at, datetime) or not isinstance(lease_expires_at, datetime):
+        return False
+    if deadline_at.tzinfo is None or lease_expires_at.tzinfo is None:
+        return False
+    try:
+        if deadline_at.utcoffset() is None or lease_expires_at.utcoffset() is None:
+            return False
+        return lease_expires_at <= deadline_at
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
 _SAFE_SUPERVISOR = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 
 
@@ -95,8 +110,7 @@ class PostgresBrokerSupervisor:
             or row["qa_profile"] != "discord-offline-v1"
             or type(row["attempt_count"]) is not int or row["attempt_count"] < 1
             or type(row["revision"]) is not int or row["revision"] < 1
-            or row["deadline_at"] is None
-            or row["lease_expires_at"] is None
+            or not _valid_lease_times(row["deadline_at"], row["lease_expires_at"])
         ):
             raise RuntimeError("Broker claim function returned an invalid record.")
         return BrokerLease(
@@ -133,8 +147,7 @@ class PostgresBrokerSupervisor:
             or lease.attempt_count < 1
             or type(lease.revision) is not int
             or lease.revision < 1
-            or lease.deadline_at is None
-            or lease.lease_expires_at is None
+            or not _valid_lease_times(lease.deadline_at, lease.lease_expires_at)
             or not isinstance(lease._lease_token, str)
             or len(lease._lease_token) < 32
         ):
