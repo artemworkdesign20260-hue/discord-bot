@@ -46,9 +46,19 @@ class FakeConnection:
     async def __aexit__(self, exc_type, exc, tb):
         return False
 
-    async def fetch(self, query):
+    async def fetchval(self, query):
+        self.max_query = query
+        return max((row["order_id"] for row in self.rows), default=None)
+
+    async def fetch(self, query, last_order_id, max_order_id):
         self.fetch_query = query
-        return self.rows
+        self.fetch_pages = getattr(self, "fetch_pages", [])
+        self.fetch_pages.append((last_order_id, max_order_id))
+        return [
+            row for row in self.rows
+            if last_order_id < row["order_id"] <= max_order_id
+            and row.get("status", "DEPLOYMENT_RECOVERED") == "DEPLOYMENT_RECOVERED"
+        ][:100]
 
     async def execute(self, query, order_id):
         self.executed.append((query, order_id))
@@ -205,6 +215,24 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
         await function()
 
         self.assertEqual(calls[0][1]["health_path"], "/health")
+
+    async def test_verification_paginates_beyond_first_hundred_pending_rows(self):
+        rows = []
+        for order_id in range(1, 102):
+            row = valid_row()
+            row["order_id"] = order_id
+            row["payload"]["order_id"] = order_id
+            if order_id <= 100:
+                row["bot_id"] = None
+            rows.append(row)
+
+        function, pool, _bot, calls, _notifications = self.make_namespace(rows)
+
+        await function()
+
+        self.assertEqual(pool.connection.fetch_pages, [(0, 101), (100, 101)])
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][0], "https://generated.example.onrender.com")
 
     async def test_does_not_complete_if_order_status_changed_concurrently(self):
         function, pool, _bot, _calls, notifications = self.make_namespace(
