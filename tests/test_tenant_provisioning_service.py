@@ -138,6 +138,54 @@ class TenantProvisioningServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(renew.await_count, 2)
         release.assert_not_awaited()
 
+    async def test_render_delivery_is_not_ready_until_ledger_transition_succeeds(self):
+        pool = FakePool()
+        claim = {
+            "lease_token": uuid.uuid4(), "attempt_count": 9,
+            "neon_project_id": "project-921", "neon_branch_id": "br-main",
+            "render_service_id": "srv-12345678",
+        }
+        delivered = []
+
+        async def deliver(uri, *, service_id):
+            delivered.append((uri, service_id))
+            return True
+
+        async def fake_role_provisioner(**kwargs):
+            self.assertTrue(await kwargs["deliver_connection_uri"](
+                "postgresql://secret"
+            ))
+            return NeonRuntimeRole(
+                role_name="grox_runtime_921", branch_id="br-main",
+                database_name="neondb",
+            )
+
+        with (
+            patch("tenant_provisioning_service.ensure_tenant_record", new=AsyncMock(return_value={"status": "project_created"})),
+            patch("tenant_provisioning_service.claim_tenant_lease", new=AsyncMock(return_value=claim)),
+            patch("tenant_provisioning_service.mark_tenant_credential_ready", new=AsyncMock(return_value=False)) as mark_ready,
+            patch("tenant_provisioning_service.renew_tenant_lease", new=AsyncMock(return_value=True)),
+            patch("tenant_provisioning_service.release_tenant_lease", new=AsyncMock(return_value=True)) as release,
+            patch("tenant_provisioning_service.provision_neon_runtime_role", new=AsyncMock(side_effect=fake_role_provisioner)),
+            patch("tenant_provisioning_service.NeonOwnerSqlSession", return_value=AsyncContext(FakeOwnerSql())),
+        ):
+            outcome = await provision_tenant_runtime_credentials(
+                pool, order_id=ORDER_ID, tenant_project_name=TENANT_NAME,
+                neon_org_id=ORG_ID, neon_region_id=REGION_ID,
+                runtime_role_name="grox_runtime_921",
+                runtime_role_kwargs={
+                    "owner_connection_uri": "postgresql://neondb_owner:secret@ep-example.neon.tech/neondb?sslmode=require",
+                    "owner_expected_hostname": "ep-example.neon.tech",
+                    "database_name": "neondb", "schema_name": "public",
+                    "database_owner_role": "neondb_owner",
+                    "deliver_connection_uri": deliver,
+                },
+            )
+        self.assertEqual(delivered, [("postgresql://secret", "srv-12345678")])
+        self.assertEqual(outcome.status, "lease_lost")
+        mark_ready.assert_awaited_once()
+        release.assert_awaited_once()
+
     async def test_runtime_credential_stage_reconciles_existing_reset_intent_without_provider_call(self):
         pool = FakePool()
         claim = {
