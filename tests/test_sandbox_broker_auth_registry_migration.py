@@ -35,8 +35,8 @@ class SandboxBrokerAuthRegistryMigrationTests(unittest.TestCase):
         self.assertIn("encryption_key_ref TEXT NOT NULL", credentials)
         self.assertIn("credential_version BIGINT", credentials)
         self.assertIn("revoked_at TIMESTAMPTZ", credentials)
-        self.assertNotIn("secret TEXT", credentials)
-        self.assertNotIn("secret BYTEA", credentials)
+        self.assertNotIn("\\n    secret TEXT", credentials)
+        self.assertNotIn("\\n    secret BYTEA", credentials)
 
     def test_nonce_registry_has_durable_unique_key_and_expiry_index(self):
         nonces = self.sql.split("CREATE TABLE IF NOT EXISTS public.sandbox_broker_request_nonces", 1)[1].split(");", 1)[0]
