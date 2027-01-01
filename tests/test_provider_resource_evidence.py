@@ -78,6 +78,20 @@ class ProviderResourceEvidenceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "expected provider resource identity"):
             ProviderDestroyReceipt.from_mapping(self.receipt, expected=None)
 
+    def test_expected_identity_is_revalidated_even_if_directly_constructed(self):
+        invalid_expected = ProviderResourceIdentity(
+            provider="render",
+            account_scope="account-prod-us",
+            resource_id="srv-abc123",
+            create_operation_id="create-op-123",
+            job_id="qa-job-123",
+            tenant_id="tenant-123",
+            attempt_number=True,
+            artifact_sha256="a" * 64,
+        )
+        with self.assertRaisesRegex(ValueError, "expected provider resource identity is invalid"):
+            ProviderDestroyReceipt.from_mapping(self.receipt, expected=invalid_expected)
+
     def test_destroy_operation_must_not_reuse_create_operation_id(self):
         item = dict(
             self.receipt,
