@@ -56,8 +56,10 @@ class IsolatedGeneratedProjectQATests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "oversized file"):
             artifact_sha256({"large.bin": "x" * (MAX_ARTIFACT_FILE_BYTES + 1)})
         with self.assertRaisesRegex(ValueError, "total size limit"):
-            artifact_sha256({"a.bin": "x" * (MAX_ARTIFACT_TOTAL_BYTES // 2),
-                             "b.bin": "y" * (MAX_ARTIFACT_TOTAL_BYTES // 2)})
+            artifact_sha256({
+                f"{index}.bin": "x" * MAX_ARTIFACT_FILE_BYTES
+                for index in range(9)
+            })
 
     def test_rejects_unicode_format_controls_in_paths(self):
         for filename in ("folder/\u202efile.py", "folder/\u2066main.py"):
