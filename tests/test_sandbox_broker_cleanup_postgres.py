@@ -157,18 +157,68 @@ class SandboxBrokerCleanupPostgresTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(await self.assign_worker(job_id, artifact_sha256))
         return job_id, artifact_sha256, execution_token
 
-    async def record_outcome(self, connection, job_id, artifact_sha256, token):
+    async def record_outcome(self, connection, job_id, artifact_sha256, token, *, revision=1):
         return await connection.fetchval(
             """
             SELECT public.sandbox_broker_record_outcome(
-                $1, 'supervisor-outcome-test', $2, 1, $3,
+                $1, 'supervisor-outcome-test', $2, $4, $3,
                 'FAILED', FALSE, FALSE, FALSE
             )
             """,
             job_id,
             token,
             artifact_sha256,
+            revision,
         )
+
+    async def test_missing_worker_assignment_cannot_record_outcome(self):
+        job_id, artifact_sha256, token = await self.create_running_execution_job(assign=False)
+        accepted = await self.record_outcome(
+            self.connection, job_id, artifact_sha256, token
+        )
+        self.assertFalse(accepted)
+        row = await self.connection.fetchrow(
+            """
+            SELECT state, revision, outcome_candidate, lease_owner,
+                   lease_token_hash, assigned_worker_id
+            FROM public.sandbox_broker_jobs WHERE job_id = $1
+            """,
+            job_id,
+        )
+        self.assertEqual(row["state"], "RUNNING")
+        self.assertEqual(row["revision"], 1)
+        self.assertIsNone(row["outcome_candidate"])
+        self.assertEqual(row["lease_owner"], "supervisor-outcome-test")
+        self.assertEqual(row["lease_token_hash"].strip(), token)
+        self.assertIsNone(row["assigned_worker_id"])
+
+    async def test_previous_attempt_assignment_cannot_record_current_outcome(self):
+        job_id, artifact_sha256, token = await self.create_running_execution_job()
+        await self.connection.execute(
+            """
+            UPDATE public.sandbox_broker_jobs
+            SET attempt_count = 2, revision = 2
+            WHERE job_id = $1
+            """,
+            job_id,
+        )
+        accepted = await self.record_outcome(
+            self.connection, job_id, artifact_sha256, token, revision=2
+        )
+        self.assertFalse(accepted)
+        row = await self.connection.fetchrow(
+            """
+            SELECT state, revision, outcome_candidate, assigned_worker_id,
+                   assigned_attempt_count
+            FROM public.sandbox_broker_jobs WHERE job_id = $1
+            """,
+            job_id,
+        )
+        self.assertEqual(row["state"], "RUNNING")
+        self.assertEqual(row["revision"], 2)
+        self.assertIsNone(row["outcome_candidate"])
+        self.assertIsNotNone(row["assigned_worker_id"])
+        self.assertEqual(row["assigned_attempt_count"], 1)
 
     async def create_claimed_outcome_job(self):
         job_id = "outcome-" + secrets.token_hex(8)
