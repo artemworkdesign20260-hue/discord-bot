@@ -141,7 +141,7 @@ class ProviderResourceEvidenceTests(unittest.TestCase):
 
     def test_timestamp_must_be_timezone_aware(self):
         item = dict(self.receipt, observed_at="2026-12-31T12:00:00")
-        with self.assertRaisesRegex(ValueError, "timezone"):
+        with self.assertRaisesRegex(ValueError, "observation time"):
             ProviderDestroyReceipt.from_mapping(item, expected=self.identity)
 
     def test_timestamp_must_use_bounded_rfc3339_shape(self):
