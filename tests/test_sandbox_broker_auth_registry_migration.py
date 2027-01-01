@@ -67,6 +67,15 @@ class SandboxBrokerAuthRegistryMigrationTests(unittest.TestCase):
         self.assertIn("FROM PUBLIC, sandbox_broker_worker, sandbox_broker_supervisor", self.sql)
         self.assertNotIn("GRANT SELECT ON public.sandbox_broker_credentials", self.sql)
 
+    def test_docs_distinguish_staged_schema_from_live_broker_runtime(self):
+        docs = (
+            Path(__file__).resolve().parents[1]
+            / "docs"
+            / "isolated-generated-project-qa-runner.md"
+        ).read_text(encoding="utf-8")
+        self.assertIn("has not been applied or configured anywhere", docs)
+        self.assertIn("No HTTP routes, KMS-backed credential lifecycle", docs)
+        self.assertIn("not a deployable API", docs)
     def test_auth_owner_is_nologin_and_migration_membership_is_revoked(self):
         self.assertIn("CREATE ROLE sandbox_broker_auth_owner NOLOGIN", self.sql)
         self.assertIn("ALTER ROLE sandbox_broker_auth_owner", self.sql)
