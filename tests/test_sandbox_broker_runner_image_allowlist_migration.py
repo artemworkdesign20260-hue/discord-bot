@@ -101,8 +101,8 @@ class SandboxBrokerRunnerImageAllowlistMigrationTests(unittest.TestCase):
             1,
         )[1].split("$approved_image_lock$;", 1)[0]
         for predicate in (
-            "approved.revoked_at IS NULL",
-            "approved.approved_at <= clock_timestamp()",
+            "revoked_at IS NULL",
+            "approved_at <= clock_timestamp()",
             "FOR SHARE",
             "RETURN FOUND",
         ):
