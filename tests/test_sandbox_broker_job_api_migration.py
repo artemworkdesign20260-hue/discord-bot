@@ -58,6 +58,15 @@ class SandboxBrokerJobApiMigrationTests(unittest.TestCase):
         self.assertIn("existing_job.tenant_id <> p_tenant_id", enqueue)
         self.assertIn("tenant_id <> p_tenant_id", enqueue)
 
+    def test_concurrent_idempotency_race_reloads_all_compared_fields(self):
+        enqueue = self.sql.split("AS $enqueue$", 1)[1].split("$enqueue$;", 1)[0]
+        race_path = enqueue.split("ON CONFLICT (idempotency_key) DO NOTHING", 1)[1]
+        race_select = race_path.split("INTO existing_job", 1)[0]
+        for field in ("job_id", "tenant_id", "artifact_sha256", "platform",
+                      "qa_profile", "deadline_seconds", "attempt_limit"):
+            with self.subTest(field=field):
+                self.assertIn(field, race_select)
+
     def test_claim_is_atomic_and_excludes_expired_or_exhausted_jobs(self):
         claim = self.sql.split("AS $claim$", 1)[1].split("$claim$;", 1)[0]
         self.assertIn("FOR UPDATE SKIP LOCKED", claim)
