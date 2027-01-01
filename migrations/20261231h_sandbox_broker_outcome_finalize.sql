@@ -34,6 +34,17 @@ BEGIN
         RAISE EXCEPTION 'sandbox_broker_jobs is missing lifecycle column: %', required_column;
     END IF;
     IF NOT EXISTS (
+        SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'sandbox_broker_worker'
+    ) THEN
+        RAISE EXCEPTION 'broker worker role is required';
+    END IF;
+    IF EXISTS (
+        SELECT 1 FROM pg_catalog.pg_roles
+        WHERE rolname = 'sandbox_broker_worker' AND rolcanlogin
+    ) THEN
+        RAISE EXCEPTION 'broker worker role must be NOLOGIN and receive no database credentials';
+    END IF;
+    IF NOT EXISTS (
         SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'sandbox_broker_supervisor'
     ) OR NOT EXISTS (
         SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'sandbox_broker_cleanup_owner'
