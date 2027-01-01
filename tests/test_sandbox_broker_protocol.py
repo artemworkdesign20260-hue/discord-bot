@@ -95,6 +95,13 @@ class SandboxBrokerProtocolTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "terminal state"):
             QATerminalResult.from_mapping(value)
 
+    def test_result_rejects_non_string_profile(self):
+        for invalid in (None, 123, ["discord-offline-v1"]):
+            with self.subTest(profile=invalid):
+                value = dict(self.valid_result(), qa_profile=invalid)
+                with self.assertRaisesRegex(ValueError, "profile is unsupported"):
+                    QATerminalResult.from_mapping(value)
+
     def test_failure_result_can_report_cleanup_failure(self):
         value = dict(
             self.valid_result(),
