@@ -61,6 +61,41 @@ class GitHubAtomicPublishTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             build_github_tree_entries("generated_projects/order_1_x", {"main.py": b"bytes"})
 
+    def test_rejects_mixed_filename_key_types_before_sorting(self):
+        with self.assertRaises(ValueError):
+            build_github_tree_entries(
+                "generated_projects/order_1_x",
+                {"main.py": "ok", 7: "not a path"},
+            )
+
+    def test_rejects_unicode_format_controls_and_invalid_surrogates(self):
+        for filename in ("main\u202e.py", "bad\ud800.py"):
+            with self.subTest(filename=repr(filename)):
+                with self.assertRaises(ValueError):
+                    build_github_tree_entries(
+                        "generated_projects/order_1_x", {filename: "bad"}
+                    )
+
+    def test_enforces_file_count_path_and_per_file_size_limits(self):
+        with self.assertRaisesRegex(ValueError, "забагато файлів"):
+            build_github_tree_entries(
+                "generated/order_1_x",
+                {f"file_{index}.py": "x" for index in range(501)},
+            )
+        with self.assertRaises(ValueError):
+            build_github_tree_entries(
+                "generated/order_1_x", {"a" * 1025: "x"}
+            )
+        with self.assertRaisesRegex(ValueError, "перевищує допустимий розмір"):
+            build_github_tree_entries(
+                "generated/order_1_x", {"main.py": "x" * (1024 * 1024 + 1)}
+            )
+
+    def test_enforces_total_project_size_limit(self):
+        files = {f"file_{index}.py": "x" * (1024 * 1024) for index in range(9)}
+        with self.assertRaisesRegex(ValueError, "Загальний розмір"):
+            build_github_tree_entries("generated/order_1_x", files)
+
     def test_rejects_invalid_project_root(self):
         with self.assertRaises(ValueError):
             build_github_tree_entries("../outside", {"main.py": "bad"})
