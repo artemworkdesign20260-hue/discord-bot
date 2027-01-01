@@ -170,11 +170,16 @@ committed state after the competing transactions settle. The cleanup-claim
 test specifically verifies the intended `FOR UPDATE SKIP LOCKED` behavior:
 the claim skips a currently locked live lease rather than waiting on it.
 
-One important lifecycle race remains untested: recording an execution outcome
-concurrently with the expired execution-lease sweeper/reclaimer. Add a live
-PostgreSQL test that holds and releases the relevant row locks in a controlled
-order, then asserts the final job state, execution lease fields, and outcome
-revision. The existing tests do not establish that race's behavior.
+The execution-outcome versus expired-lease quarantine race is now covered
+by `test_expired_execution_lease_quarantine_wins_over_concurrent_outcome`.
+The test expires the lease and runs the claim/quarantine function in one
+transaction while a second connection attempts to record an outcome. It
+confirms the outcome waits on the row lock, then returns false after the
+quarantine commits; the final job is `NEEDS_RECONCILIATION`, the execution
+lease identity is cleared, the revision is incremented once, and no outcome
+candidate is written. The PostgreSQL cleanup suite applies migrations E, G, F,
+and H in order to exercise both the job claim/quarantine and cleanup lifecycle
+functions.
 
 ## Implementation gates
 
