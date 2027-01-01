@@ -142,6 +142,7 @@ class SandboxBrokerJobApiMigrationTests(unittest.TestCase):
     def test_existing_function_acl_is_restricted_to_each_intended_role(self):
         self.assertIn("CREATE OR REPLACE preserves an existing function ACL", self.sql)
         self.assertIn("DO $acl_hardening$", self.sql)
+        self.assertIn("REVOKE ALL ON FUNCTION public.%I(%s) FROM %I CASCADE", self.sql)
         self.assertIn("pg_catalog.aclexplode", self.sql)
         self.assertIn("privilege.grantee NOT IN", self.sql)
         self.assertIn("function_record.proowner", self.sql)
