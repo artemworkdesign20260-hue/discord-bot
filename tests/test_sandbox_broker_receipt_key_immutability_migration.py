@@ -27,8 +27,9 @@ class SandboxBrokerReceiptKeyImmutabilityMigrationTests(unittest.TestCase):
         preflight = self.sql.split("DO $preflight$", 1)[1].split("$preflight$;", 1)[0]
         self.assertIn("rolname = CURRENT_USER AND rolsuper", preflight)
         self.assertIn("pg_catalog.pg_has_role(", preflight)
-        self.assertIn("'sandbox_broker_receipt_owner', 'MEMBER'", preflight)
-        self.assertIn("requires owner-role membership or a database superuser", preflight)
+        self.assertIn("'sandbox_broker_receipt_owner', 'USAGE'", preflight)
+        self.assertIn("rolname = 'sandbox_broker_receipt_owner'", preflight)
+        self.assertIn("requires effective owner-role privileges or a database superuser", preflight)
 
     def test_key_identity_and_material_are_immutable(self):
         body = self.sql.split("AS $guard_receipt_key$", 1)[1].split("$guard_receipt_key$;", 1)[0]
