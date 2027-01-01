@@ -20,15 +20,25 @@ MIGRATION = (
 class SandboxBrokerReceiptTrustPostgresTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.connection = await asyncpg.connect(DSN)
+        # Other PostgreSQL integration suites may provision the shared
+        # cluster roles first. Make role setup idempotent before checking whether
+        # this suite's receipt schema has already been installed.
+        for role in (
+            "sandbox_broker_api",
+            "sandbox_broker_worker",
+            "sandbox_broker_supervisor",
+        ):
+            await self.connection.execute(
+                f"DO $ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles "
+                f"WHERE rolname = '{role}') THEN CREATE ROLE {role} NOLOGIN; END IF; END $"
+            )
+
         exists = await self.connection.fetchval(
             "SELECT to_regclass('public.sandbox_broker_receipt_keys') IS NOT NULL"
         )
         if not exists:
-            await self.connection.execute("CREATE ROLE sandbox_broker_api NOLOGIN")
-            await self.connection.execute("CREATE ROLE sandbox_broker_worker NOLOGIN")
-            await self.connection.execute("CREATE ROLE sandbox_broker_supervisor NOLOGIN")
             await self.connection.execute(
-                "CREATE TABLE public.sandbox_broker_jobs (job_id TEXT PRIMARY KEY)"
+                "CREATE TABLE IF NOT EXISTS public.sandbox_broker_jobs (job_id TEXT PRIMARY KEY)"
             )
             await self.connection.execute(MIGRATION.read_text(encoding="utf-8"))
 
