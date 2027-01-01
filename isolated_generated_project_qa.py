@@ -88,6 +88,11 @@ def artifact_sha256(files: dict[str, str]) -> str:
         ):
             raise ValueError("Generated project artifact contains a file/directory conflict.")
         seen_paths.add(canonical_path)
+        # UTF-8 uses at least one byte per code point. Reject by character
+        # count before encoding so an oversized input cannot force a large
+        # temporary bytes allocation before the byte-size limit is checked.
+        if len(content) > MAX_ARTIFACT_FILE_BYTES:
+            raise ValueError("Generated project artifact contains an oversized file.")
         try:
             content_bytes = content.encode("utf-8")
         except UnicodeEncodeError as error:
