@@ -419,6 +419,7 @@ async def provision_tenant_neon_project(
                 await provisioner.wait_for_operations(
                     project_id=project.project_id,
                     operation_ids=operation_ids,
+                    ensure_live_lease=ensure_live_lease,
                 )
         except NeonProvisioningError:
             async with pool.acquire() as connection:
