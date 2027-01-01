@@ -63,20 +63,29 @@ allowed to record an outcome.
 
 ## Worker execution receipt
 
-The implemented v1 primitive expects exactly the following worker payload
-fields (plus a detached Ed25519 signature envelope):
+The implemented v1 primitive expects an exact, closed worker payload
+schema (plus a detached Ed25519 signature envelope):
 
-- protocol version and unique receipt ID;
-- job, tenant, attempt, worker, and lease revision;
-- artifact digest, QA profile, and runner image digest;
-- terminal status and individual test/health outcomes;
-- execution start and finish timestamps in UTC;
-- isolation profile identifier and runtime-reported isolation evidence;
-- signing key ID and detached signature over canonical bytes.
+- `version`, `issuer`, `key_id`, and `receipt_id`;
+- `job_id`, `tenant_id`, `attempt_count`, and `lease_revision`;
+- `artifact_sha256`, `qa_profile`, and `runner_image_digest`;
+- `issued_at` and `expires_at`, as integer Unix timestamps;
+- `status`, `checks_passed`, `health_check_passed`, and `test_report_sha256`.
+
+The current schema does not separately encode execution-start and
+execution-finish timestamps, a distinct isolation-profile identifier, or
+runtime isolation evidence. `issued_at`/`expires_at` bound receipt validity;
+they must not be described as a complete execution timeline. Isolation is
+currently asserted by the separately signed provider receipt through
+`isolation_status` and `isolation_attestation_sha256`, but the attestation
+format and provider-side verification remain unimplemented.
 
 The verifier uses Ed25519 via the pinned `cryptography` dependency so the
 Supervisor can verify with a trusted public key without giving the worker a
-shared signing secret. The dedicated-broker migration now defines
+shared signing secret. The current key registry binds each key to a purpose,
+issuer, key ID, validity window, and revocation state; it does not yet encode
+an approved QA-profile or runner-image allowlist. That policy must be enforced
+by a separately reviewed supervisor/image admission layer. The dedicated-broker migration now defines
 `sandbox_broker_receipt_keys` with purpose/issuer/key binding, validity
 windows, and revocation, and `PostgresReceiptTrustAdapters` performs lookup
 through a SECURITY DEFINER function. The migration deliberately provides no
