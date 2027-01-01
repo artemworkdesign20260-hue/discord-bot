@@ -422,27 +422,6 @@ BEGIN
     RAISE EXCEPTION
         'automated cleanup retry is disabled until authenticated provider reconciliation evidence is required'
         USING ERRCODE = '55000';
-
-    UPDATE public.sandbox_broker_jobs
-    SET cleanup_next_attempt_at = p_retry_at,
-        cleanup_manual_review_required =
-            (cleanup_attempt_count >= cleanup_attempt_limit),
-        cleanup_lease_owner = NULL,
-        cleanup_lease_token_hash = NULL,
-        cleanup_lease_expires_at = NULL,
-        cleanup_lease_deadline_at = NULL,
-        cleanup_last_error_code = p_error_code,
-        cleanup_revision = cleanup_revision + 1,
-        updated_at = clock_timestamp()
-    WHERE job_id = p_job_id
-      AND state = 'CLEANUP_PENDING'
-      AND cleanup_lease_owner = p_supervisor_id
-      AND cleanup_lease_token_hash = p_lease_token_hash
-      AND cleanup_revision = p_expected_cleanup_revision
-      AND cleanup_lease_expires_at > clock_timestamp()
-      AND cleanup_lease_deadline_at > clock_timestamp();
-
-    RETURN FOUND;
 END;
 $schedule_cleanup_retry$;
 
