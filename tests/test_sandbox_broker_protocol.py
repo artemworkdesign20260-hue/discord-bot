@@ -27,9 +27,26 @@ class SandboxBrokerProtocolTests(unittest.TestCase):
             QAJobSubmission.from_mapping(value)
 
     def test_submission_rejects_mutable_or_remote_artifact_reference(self):
-        value = dict(self.submission, artifact_ref="https://example.invalid/artifact.zip")
-        with self.assertRaisesRegex(ValueError, "immutable digest"):
-            QAJobSubmission.from_mapping(value)
+        for artifact_ref in (
+            "https://example.invalid/artifact.zip",
+            None,
+            123,
+            ["sha256:" + self.digest],
+        ):
+            with self.subTest(artifact_ref=artifact_ref):
+                value = dict(self.submission, artifact_ref=artifact_ref)
+                with self.assertRaisesRegex(ValueError, "immutable digest"):
+                    QAJobSubmission.from_mapping(value)
+
+    def test_submission_rejects_non_string_platform_and_profile(self):
+        for field, invalid in (
+            ("platform", 123),
+            ("qa_profile", ["discord-offline-v1"]),
+        ):
+            with self.subTest(field=field):
+                value = dict(self.submission, **{field: invalid})
+                with self.assertRaisesRegex(ValueError, "platform or profile"):
+                    QAJobSubmission.from_mapping(value)
 
     def test_submission_rejects_boolean_deadline(self):
         value = dict(self.submission, deadline_seconds=True)
