@@ -187,5 +187,9 @@ class SandboxBrokerJobApiMigrationTests(unittest.TestCase):
             self.assertNotIn(forbidden.lower(), self.sql.lower())
 
 
+    def test_worker_role_is_explicitly_nologin(self):
+        self.assertIn("rolname = 'sandbox_broker_worker' AND rolcanlogin", self.sql)
+        self.assertIn("worker role must be NOLOGIN", self.sql)
+
 if __name__ == "__main__":
     unittest.main()
