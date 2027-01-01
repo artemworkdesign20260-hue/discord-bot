@@ -247,16 +247,19 @@ class SandboxBrokerCleanupPostgresTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_expired_execution_lease_quarantine_wins_over_concurrent_outcome(self):
         job_id, artifact_sha256, token = await self.create_running_execution_job()
-        await self.connection.execute(
-            """
-            UPDATE public.sandbox_broker_jobs
-            SET lease_expires_at = clock_timestamp() - interval '1 second'
-            WHERE job_id = $1
-            """,
-            job_id,
-        )
-
         async with self.connection.transaction():
+            # Expire the lease inside the same uncommitted transaction that
+            # runs the sweeper. The competing outcome sees the previously
+            # committed live tuple, waits on this row lock, then rechecks the
+            # quarantined tuple after commit.
+            await self.connection.execute(
+                """
+                UPDATE public.sandbox_broker_jobs
+                SET lease_expires_at = clock_timestamp() - interval '1 second'
+                WHERE job_id = $1
+                """,
+                job_id,
+            )
             await self.connection.fetchval(
                 "SELECT public.sandbox_broker_claim_job('supervisor-sweeper-test', $1, 60)",
                 "9" * 64,
