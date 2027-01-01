@@ -1,7 +1,7 @@
 import hashlib
 import unittest
 
-from sandbox_broker_supervisor import PostgresBrokerSupervisor
+from sandbox_broker_supervisor import BrokerLease, PostgresBrokerSupervisor
 
 
 class FakeSupervisorPool:
@@ -109,11 +109,20 @@ class PostgresBrokerSupervisorTests(unittest.IsolatedAsyncioTestCase):
         pool = FakeSupervisorPool()
         supervisor = PostgresBrokerSupervisor(pool=pool, supervisor_id="supervisor-a")
         pool.result = 1
-        lease = type("LeaseStub", (), {
-            "job_id": "job-broker-001",
-            "_lease_token": "T" * 48,
-        })()
-        with self.assertRaises(ValueError):
+        lease = BrokerLease(
+            job_id="job-broker-001",
+            tenant_id="tenant-alpha-01",
+            artifact_ref="sha256:" + "a" * 64,
+            artifact_sha256="a" * 64,
+            platform="Discord",
+            qa_profile="discord-offline-v1",
+            attempt_count=1,
+            revision=1,
+            deadline_at="deadline",
+            lease_expires_at="expiry",
+            _lease_token="T" * 48,
+        )
+        with self.assertRaises(RuntimeError):
             await supervisor.heartbeat(lease)
 
     async def test_invalid_supervisor_identity_rejected(self):
