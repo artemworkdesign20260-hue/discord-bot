@@ -243,6 +243,71 @@ class SandboxBrokerWorkerAssignmentPostgresTests(unittest.IsolatedAsyncioTestCas
         self.assertEqual(history[0]["worker_id"], assigned["assigned_worker_id"])
         self.assertEqual(history[0]["attempt_count"], 1)
 
+
+    async def test_concurrent_image_revocation_waits_for_assignment_transaction(self):
+        job_id = await self.create_job()
+        worker_id = "worker-" + secrets.token_hex(8)
+        other = await asyncpg.connect(DSN)
+        revoke_task = None
+        try:
+            async with self.connection.transaction():
+                self.assertIs(await self.assign(job_id, worker_id), True)
+                revoke_pid = await other.fetchval("SELECT pg_backend_pid()")
+                revoke_task = asyncio.create_task(
+                    other.execute(
+                        """
+                        UPDATE public.sandbox_broker_runner_image_allowlist
+                        SET revoked_at = clock_timestamp()
+                        WHERE platform = 'Discord'
+                          AND qa_profile = 'discord-offline-v1'
+                          AND image_digest = $1
+                        """,
+                        self.image_digest,
+                    )
+                )
+                for _ in range(100):
+                    blocked = await self.connection.fetchval(
+                        """
+                        SELECT wait_event_type = 'Lock'
+                        FROM pg_catalog.pg_stat_activity
+                        WHERE pid = $1
+                        """,
+                        revoke_pid,
+                    )
+                    if blocked:
+                        break
+                    await asyncio.sleep(0.05)
+                else:
+                    self.fail("image revocation did not wait for assignment row lock")
+                self.assertFalse(revoke_task.done())
+            await asyncio.wait_for(revoke_task, timeout=5)
+            assignment = await self.connection.fetchrow(
+                """
+                SELECT assigned_worker_id, assigned_attempt_count
+                FROM public.sandbox_broker_jobs
+                WHERE job_id = $1
+                """,
+                job_id,
+            )
+            self.assertEqual(assignment["assigned_worker_id"], worker_id)
+            self.assertEqual(assignment["assigned_attempt_count"], 1)
+            revoked = await other.fetchval(
+                """
+                SELECT revoked_at IS NOT NULL
+                FROM public.sandbox_broker_runner_image_allowlist
+                WHERE platform = 'Discord'
+                  AND qa_profile = 'discord-offline-v1'
+                  AND image_digest = $1
+                """,
+                self.image_digest,
+            )
+            self.assertIs(revoked, True)
+        finally:
+            if revoke_task is not None and not revoke_task.done():
+                revoke_task.cancel()
+                await asyncio.gather(revoke_task, return_exceptions=True)
+            await other.close()
+
     async def test_unapproved_or_revoked_runner_image_is_rejected(self):
         unapproved_job = await self.create_job()
         with self.assertRaises(asyncpg.CheckViolationError):
