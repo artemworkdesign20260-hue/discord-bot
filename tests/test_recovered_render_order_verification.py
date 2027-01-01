@@ -16,6 +16,7 @@ class FakeOrder:
     render_service_id: str | None = None
     deployment_url: str | None = None
     status: str = "DEPLOYMENT_RECOVERED"
+    task: str = "Create a Discord bot"
 
 
 class FakeThread:
@@ -141,6 +142,7 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
             "wait_for_generated_service_ready": wait_ready,
             "notify_order_progress": notify,
             "completed_message": lambda order: f"completed {order.order_id}",
+            "is_bot2_project": lambda task: "bot 2" in task.lower(),
         }
         function = load_verification_function(namespace)
         return function, pool, bot, readiness_calls, notifications
@@ -192,6 +194,17 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("status = 'DEPLOYMENT_RECOVERED'", pool.connection.executed[0][0])
         self.assertEqual(pool.connection.executed[0][1], 3001)
         self.assertEqual(notifications, ["completed 3001"])
+
+    async def test_recovered_bot2_uses_health_endpoint(self):
+        row = valid_row()
+        row["payload"]["task"] = "Create Bot 2"
+        function, _pool, _bot, calls, _notifications = self.make_namespace(
+            [row], readiness=True
+        )
+
+        await function()
+
+        self.assertEqual(calls[0][1]["health_path"], "/health")
 
     async def test_does_not_complete_if_order_status_changed_concurrently(self):
         function, pool, _bot, _calls, notifications = self.make_namespace(
