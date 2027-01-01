@@ -8,6 +8,7 @@ DECLARE
     required_column RECORD;
     actual_type TEXT;
     actual_not_null BOOLEAN;
+    actual_attnum SMALLINT;
     job_id_attnum SMALLINT;
     attempt_count_attnum SMALLINT;
     worker_id_attnum SMALLINT;
@@ -45,7 +46,7 @@ BEGIN
         SELECT pg_catalog.format_type(attribute.atttypid, attribute.atttypmod),
                attribute.attnotnull,
                attribute.attnum
-        INTO actual_type, actual_not_null, required_column.attnum
+        INTO actual_type, actual_not_null, actual_attnum
         FROM pg_catalog.pg_attribute attribute
         WHERE attribute.attrelid = history_table_oid
           AND attribute.attname = required_column.column_name
@@ -59,11 +60,11 @@ BEGIN
         END IF;
 
         IF required_column.column_name = 'job_id' THEN
-            job_id_attnum := required_column.attnum;
+            job_id_attnum := actual_attnum;
         ELSIF required_column.column_name = 'attempt_count' THEN
-            attempt_count_attnum := required_column.attnum;
+            attempt_count_attnum := actual_attnum;
         ELSIF required_column.column_name = 'worker_id' THEN
-            worker_id_attnum := required_column.attnum;
+            worker_id_attnum := actual_attnum;
         END IF;
     END LOOP;
 
