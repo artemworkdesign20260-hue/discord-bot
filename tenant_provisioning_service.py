@@ -248,6 +248,7 @@ async def provision_tenant_runtime_credentials(
         project_id=project_id,
         branch_id=branch_id,
         role_name=runtime_role_name,
+        expected_hostname=owner_hostname,
         persist_operation_ids=persist_operation_ids,
         mark_reset_intent=mark_reset_intent,
         resume_operation_ids=tuple(persisted_credential_ids),
