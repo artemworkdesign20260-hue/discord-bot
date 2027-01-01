@@ -68,8 +68,13 @@ def artifact_sha256(files: dict[str, str]) -> str:
         ):
             raise ValueError("Generated project artifact contains a file/directory conflict.")
         seen_paths.add(canonical_path)
-        path_bytes = path.encode("utf-8")
-        content_bytes = content.encode("utf-8")
+        try:
+            path_bytes = path.encode("utf-8")
+            content_bytes = content.encode("utf-8")
+        except UnicodeEncodeError as error:
+            raise ValueError(
+                "Generated project artifact contains invalid Unicode text."
+            ) from error
         digest.update(len(path_bytes).to_bytes(8, "big"))
         digest.update(path_bytes)
         digest.update(len(content_bytes).to_bytes(8, "big"))
