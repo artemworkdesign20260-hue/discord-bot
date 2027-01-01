@@ -333,6 +333,54 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
                     )
                 self.assertEqual(session.calls, [])
 
+    async def test_rejects_malformed_or_ambiguous_request_headers_before_api_calls(self):
+        from github_atomic_publish import publish_files_atomically
+
+        invalid_headers = (
+            {"Authorization": "Bearer test\\r\\nX-Evil: yes"},
+            {"Authorization": "Bearer test", "authorization": "Bearer other"},
+            {"Authorization": "токен"},
+            {"Authorization": "x" * 8193},
+        )
+        for headers in invalid_headers:
+            with self.subTest(headers=repr(headers)[:80]):
+                session = FakeSession([])
+                with self.assertRaises(ValueError):
+                    await publish_files_atomically(
+                        session, "https://api.github.com", headers,
+                        "owner/repo", "main", "generated/order_1",
+                        {"main.py": "print('ok')"}, "safe commit",
+                    )
+                self.assertEqual(session.calls, [])
+
+    async def test_snapshots_request_headers_before_first_network_await(self):
+        from github_atomic_publish import publish_files_atomically
+
+        headers = {"Authorization": "Bearer original"}
+        class MutatingSession(FakeSession):
+            def _request(inner_self, method, url, **kwargs):
+                if not inner_self.calls:
+                    headers["Authorization"] = "Bearer mutated"
+                return super(MutatingSession, inner_self)._request(method, url, **kwargs)
+
+        session = MutatingSession([
+            FakeResponse(200, {"object": {"sha": "base123"}}),
+            FakeResponse(200, {"tree": {"sha": "treebase"}}),
+            FakeResponse(201, {"sha": "tree-new"}),
+            FakeResponse(201, {"sha": "commit-new"}),
+            FakeResponse(200, {"ref": "refs/heads/main"}),
+        ])
+        await publish_files_atomically(
+            session, "https://api.github.com", headers,
+            "owner/repo", "main", "generated/order_1",
+            {"main.py": "print('ok')"}, "safe commit",
+        )
+        self.assertEqual(headers["Authorization"], "Bearer mutated")
+        self.assertTrue(all(
+            call[2]["headers"]["Authorization"] == "Bearer original"
+            for call in session.calls
+        ))
+
     async def test_publishes_all_files_in_one_tree_and_one_commit(self):
         from github_atomic_publish import publish_files_atomically
 
