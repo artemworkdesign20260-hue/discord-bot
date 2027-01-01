@@ -103,15 +103,19 @@ BEGIN
            OR NEW.platform IS DISTINCT FROM OLD.platform
            OR NEW.qa_profile IS DISTINCT FROM OLD.qa_profile
        ) THEN
-        IF NOT EXISTS (
-            SELECT 1
-            FROM public.sandbox_broker_runner_image_allowlist AS approved
-            WHERE approved.platform = NEW.platform
-              AND approved.qa_profile = NEW.qa_profile
-              AND approved.image_digest = NEW.runner_image_digest
-              AND approved.approved_at <= clock_timestamp()
-              AND approved.revoked_at IS NULL
-        ) THEN
+        -- Serialize assignment against operator revocation. A concurrent
+        -- revoke either commits first (and this check fails) or waits until
+        -- this assignment transaction commits; it cannot slip between the
+        -- allowlist check and the assignment write.
+        PERFORM 1
+        FROM public.sandbox_broker_runner_image_allowlist AS approved
+        WHERE approved.platform = NEW.platform
+          AND approved.qa_profile = NEW.qa_profile
+          AND approved.image_digest = NEW.runner_image_digest
+          AND approved.approved_at <= clock_timestamp()
+          AND approved.revoked_at IS NULL
+        FOR SHARE;
+        IF NOT FOUND THEN
             RAISE EXCEPTION 'runner image digest is not approved for this platform and QA profile'
                 USING ERRCODE = '23514';
         END IF;
