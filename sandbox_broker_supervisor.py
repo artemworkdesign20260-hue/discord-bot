@@ -31,6 +31,8 @@ def _valid_lease_times(deadline_at: object, lease_expires_at: object) -> bool:
 
 
 _SAFE_SUPERVISOR = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
+_SAFE_WORKER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$")
+_RUNNER_IMAGE_DIGEST = re.compile(r"^[0-9a-f]{64}$")
 
 
 class SupervisorDatabasePool(Protocol):
@@ -127,6 +129,63 @@ class PostgresBrokerSupervisor:
             lease_expires_at=row["lease_expires_at"],
             _lease_token=token,
         )
+
+    async def assign_worker(
+        self,
+        lease: BrokerLease,
+        *,
+        worker_id: str,
+        runner_image_digest: str,
+    ) -> bool:
+        """Bind one immutable worker/image identity to the current live lease.
+
+        A True result means the assignment was persisted. It does not launch a
+        worker or prove that the selected image is available or isolated.
+        """
+        if not isinstance(lease, BrokerLease):
+            raise ValueError("Broker lease is invalid.")
+        digest = lease.artifact_sha256
+        if (
+            lease.supervisor_id != self._supervisor_id
+            or not isinstance(lease.job_id, str)
+            or not _JOB_ID.fullmatch(lease.job_id)
+            or not isinstance(lease.tenant_id, str)
+            or not _TENANT_ID.fullmatch(lease.tenant_id)
+            or not isinstance(digest, str)
+            or not _SHA256.fullmatch(digest)
+            or lease.artifact_ref != "sha256:" + digest
+            or lease.platform != "Discord"
+            or lease.qa_profile != "discord-offline-v1"
+            or type(lease.attempt_count) is not int
+            or lease.attempt_count < 1
+            or type(lease.revision) is not int
+            or lease.revision < 1
+            or not _valid_lease_times(lease.deadline_at, lease.lease_expires_at)
+            or not isinstance(lease._lease_token, str)
+            or len(lease._lease_token) < 32
+            or not isinstance(worker_id, str)
+            or not _SAFE_WORKER.fullmatch(worker_id)
+            or not isinstance(runner_image_digest, str)
+            or not _RUNNER_IMAGE_DIGEST.fullmatch(runner_image_digest)
+        ):
+            raise ValueError("Broker worker assignment identity is invalid.")
+        try:
+            token_bytes = lease._lease_token.encode("ascii")
+        except UnicodeEncodeError as exc:
+            raise ValueError("Broker worker assignment identity is invalid.") from exc
+        token_hash = hashlib.sha256(token_bytes).hexdigest()
+        result = await self._pool.fetchval(
+            "SELECT public.sandbox_broker_assign_worker($1, $2, $3, $4, $5, $6)",
+            lease.job_id,
+            self._supervisor_id,
+            token_hash,
+            lease.revision,
+            worker_id,
+            runner_image_digest,
+        )
+        if type(result) is not bool:
+            raise RuntimeError("Broker worker assignment function returned an invalid result.")
+        return result
 
     async def heartbeat(self, lease: BrokerLease) -> bool:
         if not isinstance(lease, BrokerLease):
