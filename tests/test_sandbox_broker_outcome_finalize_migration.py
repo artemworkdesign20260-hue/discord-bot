@@ -146,5 +146,11 @@ class SandboxBrokerOutcomeFinalizeMigrationTests(unittest.TestCase):
             self.assertNotIn(forbidden.lower(), self.sql.lower())
 
 
+    def test_worker_role_is_required_and_nologin(self):
+        preflight = self.sql.split("DO $preflight$", 1)[1].split("$preflight$;", 1)[0]
+        self.assertIn("rolname = 'sandbox_broker_worker'", preflight)
+        self.assertIn("rolname = 'sandbox_broker_worker' AND rolcanlogin", preflight)
+        self.assertIn("worker role must be NOLOGIN", preflight)
+
 if __name__ == "__main__":
     unittest.main()
