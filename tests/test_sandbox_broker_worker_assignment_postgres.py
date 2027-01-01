@@ -281,6 +281,54 @@ class SandboxBrokerWorkerAssignmentPostgresTests(unittest.IsolatedAsyncioTestCas
         finally:
             await self.connection.execute("RESET ROLE")
 
+    async def test_launch_authorization_function_acl_is_supervisor_only(self):
+        privileges = await self.connection.fetchrow(
+            """
+            SELECT
+                has_function_privilege(
+                    'sandbox_broker_supervisor',
+                    'public.sandbox_broker_worker_launch_is_authorized(text,text,text,bigint,integer,text,text,text,text)',
+                    'EXECUTE'
+                ) AS supervisor_can_execute,
+                has_function_privilege(
+                    'sandbox_broker_api',
+                    'public.sandbox_broker_worker_launch_is_authorized(text,text,text,bigint,integer,text,text,text,text)',
+                    'EXECUTE'
+                ) AS api_can_execute,
+                has_function_privilege(
+                    'sandbox_broker_worker',
+                    'public.sandbox_broker_worker_launch_is_authorized(text,text,text,bigint,integer,text,text,text,text)',
+                    'EXECUTE'
+                ) AS worker_can_execute,
+                EXISTS (
+                    SELECT 1
+                    FROM pg_catalog.pg_proc procedure
+                    CROSS JOIN LATERAL pg_catalog.aclexplode(
+                        COALESCE(
+                            procedure.proacl,
+                            pg_catalog.acldefault('f', procedure.proowner)
+                        )
+                    ) privilege
+                    WHERE procedure.oid = to_regprocedure(
+                        'public.sandbox_broker_worker_launch_is_authorized(text,text,text,bigint,integer,text,text,text,text)'
+                    )
+                      AND (
+                          privilege.grantee = 0
+                          OR privilege.grantee NOT IN (
+                              procedure.proowner,
+                              (SELECT oid FROM pg_catalog.pg_roles
+                               WHERE rolname = 'sandbox_broker_supervisor')
+                          )
+                          OR privilege.is_grantable
+                      )
+                ) AS has_unexpected_grants
+            """
+        )
+        self.assertIs(privileges["supervisor_can_execute"], True)
+        self.assertIs(privileges["api_can_execute"], False)
+        self.assertIs(privileges["worker_can_execute"], False)
+        self.assertIs(privileges["has_unexpected_grants"], False)
+
     async def test_worker_identity_cannot_be_reused_across_jobs(self):
         first_job = await self.create_job()
         second_job = await self.create_job()
