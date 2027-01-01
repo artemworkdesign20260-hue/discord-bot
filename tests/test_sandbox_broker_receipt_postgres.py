@@ -74,6 +74,15 @@ class PostgresReceiptTrustAdapterTests(unittest.IsolatedAsyncioTestCase):
             await adapter.consume_many((("unknown", "issuer", "key-id", "receiptId_123456789012"), self.entries[1]), expires_at=2_000_000_100, now=2_000_000_000)
         self.assertEqual(pool.calls, [])
 
+    async def test_unhashable_purpose_is_rejected_without_database_call(self):
+        pool = FakeReceiptPool()
+        adapter = PostgresReceiptTrustAdapters(pool=pool)
+        self.assertIsNone(await adapter.lookup_public_key("issuer", "key-id", []))
+        invalid = (([], "issuer", "key-id", "receiptNonce_123456789012"), self.entries[1])
+        with self.assertRaises(ValueError):
+            await adapter.consume_many(invalid, expires_at=2_000_000_100, now=2_000_000_000)
+        self.assertEqual(pool.calls, [])
+
     async def test_database_outage_is_reported_without_fallback(self):
         adapter = PostgresReceiptTrustAdapters(pool=FakeReceiptPool(error=OSError("offline")))
         with self.assertRaisesRegex(RuntimeError, "unavailable"):
