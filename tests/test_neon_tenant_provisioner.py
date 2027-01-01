@@ -313,7 +313,7 @@ class NeonTenantProjectProvisionerTests(unittest.IsolatedAsyncioTestCase):
 
         async def lost_lease():
             lease_calls.append(True)
-            return False
+            return len(lease_calls) == 1
 
         with self.assertRaises(NeonProvisioningReconciliationRequired):
             await provisioner(fake).provision_project(
@@ -324,7 +324,7 @@ class NeonTenantProjectProvisionerTests(unittest.IsolatedAsyncioTestCase):
                 ensure_live_lease=lost_lease,
             )
         self.assertEqual(len(intent_calls), 1)
-        self.assertEqual(len(lease_calls), 1)
+        self.assertEqual(len(lease_calls), 2)
         self.assertFalse(any(call["method"] == "POST" for call in fake.calls))
 
     async def test_project_creation_is_blocked_without_ledger_intent(self):
