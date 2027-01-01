@@ -4,7 +4,7 @@ All generated files are written into one tree and one commit. The branch ref is
 updated only after GitHub has accepted the complete commit.
 """
 from pathlib import PurePosixPath
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 import re
 import unicodedata
 
@@ -231,7 +231,31 @@ async def publish_files_atomically(
         raise ValueError("Ізольована публікація потребує create_branch_if_missing=True.")
     if not isinstance(commit_message, str) or not commit_message.strip() or len(commit_message) > 500:
         raise ValueError("Некоректне або надто довге повідомлення коміту.")
+    if any(unicodedata.category(character) in {"Cc", "Cf"} for character in commit_message):
+        raise ValueError("Повідомлення коміту містить керівні символи.")
+    if not isinstance(repo, str) or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
+        raise ValueError("Некоректний шлях репозиторію GitHub.")
+    if not isinstance(api_url, str) or not api_url.strip():
+        raise ValueError("GitHub API URL порожній або некоректний.")
+    try:
+        api_parts = urlsplit(api_url)
+        api_host = api_parts.hostname
+        _ = api_parts.port
+    except ValueError as error:
+        raise ValueError("GitHub API URL некоректний.") from error
+    if (
+        api_parts.scheme != "https"
+        or not api_host
+        or api_parts.username is not None
+        or api_parts.password is not None
+        or api_parts.query
+        or api_parts.fragment
+        or any(unicodedata.category(character) in {"Cc", "Cf"} for character in api_url)
+        or any(part in {".", ".."} for part in api_parts.path.split("/"))
+    ):
+        raise ValueError("GitHub API URL має використовувати безпечну HTTPS адресу.")
 
+    api_url = api_url.rstrip("/")
     entries = build_github_tree_entries(root_dir, files)
     branch = validate_git_branch_name(branch)
     branch_ref = quote(branch, safe="/")
