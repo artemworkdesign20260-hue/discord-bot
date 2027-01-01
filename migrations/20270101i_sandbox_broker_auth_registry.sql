@@ -13,8 +13,8 @@ BEGIN
             'sandbox_broker_api', 'sandbox_broker_worker', 'sandbox_broker_supervisor'
         ]) AS required(role_name)
         WHERE NOT EXISTS (
-            SELECT 1 FROM pg_catalog.pg_roles role
-            WHERE role.rolname = required.role_name
+            SELECT 1 FROM pg_catalog.pg_roles AS runtime_role
+            WHERE runtime_role.rolname = required.role_name
         )
     ) THEN
         RAISE EXCEPTION 'dedicated broker runtime roles must exist';
@@ -22,14 +22,19 @@ BEGIN
     IF EXISTS (
         SELECT 1 FROM pg_catalog.pg_roles
         WHERE rolname IN ('sandbox_broker_api', 'sandbox_broker_worker', 'sandbox_broker_supervisor')
-          AND (rolsuper OR rolcreatedb OR rolcreaterole OR rolbypassrls OR rolreplication OR rolcanlogin AND rolname = 'sandbox_broker_worker')
+          AND (
+              rolsuper OR rolcreatedb OR rolcreaterole OR rolbypassrls
+              OR rolreplication
+              OR (rolcanlogin AND rolname = 'sandbox_broker_worker')
+          )
     ) THEN
         RAISE EXCEPTION 'broker roles have unsafe attributes';
     END IF;
     IF EXISTS (
         SELECT 1 FROM pg_catalog.pg_auth_members membership
-        JOIN pg_catalog.pg_roles role ON role.oid IN (membership.roleid, membership.member)
-        WHERE role.rolname IN ('sandbox_broker_api', 'sandbox_broker_worker', 'sandbox_broker_supervisor')
+        JOIN pg_catalog.pg_roles AS member_role
+          ON member_role.oid IN (membership.roleid, membership.member)
+        WHERE member_role.rolname IN ('sandbox_broker_api', 'sandbox_broker_worker', 'sandbox_broker_supervisor')
     ) THEN
         RAISE EXCEPTION 'broker runtime roles must not participate in role memberships';
     END IF;
