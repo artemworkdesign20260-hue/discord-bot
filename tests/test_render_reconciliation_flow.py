@@ -229,5 +229,30 @@ class RenderReconciliationFlowTests(unittest.TestCase):
         self.assertEqual(len(session.calls), 1)
 
 
+    def test_recovered_bot2_uses_health_endpoint_during_readiness_verification(self):
+        source_path = Path(__file__).resolve().parents[1] / "main.py"
+        tree = ast.parse(source_path.read_text(encoding="utf-8"))
+        function = next(
+            node for node in tree.body
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "verify_recovered_render_orders"
+        )
+        readiness_call = next(
+            node for node in ast.walk(function)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "wait_for_generated_service_ready"
+        )
+        keywords = {item.arg: item.value for item in readiness_call.keywords}
+        self.assertIn("health_path", keywords)
+        health_path = keywords["health_path"]
+        self.assertIsInstance(health_path, ast.IfExp)
+        self.assertIsInstance(health_path.test, ast.Call)
+        self.assertIsInstance(health_path.test.func, ast.Name)
+        self.assertEqual(health_path.test.func.id, "is_bot2_project")
+        self.assertEqual(health_path.body.value, "/health")
+        self.assertEqual(health_path.orelse.value, "/")
+
+
 if __name__ == "__main__":
     unittest.main()
