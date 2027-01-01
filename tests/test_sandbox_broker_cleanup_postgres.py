@@ -243,6 +243,49 @@ class SandboxBrokerCleanupPostgresTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(state, "RUNNING")
         self.assertEqual(revision, 1)
 
+    async def test_concurrent_cleanup_claim_assigns_one_lease_per_job(self):
+        job_id, artifact_sha256, execution_token = (
+            await self.create_running_execution_job()
+        )
+        self.assertTrue(
+            await self.record_outcome(
+                self.connection, job_id, artifact_sha256, execution_token
+            )
+        )
+        other = await asyncpg.connect(DSN, database=self.database)
+        try:
+            async with self.connection.transaction():
+                first_raw = await self.claim_cleanup(self.connection)
+                self.assertIsNotNone(first_raw)
+                first = (
+                    json.loads(first_raw)
+                    if isinstance(first_raw, str)
+                    else first_raw
+                )
+                self.assertEqual(first["job_id"], job_id)
+
+                # The first claim holds the selected row lock until commit.
+                # A concurrent claimant must skip it rather than issue a
+                # second cleanup lease for the same resource.
+                second = await self.claim_cleanup(other)
+                self.assertIsNone(second)
+
+            row = await self.connection.fetchrow(
+                """
+                SELECT state, cleanup_attempt_count, cleanup_lease_owner,
+                       cleanup_revision
+                FROM public.sandbox_broker_jobs
+                WHERE job_id = $1
+                """,
+                job_id,
+            )
+            self.assertEqual(row["state"], "CLEANUP_PENDING")
+            self.assertEqual(row["cleanup_attempt_count"], 1)
+            self.assertEqual(row["cleanup_lease_owner"], "supervisor-claim-test")
+            self.assertEqual(row["cleanup_revision"], 2)
+        finally:
+            await other.close()
+
     async def test_duplicate_concurrent_execution_outcome_only_transitions_once(self):
         job_id, artifact_sha256, token = await self.create_running_execution_job()
         other = await asyncpg.connect(DSN, database=self.database)
