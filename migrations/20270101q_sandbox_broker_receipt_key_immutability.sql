@@ -15,6 +15,20 @@ BEGIN
        ) THEN
         RAISE EXCEPTION 'dedicated receipt trust registry and owner role are required';
     END IF;
+
+    -- The prior registry migration deliberately removes its temporary
+    -- owner-role membership from CURRENT_USER. A later migration must run as
+    -- the table owner, a member of that owner role, or a database superuser;
+    -- otherwise CREATE TRIGGER would fail after partial DDL on some hosts.
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_catalog.pg_roles
+        WHERE rolname = CURRENT_USER AND rolsuper
+    ) AND NOT pg_catalog.pg_has_role(
+        CURRENT_USER, 'sandbox_broker_receipt_owner', 'MEMBER'
+    ) THEN
+        RAISE EXCEPTION
+            'receipt key immutability migration requires owner-role membership or a database superuser';
+    END IF;
 END;
 $preflight$;
 
