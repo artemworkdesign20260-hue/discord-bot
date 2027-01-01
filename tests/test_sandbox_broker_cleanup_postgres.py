@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 import secrets
 import unittest
@@ -130,11 +131,12 @@ class SandboxBrokerCleanupPostgresTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertTrue(recorded)
         cleanup_token = "f" * 64
-        claimed = await self.connection.fetchval(
+        claimed_raw = await self.connection.fetchval(
             "SELECT public.sandbox_broker_claim_cleanup('supervisor-cleanup-test', $1, 60)",
             cleanup_token,
         )
-        self.assertIsNotNone(claimed)
+        self.assertIsNotNone(claimed_raw)
+        claimed = json.loads(claimed_raw) if isinstance(claimed_raw, str) else claimed_raw
         self.assertEqual(claimed["job_id"], job_id)
         return job_id, claimed["cleanup_revision"], cleanup_token
 
