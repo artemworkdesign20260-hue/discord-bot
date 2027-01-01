@@ -42,6 +42,17 @@ class IsolatedGeneratedProjectQATests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(ValueError):
                     artifact_sha256(files)
 
+    def test_oversized_content_is_rejected_before_utf8_encoding(self):
+        from isolated_generated_project_qa import MAX_ARTIFACT_FILE_BYTES
+
+        class OversizedWithoutEncoding(str):
+            def encode(self, *args, **kwargs):
+                raise AssertionError("oversized content must be rejected before encoding")
+
+        content = OversizedWithoutEncoding("x" * (MAX_ARTIFACT_FILE_BYTES + 1))
+        with self.assertRaisesRegex(ValueError, "oversized file"):
+            artifact_sha256({"large.bin": content})
+
     def test_rejects_artifacts_exceeding_resource_limits(self):
         from isolated_generated_project_qa import (
             MAX_ARTIFACT_FILES,
