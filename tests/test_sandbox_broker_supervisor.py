@@ -1,5 +1,11 @@
 import hashlib
 import unittest
+from datetime import datetime, timedelta, timezone
+
+
+NOW = datetime.now(timezone.utc)
+DEADLINE = NOW + timedelta(minutes=10)
+EXPIRY = NOW + timedelta(minutes=1)
 
 from sandbox_broker_supervisor import BrokerLease, PostgresBrokerSupervisor
 
@@ -30,8 +36,8 @@ class PostgresBrokerSupervisorTests(unittest.IsolatedAsyncioTestCase):
             "qa_profile": "discord-offline-v1",
             "attempt_count": 1,
             "revision": 7,
-            "deadline_at": "deadline",
-            "lease_expires_at": "expiry",
+            "deadline_at": DEADLINE,
+            "lease_expires_at": EXPIRY,
         }
         lease = await supervisor.claim_one()
         self.assertEqual(lease.job_id, "job-broker-001")
