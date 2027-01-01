@@ -61,11 +61,27 @@ class SandboxBrokerReceiptTrustPostgresTests(unittest.IsolatedAsyncioTestCase):
         if not guard_exists:
             await self.connection.execute(KEY_GUARD_MIGRATION.read_text(encoding="utf-8"))
 
-        # Test fixture reset runs with the ephemeral database owner; the
-        # runtime trigger still rejects ordinary row-level DELETE operations.
+        # Only the ephemeral test database owner disables the append-only
+        # trigger for fixture reset. Production code has no such path.
+        await self.connection.execute(
+            "ALTER TABLE public.sandbox_broker_receipt_keys "
+            "DISABLE TRIGGER sandbox_broker_receipt_keys_immutable"
+        )
+        await self.connection.execute(
+            "ALTER TABLE public.sandbox_broker_receipt_keys "
+            "DISABLE TRIGGER sandbox_broker_receipt_keys_no_truncate"
+        )
         await self.connection.execute(
             "TRUNCATE TABLE public.sandbox_broker_receipt_nonces, "
             "public.sandbox_broker_receipt_keys"
+        )
+        await self.connection.execute(
+            "ALTER TABLE public.sandbox_broker_receipt_keys "
+            "ENABLE TRIGGER sandbox_broker_receipt_keys_immutable"
+        )
+        await self.connection.execute(
+            "ALTER TABLE public.sandbox_broker_receipt_keys "
+            "ENABLE TRIGGER sandbox_broker_receipt_keys_no_truncate"
         )
         now = datetime.now(timezone.utc)
         self.valid_until = now + timedelta(minutes=10)
@@ -160,6 +176,11 @@ class SandboxBrokerReceiptTrustPostgresTests(unittest.IsolatedAsyncioTestCase):
                   AND issuer = 'worker-attempt-0002'
                   AND key_id = 'worker-key-01'
                 """
+            )
+
+        with self.assertRaises(asyncpg.ObjectNotInPrerequisiteStateError):
+            await self.connection.execute(
+                "TRUNCATE TABLE public.sandbox_broker_receipt_keys"
             )
 
         # Rotation is represented by a new key identity, never by replacing
