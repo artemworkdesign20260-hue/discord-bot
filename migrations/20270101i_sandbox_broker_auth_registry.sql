@@ -156,8 +156,19 @@ BEGIN
             USING ERRCODE = '22023';
     END IF;
 
-    DELETE FROM public.sandbox_broker_request_nonces
-    WHERE expires_at <= clock_timestamp();
+    -- Bound opportunistic cleanup so one authenticated request cannot trigger
+    -- an unbounded delete when the nonce table has accumulated a large backlog.
+    WITH expired AS (
+        SELECT nonce_row.ctid
+        FROM public.sandbox_broker_request_nonces AS nonce_row
+        WHERE nonce_row.expires_at <= clock_timestamp()
+        ORDER BY nonce_row.expires_at ASC
+        LIMIT 500
+        FOR UPDATE SKIP LOCKED
+    )
+    DELETE FROM public.sandbox_broker_request_nonces AS nonce_row
+    USING expired
+    WHERE nonce_row.ctid = expired.ctid;
 
     INSERT INTO public.sandbox_broker_request_nonces (key_id, nonce, expires_at)
     SELECT credential.key_id, p_nonce, p_expires_at
