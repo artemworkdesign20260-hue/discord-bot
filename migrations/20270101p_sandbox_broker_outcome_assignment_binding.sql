@@ -66,14 +66,12 @@ BEGIN
             USING ERRCODE = '22023';
     END IF;
 
-    IF p_result_status = 'PASSED'
-       AND NOT (
-           p_worker_isolation_confirmed
-           AND p_checks_passed
-           AND p_health_check_passed
-       ) THEN
-        RAISE EXCEPTION 'PASSED candidate requires isolation, checks, and health proof'
-            USING ERRCODE = '22023';
+    -- Boolean arguments are not authenticated Worker evidence. Until the
+    -- signed Worker receipt is durably verified and bound to this exact
+    -- assignment, even a provisional PASSED candidate is forbidden.
+    IF p_result_status = 'PASSED' THEN
+        RAISE EXCEPTION 'PASSED outcome requires authenticated Worker receipt integration'
+            USING ERRCODE = '55000';
     END IF;
 
     -- The job UPDATE locks the current job tuple. The immutable ledger lookup
