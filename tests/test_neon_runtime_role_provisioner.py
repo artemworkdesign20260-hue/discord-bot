@@ -60,6 +60,7 @@ class NeonRuntimeRoleProvisionerTests(IsolatedAsyncioTestCase):
             "database_name": DATABASE_NAME,
             "schema_name": "public",
             "database_owner_role": "neondb_owner",
+            "expected_hostname": "ep-example.us-east-2.aws.neon.tech",
             "role_name": ROLE_NAME,
             **callbacks,
             **overrides,
@@ -401,6 +402,32 @@ class NeonRuntimeRoleProvisionerTests(IsolatedAsyncioTestCase):
             self.assertEqual(sql[-1], 'ALTER ROLE "grox_runtime_921" NOLOGIN')
             callbacks["verify_connection"].assert_not_awaited()
             callbacks["deliver_connection_uri"].assert_not_awaited()
+
+    async def test_other_neon_endpoint_is_rejected_before_connection_test(self):
+        callbacks = self.make_callbacks()
+        callbacks["get_connection_uri"].return_value = (
+            "postgresql://grox_runtime_921:secret@"
+            "ep-other.us-east-2.aws.neon.tech/neondb?sslmode=require"
+        )
+        with self.assertRaises(NeonRuntimeRoleError):
+            await self.provision(callbacks)
+        sql = [call.args[0] for call in callbacks["execute_sql"].await_args_list]
+        self.assertEqual(sql[-1], 'ALTER ROLE "grox_runtime_921" NOLOGIN')
+        callbacks["verify_connection"].assert_not_awaited()
+        callbacks["deliver_connection_uri"].assert_not_awaited()
+
+    async def test_integer_role_existence_flag_is_rejected(self):
+        callbacks = self.make_callbacks()
+        callbacks["inspect_role"].return_value = {
+            "exists": 1, "can_login": False, "superuser": False,
+            "create_db": False, "create_role": False, "bypass_rls": False,
+            "memberships": [],
+        }
+        with self.assertRaises(NeonRuntimeRoleError):
+            await self.provision(callbacks)
+        callbacks["execute_sql"].assert_not_awaited()
+        callbacks["create_role"].assert_not_awaited()
+        callbacks["reset_password"].assert_not_awaited()
 
     async def test_wrong_connection_identity_disables_login(self):
         callbacks = self.make_callbacks()
