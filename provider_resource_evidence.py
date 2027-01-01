@@ -15,7 +15,7 @@ _SAFE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}$")
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 _PROVIDER = re.compile(r"^[a-z][a-z0-9-]{1,31}$")
 _RESOURCE_TYPE = re.compile(r"^[a-z][a-z0-9._-]{0,63}$")
-_TIMESTAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})?$")
+_TIMESTAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$")
 _STATES = frozenset({"PRESENT", "ABSENT", "DELETING", "UNKNOWN"})
 _RECEIPT_FIELDS = {
     "provider", "account_scope", "resource_type", "resource_id", "create_operation_id",
