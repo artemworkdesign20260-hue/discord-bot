@@ -241,6 +241,8 @@ $assign_worker$;
 -- It is revoked before commit; runtime roles are never members of this owner role.
 GRANT sandbox_broker_assignment_owner TO CURRENT_USER;
 GRANT USAGE ON SCHEMA public TO sandbox_broker_assignment_owner;
+-- CREATE is temporary and needed to transfer ownership of the trigger function.
+GRANT CREATE ON SCHEMA public TO sandbox_broker_assignment_owner;
 
 -- Enforce append-only history even against accidental owner-level DML.
 -- Runtime roles already lack table access; this trigger adds a second guard.
@@ -346,5 +348,6 @@ BEGIN
 END;
 $function_acl$;
 
+REVOKE CREATE ON SCHEMA public FROM sandbox_broker_assignment_owner;
 REVOKE sandbox_broker_assignment_owner FROM CURRENT_USER;
 COMMIT;
