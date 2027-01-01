@@ -759,6 +759,40 @@ class SandboxBrokerWorkerAssignmentPostgresTests(unittest.IsolatedAsyncioTestCas
         self.assertIs(job_acl["can_update_assignment"], True)
         self.assertIs(job_acl["can_update_state"], False)
 
+        allowlist_acl = await self.connection.fetchrow(
+            """
+            SELECT
+                has_table_privilege(
+                    'sandbox_broker_assignment_owner',
+                    'public.sandbox_broker_runner_image_allowlist', 'SELECT'
+                ) AS can_read_allowlist,
+                has_table_privilege(
+                    'sandbox_broker_assignment_owner',
+                    'public.sandbox_broker_runner_image_allowlist', 'UPDATE'
+                ) AS can_update_allowlist,
+                has_column_privilege(
+                    'sandbox_broker_assignment_owner',
+                    'public.sandbox_broker_runner_image_allowlist',
+                    'revoked_at', 'UPDATE'
+                ) AS can_revoke_image,
+                has_function_privilege(
+                    'sandbox_broker_assignment_owner',
+                    'public.sandbox_broker_runner_image_is_approved_for_assignment(text,text,text)',
+                    'EXECUTE'
+                ) AS can_check_approved_image,
+                has_function_privilege(
+                    'sandbox_broker_supervisor',
+                    'public.sandbox_broker_runner_image_is_approved_for_assignment(text,text,text)',
+                    'EXECUTE'
+                ) AS supervisor_can_call_internal_helper
+            """
+        )
+        self.assertIs(allowlist_acl["can_read_allowlist"], False)
+        self.assertIs(allowlist_acl["can_update_allowlist"], False)
+        self.assertIs(allowlist_acl["can_revoke_image"], False)
+        self.assertIs(allowlist_acl["can_check_approved_image"], True)
+        self.assertIs(allowlist_acl["supervisor_can_call_internal_helper"], False)
+
         job_id = await self.create_job()
         worker_id = "worker-" + secrets.token_hex(8)
         self.assertIs(await self.assign(job_id, worker_id), True)
