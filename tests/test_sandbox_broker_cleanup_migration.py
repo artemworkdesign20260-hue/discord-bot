@@ -123,24 +123,19 @@ class SandboxBrokerCleanupMigrationTests(unittest.TestCase):
         self.assertIn("cleanup_revision = p_expected_cleanup_revision", heartbeat)
         self.assertIn("cleanup_lease_deadline_at > clock_timestamp()", heartbeat)
 
-    def test_retry_release_requires_current_lease_and_fences_old_workers(self):
-        retry = self.sql.split("$schedule_cleanup_retry$", 2)[1]
-        self.assertIn("cleanup_lease_owner = p_supervisor_id", retry)
-        self.assertIn("cleanup_lease_token_hash = p_lease_token_hash", retry)
-        self.assertIn("cleanup_revision = p_expected_cleanup_revision", retry)
-        self.assertIn("cleanup_revision = cleanup_revision + 1", retry)
-        self.assertIn("cleanup_lease_owner = NULL", retry)
-        self.assertIn("cleanup_lease_expires_at > clock_timestamp()", retry)
-        self.assertIn("cleanup_lease_deadline_at > clock_timestamp()", retry)
-
-    def test_automatic_cleanup_retry_fails_closed_without_provider_evidence(self):
-        retry = self.sql.split("$schedule_cleanup_retry$", 2)[1]
+    def test_retry_api_validates_shape_then_fails_closed_without_mutation(self):
+        retry = self.sql.split("AS $schedule_cleanup_retry$", 2)[1].split("$schedule_cleanup_retry$;", 1)[0]
+        self.assertIn("p_job_id", retry)
+        self.assertIn("p_supervisor_id", retry)
+        self.assertIn("p_lease_token_hash", retry)
+        self.assertIn("p_expected_cleanup_revision", retry)
+        self.assertIn("p_retry_at", retry)
+        self.assertIn("p_error_code", retry)
         self.assertIn("automated cleanup retry is disabled", retry)
         self.assertIn("authenticated provider reconciliation evidence", retry)
-        self.assertLess(
-            retry.index("automated cleanup retry is disabled"),
-            retry.index("UPDATE public.sandbox_broker_jobs"),
-        )
+        self.assertNotIn("UPDATE public.sandbox_broker_jobs", retry)
+        self.assertNotIn("RETURN FOUND", retry)
+        self.assertEqual(retry.count("RAISE EXCEPTION"), 2)
 
     def test_only_supervisor_can_execute_cleanup_functions(self):
         self.assertIn("TO sandbox_broker_supervisor", self.sql)
