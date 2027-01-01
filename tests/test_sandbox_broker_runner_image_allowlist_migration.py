@@ -26,6 +26,16 @@ class SandboxBrokerRunnerImageAllowlistMigrationTests(unittest.TestCase):
         self.assertIn("sandbox_broker_jobs", self.sql)
         self.assertIn("sandbox_broker_worker_assignments", self.sql)
 
+    def test_runtime_role_isolation_is_revalidated_at_migration_time(self):
+        preflight = self.sql.split("DO $preflight$", 1)[1].split("$preflight$;", 1)[0]
+        for role in ("sandbox_broker_api", "sandbox_broker_worker", "sandbox_broker_supervisor"):
+            self.assertIn(role, preflight)
+        self.assertIn("dedicated broker runtime roles are required", preflight)
+        self.assertIn("sandbox_broker_worker' AND rolcanlogin", preflight)
+        self.assertIn("pg_catalog.pg_auth_members", preflight)
+        self.assertIn("member_role.oid IN (membership.roleid, membership.member)", preflight)
+        self.assertIn("broker runtime roles must not participate in role memberships", preflight)
+
     def test_allowlist_is_scoped_to_platform_profile_and_digest(self):
         table = self.sql.split(
             "CREATE TABLE IF NOT EXISTS public.sandbox_broker_runner_image_allowlist",
