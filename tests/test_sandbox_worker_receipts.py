@@ -9,6 +9,7 @@ from sandbox_worker_receipts import (
     ReceiptVerificationError,
     WorkerAssignment,
     canonical_receipt_bytes,
+    parse_receipt_envelope,
     verify_worker_and_cleanup_receipts,
 )
 
@@ -91,6 +92,7 @@ class SandboxWorkerReceiptTests(unittest.TestCase):
             "issued_at": self.now - 5,
             "expires_at": self.now + 120,
             "resource_id": "container-resource-123",
+            "isolation_status": "ISOLATED",
             "isolation_attestation_sha256": "d" * 64,
             "cleanup_status": "DELETED",
         }
@@ -158,6 +160,7 @@ class SandboxWorkerReceiptTests(unittest.TestCase):
         for changes in (
             {"worker_id": "worker-other-0003"},
             {"cleanup_status": "CLEANUP_PENDING"},
+            {"isolation_status": "UNKNOWN"},
             {"isolation_attestation_sha256": "invalid"},
         ):
             with self.subTest(changes=changes):
@@ -215,6 +218,28 @@ class SandboxWorkerReceiptTests(unittest.TestCase):
                 self.assignment, worker_envelope, provider_envelope,
                 key_registry=self.registry, replay_store=BrokenReplayStore(), now=self.now,
             )
+
+
+    def test_receipt_json_rejects_duplicate_keys_and_non_finite_numbers(self):
+        for raw in (
+            b'{"payload":{"x":1,"x":2},"signature":"abc"}',
+            b'{"payload":{"x":NaN},"signature":"abc"}',
+        ):
+            with self.subTest(raw=raw):
+                with self.assertRaises(ReceiptVerificationError):
+                    parse_receipt_envelope(raw)
+
+    def test_receipt_json_enforces_size_and_utf8(self):
+        with self.assertRaisesRegex(ReceiptVerificationError, "too large"):
+            parse_receipt_envelope(b" " * (16 * 1024 + 1))
+        with self.assertRaisesRegex(ReceiptVerificationError, "UTF-8"):
+            parse_receipt_envelope(bytes([255]))
+
+    def test_receipt_json_parses_valid_object(self):
+        self.assertEqual(
+            parse_receipt_envelope(b'{"payload":{},"signature":"abc"}'),
+            {"payload": {}, "signature": "abc"},
+        )
 
     def test_unknown_fields_are_rejected(self):
         worker = dict(self.worker, cleanup_succeeded=True)
