@@ -100,6 +100,20 @@ class SandboxBrokerOutcomeFinalizeMigrationTests(unittest.TestCase):
         self.assertIn("RAISE EXCEPTION 'stored broker outcome candidate is malformed';", body)
         self.assertIn("cleanup_manual_review_required = TRUE", body)
 
+    def test_runner_docs_match_disabled_cleanup_success_path(self):
+        docs = (
+            Path(__file__).resolve().parents[1]
+            / "docs"
+            / "isolated-generated-project-qa-runner.md"
+        ).read_text(encoding="utf-8")
+        self.assertIn("its success path is deliberately disabled", docs)
+        self.assertIn("cannot currently produce a terminal", docs)
+        self.assertIn("authenticated by a trusted adapter", docs)
+        self.assertNotIn(
+            "Only a confirmed cleanup result finalizes the candidate into its terminal QA state",
+            docs,
+        )
+
     def test_cleanup_failure_preserves_candidate_and_quarantines_job(self):
         body = self.function_body("finish_cleanup")
         self.assertNotIn("outcome_candidate = NULL", body)
