@@ -356,6 +356,7 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
             [call[0] for call in session.calls],
             ["GET", "GET", "POST", "POST", "PATCH"],
         )
+        self.assertTrue(all(call[2]["allow_redirects"] is False for call in session.calls))
         tree_payload = session.calls[2][2]["json"]
         self.assertEqual(len(tree_payload["tree"]), 2)
         commit_payload = session.calls[3][2]["json"]
