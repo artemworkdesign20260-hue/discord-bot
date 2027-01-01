@@ -158,6 +158,9 @@ GRANT EXECUTE ON FUNCTION public.sandbox_broker_runner_image_is_approved_for_ass
     TEXT, TEXT, TEXT
 ) TO sandbox_broker_assignment_owner;
 REVOKE CREATE ON SCHEMA public FROM sandbox_broker_runner_image_owner;
+-- The trigger and launch SECURITY DEFINER functions are owned by this role.
+-- Grant schema CREATE only for the ownership transfers, then revoke it below.
+GRANT CREATE ON SCHEMA public TO sandbox_broker_assignment_owner;
 
 COMMENT ON TABLE public.sandbox_broker_runner_image_allowlist IS
     'Operator-managed runner image admission list. A digest identifies bytes but does not prove isolation.';
@@ -345,6 +348,7 @@ ON public.sandbox_broker_jobs
 FOR EACH ROW
 EXECUTE FUNCTION public.sandbox_broker_enforce_runner_image_allowlist();
 
+REVOKE CREATE ON SCHEMA public FROM sandbox_broker_assignment_owner;
 REVOKE sandbox_broker_assignment_owner FROM CURRENT_USER;
 REVOKE sandbox_broker_runner_image_owner FROM CURRENT_USER;
 COMMIT;
