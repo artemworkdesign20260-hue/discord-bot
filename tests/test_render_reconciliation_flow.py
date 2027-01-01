@@ -3,6 +3,8 @@ import asyncio
 from pathlib import Path
 import unittest
 
+from render_deploy import render_service_page_cursor
+
 
 class FakeResponse:
     def __init__(self, status, payload):
@@ -49,6 +51,7 @@ def load_reconcile_function():
         type_ignores=[],
     )
     namespace = {
+        "render_service_page_cursor": render_service_page_cursor,
         "select_render_service_candidate": lambda items, name: (
             (_ for _ in ()).throw(RuntimeError(
                 "Render reconciliation found multiple services with the same exact name."
@@ -109,7 +112,7 @@ class RenderReconciliationFlowTests(unittest.TestCase):
 
     def test_returns_none_when_no_exact_name_is_listed(self):
         function = load_reconcile_function()
-        session = FakeSession([(200, [{"id": "srv_other", "name": "different"}])])
+        session = FakeSession([(200, [{"cursor": "cursor-1", "service": {"id": "srv_other", "name": "different"}}])])
 
         result = asyncio.run(function(
             session, "https://api.render.com/v1", {}, **self.expected()
@@ -123,7 +126,7 @@ class RenderReconciliationFlowTests(unittest.TestCase):
         function = load_reconcile_function()
         service = self.service()
         session = FakeSession([
-            (200, [{"id": "srv_exact", "name": service["name"]}]),
+            (200, [{"cursor": "cursor-1", "service": {"id": "srv_exact", "name": service["name"]}}]),
             (200, service),
         ])
 
@@ -141,7 +144,7 @@ class RenderReconciliationFlowTests(unittest.TestCase):
         service = self.service()
         service["rootDir"] = "generated_projects/someone_else"
         session = FakeSession([
-            (200, [{"id": "srv_exact", "name": service["name"]}]),
+            (200, [{"cursor": "cursor-1", "service": {"id": "srv_exact", "name": service["name"]}}]),
             (200, service),
         ])
 
@@ -155,8 +158,8 @@ class RenderReconciliationFlowTests(unittest.TestCase):
         session = FakeSession([(
             200,
             [
-                {"id": "srv_one", "name": self.expected()["service_name"]},
-                {"id": "srv_two", "name": self.expected()["service_name"]},
+                {"cursor": "cursor-1", "service": {"id": "srv_one", "name": self.expected()["service_name"]}},
+                {"cursor": "cursor-2", "service": {"id": "srv_two", "name": self.expected()["service_name"]}},
             ],
         )])
 
@@ -166,6 +169,53 @@ class RenderReconciliationFlowTests(unittest.TestCase):
             ))
 
         self.assertEqual(len(session.calls), 1)
+
+    def test_paginates_before_deciding_no_matching_service_exists(self):
+        function = load_reconcile_function()
+        first_page = [
+            {"cursor": f"cursor-{index}", "service": {
+                "id": f"srv-other-{index}", "name": f"other-{index}"
+            }}
+            for index in range(100)
+        ]
+        target = self.service()
+        second_page = [{
+            "cursor": "cursor-next",
+            "service": {"id": "srv_exact", "name": target["name"]},
+        }]
+        session = FakeSession([
+            (200, first_page),
+            (200, second_page),
+            (200, target),
+        ])
+
+        result = asyncio.run(function(
+            session, "https://api.render.com/v1", {}, **self.expected()
+        ))
+
+        self.assertEqual(result["id"], "srv_exact")
+        self.assertEqual(len(session.calls), 3)
+        self.assertEqual(session.calls[1][1]["params"]["cursor"], "cursor-99")
+
+    def test_fails_closed_when_service_pagination_exceeds_page_limit(self):
+        function = load_reconcile_function()
+        pages = []
+        for page_number in range(5):
+            pages.append((200, [
+                {"cursor": f"page-{page_number}-cursor-{index}", "service": {
+                    "id": f"srv-{page_number}-{index}",
+                    "name": f"other-{page_number}-{index}",
+                }}
+                for index in range(100)
+            ]))
+        session = FakeSession(pages)
+
+        with self.assertRaisesRegex(RuntimeError, "page limit"):
+            asyncio.run(function(
+                session, "https://api.render.com/v1", {}, **self.expected()
+            ))
+
+        self.assertEqual(len(session.calls), 5)
 
     def test_rejects_non_200_list_response_without_fetching_details(self):
         function = load_reconcile_function()
@@ -177,6 +227,31 @@ class RenderReconciliationFlowTests(unittest.TestCase):
             ))
 
         self.assertEqual(len(session.calls), 1)
+
+
+    def test_recovered_bot2_uses_health_endpoint_during_readiness_verification(self):
+        source_path = Path(__file__).resolve().parents[1] / "main.py"
+        tree = ast.parse(source_path.read_text(encoding="utf-8"))
+        function = next(
+            node for node in tree.body
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "verify_recovered_render_orders"
+        )
+        readiness_call = next(
+            node for node in ast.walk(function)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "wait_for_generated_service_ready"
+        )
+        keywords = {item.arg: item.value for item in readiness_call.keywords}
+        self.assertIn("health_path", keywords)
+        health_path = keywords["health_path"]
+        self.assertIsInstance(health_path, ast.IfExp)
+        self.assertIsInstance(health_path.test, ast.Call)
+        self.assertIsInstance(health_path.test.func, ast.Name)
+        self.assertEqual(health_path.test.func.id, "is_bot2_project")
+        self.assertEqual(health_path.body.value, "/health")
+        self.assertEqual(health_path.orelse.value, "/")
 
 
 if __name__ == "__main__":

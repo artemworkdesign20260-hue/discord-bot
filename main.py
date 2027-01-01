@@ -17,11 +17,12 @@ from urllib.parse import quote
 import aiohttp
 from google import genai
 from github_atomic_publish import publish_files_atomically, generated_project_branch
+from isolated_generated_project_qa import run_isolated_generated_project_qa, verify_isolated_qa_result
 from groq_retry import is_groq_tpm_limit_error, is_retryable_groq_error, parse_retry_delay_seconds, format_groq_response
 from project_generation import generate_discord_project
 from gemini_provider import generate_gemini_text
 from dual_brain import review_generated_project
-from render_deploy import build_render_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key, validate_bot2_storage, RenderServiceCreationError, render_creation_outcome_uncertain, render_service_matches_request, render_recovery_identity_from_order, render_owner_id_from_response, render_recovery_payload_updates, select_render_service_candidate
+from render_deploy import build_render_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key, RenderServiceCreationError, render_creation_outcome_uncertain, render_service_matches_request, render_recovery_identity_from_order, render_owner_id_from_response, render_recovery_payload_updates, select_render_service_candidate, render_service_page_cursor
 from grox_platform import detect_bot_platform, is_website_project
 from order_limits import reserve_order_slot, release_order_slot
 from discord_invite_permissions import infer_invite_permissions
@@ -71,12 +72,6 @@ TELEGRAM_API_HASH = os.getenv("TELEGRAM_API_HASH")
 # This is deliberately separate from Bot 2's DATABASE_URL.
 GROX_DATABASE_URL = os.getenv("GROX_DATABASE_URL")
 
-# Optional durable database connection for generated Bot 2 projects.
-# On Render, SQLite files may be lost when an instance is replaced unless
-# a persistent disk is configured. Prefer PostgreSQL via DATABASE_URL.
-BOT2_DATABASE_URL = (
-    os.getenv("BOT2_DATABASE_URL")
-)
 BOT2_MIN_GUILD_MEMBERS = parse_int_setting(os.getenv("BOT2_MIN_GUILD_MEMBERS"), 500, minimum=0, maximum=1_000_000)
 BOT2_DEPLOY_WAIT_SECONDS = parse_int_setting(os.getenv("BOT2_DEPLOY_WAIT_SECONDS"), 600, minimum=30, maximum=3600)
 BOT2_HEALTH_POLL_INTERVAL = parse_int_setting(os.getenv("BOT2_HEALTH_POLL_INTERVAL"), 15, minimum=1, maximum=120)
@@ -359,6 +354,10 @@ async def request_generated_discord_token(order, thread) -> tuple[str, str] | No
 # ============================================================
 # ORDER DATA
 # ============================================================
+
+class ThreadCreationUncertainError(RuntimeError):
+    """Discord may have created the order thread, but the response was lost."""
+
 
 @dataclass
 class Order:
@@ -775,6 +774,7 @@ async def verify_recovered_render_orders():
                     thread,
                     service_id=service_id,
                     require_discord_ready=True,
+                    health_path="/health" if is_bot2_project(order.task) else "/",
                     expected_bot_id=bot_id,
                 )
                 if not ready:
@@ -3249,7 +3249,7 @@ MANDATORY REQUIREMENTS:
    Restrict approval/rejection/configuration commands to authorized moderators
    or guild administrators. Never treat every member as a moderator.
 9. Persist leads, review decisions, and processing checkpoints. Support
-   PostgreSQL through DATABASE_URL (or BOT2_DATABASE_URL) for production;
+   PostgreSQL through DATABASE_URL for production;
    SQLite may be used for local development. Clearly warn if deployed without
    durable database storage. Do not pretend ephemeral local files are durable.
 10. Handle reconnects, Discord rate limits, transient API failures, duplicate
@@ -5511,7 +5511,7 @@ def validate_generated_project(
                         environ_aliases.add(alias.asname or "environ")
 
         def is_database_url_lookup(node):
-            allowed_names = {"DATABASE_URL", "BOT2_DATABASE_URL"}
+            allowed_names = {"DATABASE_URL"}
             if isinstance(node, ast.Call) and node.args:
                 function = node.func
                 key = node.args[0]
@@ -5606,8 +5606,8 @@ def validate_generated_project(
         )
         if not uses_postgres_connection:
             errors.append(
-                "Bot 2 має відкривати з'єднання PostgreSQL саме з DATABASE_URL "
-                "або BOT2_DATABASE_URL, а не з жорстко заданою адресою чи іншим рядком."
+                "Bot 2 має відкривати з'єднання PostgreSQL саме з DATABASE_URL, "
+                "а не з жорстко заданою адресою чи іншим рядком."
             )
 
     if main_tree_for_storage is not None:
@@ -6227,20 +6227,42 @@ async def reconcile_render_service(
     branch: str,
     root_dir: str,
 ) -> dict | None:
-    """Find one exact Render service after an ambiguous create response; never create."""
-    async with session.get(
-        f"{api_url}/services",
-        headers=headers,
-        params={"name": service_name, "ownerId": owner_id, "limit": 100},
-    ) as response:
-        if response.status != 200:
-            raise RuntimeError(f"Render reconciliation list returned HTTP {response.status}.")
-        listed = await response.json()
+    """Find one exact Render service across bounded pages; never create."""
+    max_pages = 5
+    cursor = None
+    seen_cursors: set[str] = set()
+    listed_all: list[dict] = []
+    exhausted = False
 
-    if not isinstance(listed, list):
-        raise RuntimeError("Render reconciliation list returned an unexpected payload.")
+    for page_number in range(max_pages):
+        params = {"name": service_name, "ownerId": owner_id, "limit": 100}
+        if cursor is not None:
+            params["cursor"] = cursor
+        async with session.get(
+            f"{api_url}/services",
+            headers=headers,
+            params=params,
+        ) as response:
+            if response.status != 200:
+                raise RuntimeError(
+                    f"Render reconciliation list returned HTTP {response.status}."
+                )
+            page = await response.json()
 
-    candidate = select_render_service_candidate(listed, service_name)
+        next_cursor = render_service_page_cursor(page, seen_cursors)
+        listed_all.extend(page)
+        if next_cursor is None or len(page) < 100:
+            exhausted = True
+            break
+        seen_cursors.update(item["cursor"] for item in page)
+        cursor = next_cursor
+
+    if not exhausted:
+        raise RuntimeError(
+            "Render reconciliation exceeded the bounded service-list page limit."
+        )
+
+    candidate = select_render_service_candidate(listed_all, service_name)
     if candidate is None:
         return None
 
@@ -6253,7 +6275,9 @@ async def reconcile_render_service(
         headers=headers,
     ) as response:
         if response.status != 200:
-            raise RuntimeError(f"Render reconciliation detail returned HTTP {response.status}.")
+            raise RuntimeError(
+                f"Render reconciliation detail returned HTTP {response.status}."
+            )
         service = await response.json()
 
     if not render_service_matches_request(
@@ -6264,7 +6288,9 @@ async def reconcile_render_service(
         branch=branch,
         root_dir=root_dir,
     ):
-        raise RuntimeError("Render reconciliation candidate did not match the complete deployment identity.")
+        raise RuntimeError(
+            "Render reconciliation candidate did not match the complete deployment identity."
+        )
 
     return normalize_render_service_response(service, service_name)
 
@@ -6497,15 +6523,11 @@ async def build_and_deploy_software_bot(
     bot2 = is_bot2_project(order.task)
     generated_platform = "Discord" if bot2 else detect_bot_platform(order.task)
 
-    try:
-        validate_bot2_storage(bot2, BOT2_DATABASE_URL)
-    except ValueError:
+    if bot2:
         await retry_discord_request(thread.send,
-            "🔒 **Bot 2 потребує окрему постійну базу PostgreSQL.**\n\n"
-            "BOT2_DATABASE_URL відсутній або не є коректною адресою PostgreSQL. Я зупинив створення до "
-            "генерації, публікації в GitHub і запуску Render, щоб дані бота "
-            "не зникали після перезапуску безкоштовного сервісу. "
-            "Налаштуй окремий BOT2_DATABASE_URL у Render Environment Grox."
+            "🔒 **Створення Bot 2 тимчасово заблоковано з міркувань ізоляції даних.**\n\n"
+            "Потрібне автоматичне створення окремого Neon-проєкту та окремих облікових даних саме для цього замовлення. "
+            "Спільний BOT2_DATABASE_URL більше не використовується. GitHub і Render не змінювалися."
         )
         return False
 
@@ -6532,18 +6554,40 @@ async def build_and_deploy_software_bot(
         order.error_stage = "project_generation"
         raise
 
-    # A generated bot may use Groq only with a dedicated key. Never reuse
-    # Grox's own credential, and check this before reserving tokens or publishing.
-    generated_groq_key = None
+    # Never pass a shared provider credential into generated code. Until an
+    # authenticated, tenant-scoped Groq proxy (or per-owner secret flow) exists,
+    # projects that read GROQ_API_KEY fail closed before token reservation.
     if requires_groq_api_key(files):
-        generated_groq_key = os.getenv("GROX_BUILDER_GROQ_API_KEY")
-        if not generated_groq_key:
-            await retry_discord_request(thread.send,
-                "🔒 **Проєкт запитує GROQ_API_KEY, але окремий ключ для створених ботів не налаштований.**\n\n"
-                "Я зупинив створення до публікації. Ключ самого Grox не передаватиму іншому проєкту. "
-                "За потреби налаштуй окремий GROX_BUILDER_GROQ_API_KEY у Render Environment."
-            )
-            return False
+        await retry_discord_request(thread.send,
+            "🔒 **Проєкт потребує Groq, але безпечний окремий доступ ще не налаштований.**\n\n"
+            "Я зупинив створення до резервування Discord-токена та публікації. Спільний ключ Grox не передаватиму створеним ботам."
+        )
+        return False
+
+    # Static review is not runtime isolation. Do not request or reserve a
+    # Discord token, publish to GitHub, or deploy until the exact artifact has
+    # passed the dedicated isolated QA runner and cleanup has been confirmed.
+    try:
+        qa_result = await run_isolated_generated_project_qa(
+            files,
+            platform=generated_platform,
+        )
+        verify_isolated_qa_result(files, qa_result)
+    except Exception as error:
+        order.error_type = type(error).__name__
+        order.error_stage = "isolated_qa"
+        print(
+            f"[ISOLATED QA BLOCKED] {type(error).__name__}; "
+            "token reservation, GitHub publication, and Render deployment skipped."
+        )
+        await retry_discord_request(
+            thread.send,
+            "🔒 **Безпечний запуск тестового середовища ще не підключений.**\n\n"
+            "Статична перевірка коду пройдена, але ізольоване виконання та очищення "
+            "тимчасового середовища не підтверджені. Я зупинив замовлення до "
+            "отримання Discord-токена, публікації в GitHub і запуску в Render.",
+        )
+        return False
 
     # Collect the credential only after code generation and its prerequisites
     # succeed. This minimizes how long the raw token remains in process memory
@@ -6585,6 +6629,9 @@ async def build_and_deploy_software_bot(
     await notify_order_progress(thread, "📦 **Публікую перевірені файли в GitHub...**")
 
     try:
+        # Recompute the digest immediately before publication. A successful QA
+        # result for different bytes must never authorize this GitHub commit.
+        verify_isolated_qa_result(files, qa_result)
         async with GITHUB_WRITE_LOCK:
             async with aiohttp.ClientSession(
                 timeout=aiohttp.ClientTimeout(total=120)
@@ -6603,7 +6650,7 @@ async def build_and_deploy_software_bot(
                     files,
                     f"Grox: publish complete project for order #{order.order_id}",
                     create_branch_if_missing=True,
-                    base_branch=GITHUB_BRANCH,
+                    orphan_new_branch=True,
                 )
     except Exception as error:
         order.error_type = type(error).__name__
@@ -6658,9 +6705,6 @@ async def build_and_deploy_software_bot(
 
     render_env: dict[str, str] = {}
 
-    if generated_groq_key:
-        render_env["GROQ_API_KEY"] = generated_groq_key
-
     if generated_platform == "Discord":
         render_env["DISCORD_TOKEN"] = generated_discord_token
     if bot2:
@@ -6668,8 +6712,6 @@ async def build_and_deploy_software_bot(
             "BOT2_MODE": "1",
             "BOT2_MIN_GUILD_MEMBERS": str(BOT2_MIN_GUILD_MEMBERS),
         })
-        if BOT2_DATABASE_URL:
-            render_env["DATABASE_URL"] = BOT2_DATABASE_URL
 
     try:
         render_info = await deploy_project_to_render(
@@ -6759,8 +6801,26 @@ async def build_and_deploy_software_bot(
     return True
 
 
+async def reconcile_created_order_thread(message: discord.Message) -> discord.Thread | None:
+    """Check the starter message for a thread after an ambiguous create response."""
+    try:
+        refreshed = await message.channel.fetch_message(message.id)
+    except (discord.NotFound, discord.Forbidden):
+        raise
+    thread = getattr(refreshed, "thread", None)
+    if thread is None:
+        return None
+    if not isinstance(thread, discord.Thread):
+        raise RuntimeError("Discord message thread reference has an unexpected type.")
+    if thread.parent_id != message.channel.id:
+        raise RuntimeError("Discord message thread belongs to a different parent channel.")
+    if thread.id != message.id:
+        raise RuntimeError("Discord message thread ID does not match its starter message.")
+    return thread
+
+
 async def create_order_thread_with_retry(message: discord.Message, order: Order):
-    """Create the order thread, patiently retrying Discord 429s without losing the order."""
+    """Create a thread; reconcile ambiguous outcomes instead of issuing a duplicate POST."""
     attempt = 0
     while True:
         try:
@@ -6769,17 +6829,48 @@ async def create_order_thread_with_retry(message: discord.Message, order: Order)
                 auto_archive_duration=1440,
             )
         except discord.HTTPException as error:
-            if error.status != 429:
+            if error.status == 429:
+                attempt += 1
+                delay, reason = discord_retry_delay(error, attempt)
+                print(
+                    f"[THREAD RATE LIMIT] order=#{order.order_id}; {reason}; "
+                    f"retrying in {delay}s (attempt {attempt})."
+                )
+                await asyncio.sleep(delay)
+                continue
+            if 400 <= error.status < 500 and error.status != 408:
                 raise
-            attempt += 1
-            delay, reason = discord_retry_delay(error, attempt)
-            print(
-                f"[THREAD RATE LIMIT] order=#{order.order_id}; {reason}; "
-                f"retrying in {delay}s (attempt {attempt})."
-            )
-            # Keep the saved order and active slot. Do not mark it ERROR or
-            # create another order just because Discord temporarily blocks API calls.
-            await asyncio.sleep(delay)
+            try:
+                recovered = await reconcile_created_order_thread(message)
+            except Exception as reconcile_error:
+                raise ThreadCreationUncertainError(
+                    "Discord thread creation outcome could not be reconciled."
+                ) from reconcile_error
+            if recovered is not None:
+                print(
+                    f"[THREAD RECOVERED] order=#{order.order_id} "
+                    f"thread={recovered.id} after ambiguous Discord response."
+                )
+                return recovered
+            raise ThreadCreationUncertainError(
+                "Discord may have created the thread; no safe retry was attempted."
+            ) from error
+        except (asyncio.TimeoutError, aiohttp.ClientError, OSError) as error:
+            try:
+                recovered = await reconcile_created_order_thread(message)
+            except Exception as reconcile_error:
+                raise ThreadCreationUncertainError(
+                    "Discord thread creation outcome could not be reconciled."
+                ) from reconcile_error
+            if recovered is not None:
+                print(
+                    f"[THREAD RECOVERED] order=#{order.order_id} "
+                    f"thread={recovered.id} after network interruption."
+                )
+                return recovered
+            raise ThreadCreationUncertainError(
+                "Discord may have created the thread; no safe retry was attempted."
+            ) from error
 
 
 # ============================================================
@@ -6833,6 +6924,17 @@ async def process_order(
         current_stage = "create_thread"
         try:
             thread = await create_order_thread_with_retry(message, order)
+
+        except ThreadCreationUncertainError as error:
+            order.status = "INTERRUPTED"
+            order.error_type = type(error).__name__
+            order.error_stage = current_stage
+            await save_order(order)
+            print(
+                f"[THREAD OUTCOME UNCERTAIN] order=#{order.order_id}; "
+                "no duplicate thread creation attempted."
+            )
+            return
 
         except discord.Forbidden as error:
             await retry_discord_request(message.channel.send,
@@ -7205,6 +7307,8 @@ async def process_order(
                 }
             ):
                 order.status = "INTERRUPTED"
+                order.error_type = order.error_type or "CancelledError"
+                order.error_stage = order.error_stage or current_stage
             try:
                 await save_order(order)
             except Exception as persist_error:
