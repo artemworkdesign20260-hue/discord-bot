@@ -19,8 +19,20 @@ def build_github_tree_entries(root_dir: str, files: dict[str, str]) -> list[dict
     if (
         not root.parts
         or root.is_absolute()
-        or any(part in {"", ".", ".."} for part in root_parts)
         or "\\" in root_dir
+        or ":" in root_dir
+        or unicodedata.normalize("NFC", root_dir) != root_dir
+        or any(
+            part in {"", ".", ".."}
+            or part.endswith((".", " "))
+            or part.split(".", 1)[0].upper() in {
+            "CON", "PRN", "AUX", "NUL",
+            *(f"COM{index}" for index in range(1, 10)),
+            *(f"LPT{index}" for index in range(1, 10)),
+        }
+            or any(ord(character) < 32 or ord(character) == 127 for character in part)
+            for part in root_parts
+        )
     ):
         raise ValueError("Некоректний кореневий каталог проєкту.")
 
@@ -29,6 +41,7 @@ def build_github_tree_entries(root_dir: str, files: dict[str, str]) -> list[dict
 
     entries = []
     seen = set()
+    canonical_seen = set()
     for filename, content in sorted(files.items()):
         if not isinstance(filename, str) or not filename.strip():
             raise ValueError("Назва файлу проєкту порожня або некоректна.")
@@ -58,11 +71,23 @@ def build_github_tree_entries(root_dir: str, files: dict[str, str]) -> list[dict
         ):
             raise ValueError(f"Некоректний шлях файлу проєкту: {filename!r}.")
         full_path = str(root / relative)
-        if full_path in seen:
-            raise ValueError(f"Повторний шлях файлу проєкту: {full_path}.")
+        canonical_path = full_path.casefold()
+        if full_path in seen or canonical_path in canonical_seen:
+            raise ValueError(f"Повторний або неоднозначний шлях файлу проєкту: {full_path}.")
+        for index in range(1, len(full_path.split("/"))):
+            parent_path = "/".join(full_path.split("/")[:index]).casefold()
+            if parent_path in canonical_seen:
+                raise ValueError(
+                    f"Конфлікт файлу й каталогу в наборі проєкту: {parent_path} та {full_path}."
+                )
+        if any(existing.startswith(canonical_path + "/") for existing in canonical_seen):
+            raise ValueError(
+                f"Конфлікт файлу й каталогу в наборі проєкту: {full_path}."
+            )
         if not isinstance(content, str):
             raise ValueError(f"Вміст файлу {filename!r} має бути текстом.")
         seen.add(full_path)
+        canonical_seen.add(canonical_path)
         entries.append({
             "path": full_path,
             "mode": "100644",
