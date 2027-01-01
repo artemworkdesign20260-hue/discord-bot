@@ -127,6 +127,39 @@ class NeonTenantProjectProvisionerTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(post["headers"]["Authorization"], f"Bearer {API_KEY}")
 
+    async def test_project_reconciliation_stops_before_api_call_when_lease_is_lost(self):
+        fake = FakeNeonAPI()
+        async def lost_lease():
+            return False
+        with self.assertRaisesRegex(
+            NeonProvisioningReconciliationRequired, "lease was lost"
+        ):
+            await provisioner(fake).provision_project(
+                order_id=701,
+                tenant_project_name=derive_tenant_project_name(701, TENANT_SECRET),
+                ensure_live_lease=lost_lease,
+            )
+        self.assertEqual(fake.calls, [])
+
+    async def test_project_reconciliation_renews_lease_before_each_page(self):
+        full_page = [{"id": f"other-{i}", "name": f"other-{i}"} for i in range(100)]
+        fake = FakeNeonAPI(get_pages=[
+            (200, {"projects": full_page, "pagination": {"cursor": "next-page"}}),
+            (200, {"projects": [project_record()], "pagination": {"cursor": "done"}}),
+        ])
+        lease_checks = []
+        async def live_lease():
+            lease_checks.append(True)
+            return True
+        result = await provisioner(fake).provision_project(
+            order_id=701,
+            tenant_project_name=derive_tenant_project_name(701, TENANT_SECRET),
+            ensure_live_lease=live_lease,
+        )
+        self.assertEqual(result.project_id, "project-701")
+        self.assertEqual(len(lease_checks), 2)
+        self.assertEqual(sum(call["method"] == "GET" for call in fake.calls), 2)
+
     async def test_existing_exact_project_is_reused_without_post(self):
         fake = FakeNeonAPI(
             get_pages=[
