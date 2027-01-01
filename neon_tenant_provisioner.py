@@ -132,12 +132,30 @@ class NeonTenantProjectProvisioner:
             raise NeonProvisioningError("Neon API returned an invalid response.")
         return status, body
 
-    async def _list_matching_projects(self, project_name: str) -> list[Mapping[str, Any]]:
+    async def _list_matching_projects(
+        self,
+        project_name: str,
+        *,
+        ensure_live_lease: Callable[[], Awaitable[bool]] | None = None,
+    ) -> list[Mapping[str, Any]]:
         cursor: str | None = None
         matches: list[Mapping[str, Any]] = []
         seen_cursors: set[str] = set()
 
         for _ in range(MAX_PROJECT_PAGES):
+            if ensure_live_lease is not None:
+                try:
+                    lease_is_live = await ensure_live_lease()
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    raise NeonProvisioningReconciliationRequired(
+                        "The tenant lease could not be verified during Neon project reconciliation."
+                    ) from None
+                if lease_is_live is not True:
+                    raise NeonProvisioningReconciliationRequired(
+                        "The tenant lease was lost during Neon project reconciliation."
+                    )
             params: dict[str, Any] = {"limit": PROJECT_PAGE_SIZE, "org_id": self.org_id}
             if cursor:
                 params["cursor"] = cursor
@@ -232,7 +250,9 @@ class NeonTenantProjectProvisioner:
             raise ValueError("A durable before_create callback is required for project creation.")
         if allow_create and not callable(ensure_live_lease):
             raise ValueError("A live lease callback is required for project creation.")
-        matches = await self._list_matching_projects(project_name)
+        matches = await self._list_matching_projects(
+            project_name, ensure_live_lease=ensure_live_lease
+        )
         if len(matches) > 1:
             raise NeonProvisioningIdentityError(
                 "Multiple Neon projects share this tenant identity; manual reconciliation is required."
@@ -297,12 +317,16 @@ class NeonTenantProjectProvisioner:
                 "POST", "/projects", payload=project_payload
             )
         except NeonProvisioningReconciliationRequired:
-            return await self._reconcile_after_ambiguous_create(project_name)
+            return await self._reconcile_after_ambiguous_create(
+                project_name, ensure_live_lease=ensure_live_lease
+            )
 
         if status in {200, 201}:
             project = body.get("project")
             if not isinstance(project, Mapping):
-                return await self._reconcile_after_ambiguous_create(project_name)
+                return await self._reconcile_after_ambiguous_create(
+                    project_name, ensure_live_lease=ensure_live_lease
+                )
             return self._normalize_project(
                 project,
                 expected_name=project_name,
@@ -312,17 +336,24 @@ class NeonTenantProjectProvisioner:
             )
 
         if status in {408, 409, 423, 429} or status >= 500:
-            return await self._reconcile_after_ambiguous_create(project_name)
+            return await self._reconcile_after_ambiguous_create(
+                project_name, ensure_live_lease=ensure_live_lease
+            )
 
         raise NeonProvisioningError(
             f"Neon project creation was rejected (HTTP {status}); no automatic retry was attempted."
         )
 
     async def _reconcile_after_ambiguous_create(
-        self, project_name: str
+        self,
+        project_name: str,
+        *,
+        ensure_live_lease: Callable[[], Awaitable[bool]] | None = None,
     ) -> NeonTenantProject:
         try:
-            matches = await self._list_matching_projects(project_name)
+            matches = await self._list_matching_projects(
+                project_name, ensure_live_lease=ensure_live_lease
+            )
         except NeonProvisioningError:
             raise NeonProvisioningReconciliationRequired(
                 "Neon project creation may have succeeded; reconciliation is incomplete. Do not retry POST."
