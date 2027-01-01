@@ -104,6 +104,17 @@ class GitHubAtomicPublishTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             build_github_tree_entries(".", {"main.py": "bad"})
 
+    def test_rejects_root_format_controls_surrogates_and_oversized_paths(self):
+        for root in ("generated\\u202e/order_1_x", "generated/" + ("x" * 1024), "generated/\\ud800"):
+            with self.subTest(root=repr(root)):
+                with self.assertRaises(ValueError):
+                    build_github_tree_entries(root, {"main.py": "bad"})
+
+    def test_enforces_full_path_length_including_project_root(self):
+        root = "generated/" + ("x" * 500)
+        with self.assertRaisesRegex(ValueError, "Шлях файлу"):
+            build_github_tree_entries(root, {"y" * 510 + ".py": "ok"})
+
     def test_rejects_windows_separator_in_project_root(self):
         with self.assertRaises(ValueError):
             build_github_tree_entries("generated_projects\\\\order_1_x", {"main.py": "bad"})
