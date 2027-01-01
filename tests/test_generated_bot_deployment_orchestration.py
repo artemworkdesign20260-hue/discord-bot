@@ -263,6 +263,8 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
         self.assertNotIn("deploy", names)
 
     async def test_unauthenticated_qa_result_stops_before_publication(self):
+        from isolated_generated_project_qa import verify_isolated_qa_result
+
         state = {"events": [], "notifications": []}
         function = load_build_function(state, qa_verifier=verify_isolated_qa_result)
 
