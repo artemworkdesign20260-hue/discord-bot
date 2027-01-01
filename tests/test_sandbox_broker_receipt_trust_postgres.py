@@ -206,6 +206,30 @@ class SandboxBrokerReceiptTrustPostgresTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(rotated_key, b"n" * 32)
 
+    async def test_all_receipt_key_identity_fields_are_immutable(self):
+        # The public-key bytes are only one part of the trust identity.
+        # Every selector and validity timestamp must remain fixed as well.
+        mutations = (
+            ("purpose", "'provider-cleanup'"),
+            ("issuer", "'substituted-worker-issuer'"),
+            ("key_id", "'substituted-key-id'"),
+            ("not_before", "clock_timestamp() + INTERVAL '1 hour'"),
+            ("not_after", "clock_timestamp() + INTERVAL '2 hours'"),
+            ("created_at", "clock_timestamp() + INTERVAL '1 minute'"),
+        )
+        for column, expression in mutations:
+            with self.subTest(column=column):
+                with self.assertRaises(asyncpg.ObjectNotInPrerequisiteStateError):
+                    await self.connection.execute(
+                        f"""
+                        UPDATE public.sandbox_broker_receipt_keys
+                        SET {column} = {expression}
+                        WHERE purpose = 'worker-result'
+                          AND issuer = 'worker-attempt-0002'
+                          AND key_id = 'worker-key-01'
+                        """
+                    )
+
     async def test_revoked_keys_are_not_returned(self):
         await self.connection.execute(
             """
