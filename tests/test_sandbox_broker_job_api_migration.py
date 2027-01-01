@@ -66,6 +66,23 @@ class SandboxBrokerJobApiMigrationTests(unittest.TestCase):
         self.assertIn("lease_token_hash = p_lease_token_hash", claim)
         self.assertIn("revision = revision + 1", claim)
 
+    def test_expired_running_jobs_are_quarantined_before_any_new_claim(self):
+        claim = self.sql.split("AS $claim$", 1)[1].split("$claim$;", 1)[0]
+        quarantine = claim.index("state = 'NEEDS_RECONCILIATION'")
+        next_claim = claim.index("SELECT job_id INTO selected_job")
+        self.assertLess(quarantine, next_claim)
+        quarantine_block = claim[claim.rfind("UPDATE public.sandbox_broker_jobs", 0, quarantine):next_claim]
+        self.assertIn("WHERE state = 'RUNNING'", quarantine_block)
+        self.assertIn("lease_expires_at <= clock_timestamp()", quarantine_block)
+        self.assertIn("lease_deadline_at <= clock_timestamp()", quarantine_block)
+        self.assertIn("lease_owner = NULL", quarantine_block)
+        self.assertIn("lease_token_hash = NULL", quarantine_block)
+        self.assertIn("lease_expires_at = NULL", quarantine_block)
+        self.assertIn("lease_deadline_at = NULL", quarantine_block)
+        self.assertIn("revision = revision + 1", quarantine_block)
+        self.assertIn("EXECUTION_LEASE_EXPIRED_REQUIRES_RECONCILIATION", quarantine_block)
+        self.assertNotIn("SET state = 'QUEUED'", quarantine_block)
+
     def test_heartbeat_is_fenced_and_bounded_by_absolute_deadline(self):
         heartbeat = self.sql.split("AS $heartbeat$", 1)[1].split("$heartbeat$;", 1)[0]
         self.assertIn("lease_owner = p_supervisor_id", heartbeat)
