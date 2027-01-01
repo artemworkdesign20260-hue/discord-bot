@@ -85,6 +85,29 @@ class SandboxBrokerWorkerAssignmentHistoryMigrationTests(unittest.TestCase):
         self.assertIn("REVOKE GRANT OPTION FOR EXECUTE ON FUNCTION", self.sql)
         self.assertIn("expected exactly one broker worker assignment function", self.sql)
 
+    def test_assignment_function_owner_has_column_scoped_job_access(self):
+        self.assertIn(
+            "REVOKE ALL ON TABLE public.sandbox_broker_jobs\\n"
+            "    FROM sandbox_broker_assignment_owner",
+            self.sql,
+        )
+        self.assertIn(
+            "GRANT SELECT (",
+            self.sql,
+        )
+        self.assertIn(
+            "assigned_worker_id, assigned_attempt_count",
+            self.sql,
+        )
+        self.assertIn(
+            "GRANT UPDATE (",
+            self.sql,
+        )
+        self.assertIn(
+            "worker_assigned_at, updated_at",
+            self.sql,
+        )
+
     def test_runner_image_digest_is_not_misrepresented_as_isolation_proof(self):
         self.assertIn("identity, not an allowlist or proof of isolation", self.sql)
         self.assertIn("does not launch or attest a Worker", self.sql)
