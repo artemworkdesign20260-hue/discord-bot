@@ -208,6 +208,21 @@ class SandboxBrokerReceiptTrustPostgresTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(asyncpg.InvalidParameterValueError):
             await self.consume(entries)
 
+    async def test_two_worker_receipts_are_rejected(self):
+        entries = self.entries()
+        entries[1] = {
+            "purpose": "worker-result",
+            "issuer": "worker-attempt-0002",
+            "key_id": "worker-key-01",
+            "receipt_id": "anotherWorkerNonce_123456",
+        }
+        with self.assertRaises(asyncpg.InvalidParameterValueError):
+            await self.consume(entries)
+        count = await self.connection.fetchval(
+            "SELECT count(*) FROM public.sandbox_broker_receipt_nonces"
+        )
+        self.assertEqual(count, 0)
+
     async def test_supervisor_can_call_functions_but_cannot_read_tables(self):
         await self.connection.execute("SET ROLE sandbox_broker_supervisor")
         key = await self.connection.fetchval(
