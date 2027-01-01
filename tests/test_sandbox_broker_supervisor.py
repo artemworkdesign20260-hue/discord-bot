@@ -77,8 +77,8 @@ class PostgresBrokerSupervisorTests(unittest.IsolatedAsyncioTestCase):
             "qa_profile": "discord-offline-v1",
             "attempt_count": 1,
             "revision": 7,
-            "deadline_at": "deadline",
-            "lease_expires_at": "expiry",
+            "deadline_at": DEADLINE,
+            "lease_expires_at": EXPIRY,
         }
         lease = await supervisor.claim_one()
         pool.result = True
@@ -105,8 +105,8 @@ class PostgresBrokerSupervisorTests(unittest.IsolatedAsyncioTestCase):
             "qa_profile": "discord-offline-v1",
             "attempt_count": 1,
             "revision": 7,
-            "deadline_at": "deadline",
-            "lease_expires_at": "expiry",
+            "deadline_at": DEADLINE,
+            "lease_expires_at": EXPIRY,
         }
         lease = await supervisor.claim_one()
         pool.result = False
@@ -126,8 +126,8 @@ class PostgresBrokerSupervisorTests(unittest.IsolatedAsyncioTestCase):
             qa_profile="discord-offline-v1",
             attempt_count=1,
             revision=1,
-            deadline_at="deadline",
-            lease_expires_at="expiry",
+            deadline_at=DEADLINE,
+            lease_expires_at=EXPIRY,
             _lease_token="T" * 48,
         )
         with self.assertRaises(RuntimeError):
@@ -146,8 +146,8 @@ class PostgresBrokerSupervisorTests(unittest.IsolatedAsyncioTestCase):
             qa_profile="discord-offline-v1",
             attempt_count=1,
             revision=1,
-            deadline_at="deadline",
-            lease_expires_at="expiry",
+            deadline_at=DEADLINE,
+            lease_expires_at=EXPIRY,
             _lease_token="T" * 48,
         )
         with self.assertRaises(ValueError):
@@ -177,8 +177,8 @@ class PostgresBrokerSupervisorTests(unittest.IsolatedAsyncioTestCase):
             qa_profile="discord-offline-v1",
             attempt_count=1,
             revision=1,
-            deadline_at="deadline",
-            lease_expires_at="expiry",
+            deadline_at=DEADLINE,
+            lease_expires_at=EXPIRY,
             _lease_token="é" * 40,
         )
         with self.assertRaises(ValueError):
@@ -198,8 +198,8 @@ class PostgresBrokerSupervisorTests(unittest.IsolatedAsyncioTestCase):
             qa_profile="discord-offline-v1",
             attempt_count=1,
             revision=1,
-            deadline_at="deadline",
-            lease_expires_at="expiry",
+            deadline_at=DEADLINE,
+            lease_expires_at=EXPIRY,
             _lease_token="T" * 48,
         )
         with self.assertRaises(ValueError):
@@ -219,8 +219,8 @@ class PostgresBrokerSupervisorTests(unittest.IsolatedAsyncioTestCase):
             qa_profile="discord-offline-v1",
             attempt_count=1,
             revision=True,
-            deadline_at="deadline",
-            lease_expires_at="expiry",
+            deadline_at=DEADLINE,
+            lease_expires_at=EXPIRY,
             _lease_token="T" * 48,
         )
         with self.assertRaises(ValueError):
