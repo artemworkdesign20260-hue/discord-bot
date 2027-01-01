@@ -35,7 +35,7 @@ class SandboxBrokerReceiptKeyImmutabilityMigrationTests(unittest.TestCase):
         self.assertIn("'public.sandbox_broker_receipt_keys', 'TRIGGER'", preflight)
         self.assertIn("requires CREATE on public and TRIGGER on the receipt key table", preflight)
         self.assertIn(
-            "ALTER FUNCTION public.sandbox_broker_guard_receipt_key_mutation()\\n    OWNER TO sandbox_broker_receipt_owner",
+            "ALTER FUNCTION public.sandbox_broker_guard_receipt_key_mutation()\n    OWNER TO sandbox_broker_receipt_owner",
             self.sql,
         )
 
