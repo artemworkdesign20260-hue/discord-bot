@@ -202,15 +202,19 @@ class SandboxBrokerReceiptTrustPostgresTests(unittest.IsolatedAsyncioTestCase):
     async def test_not_yet_valid_keys_are_not_returned(self):
         await self.connection.execute(
             """
-            UPDATE public.sandbox_broker_receipt_keys
-            SET not_before = clock_timestamp() + INTERVAL '1 hour',
-                not_after = clock_timestamp() + INTERVAL '2 hours'
-            WHERE purpose = 'worker-result'
-            """
+            INSERT INTO public.sandbox_broker_receipt_keys
+                (purpose, issuer, key_id, public_key, not_before, not_after)
+            VALUES (
+                'worker-result', 'worker-attempt-0002', 'worker-key-future',
+                $1, clock_timestamp() + INTERVAL '1 hour',
+                clock_timestamp() + INTERVAL '2 hours'
+            )
+            """,
+            b"f" * 32,
         )
         key = await self.connection.fetchval(
             "SELECT public.sandbox_broker_lookup_receipt_key($1, $2, $3)",
-            "worker-result", "worker-attempt-0002", "worker-key-01",
+            "worker-result", "worker-attempt-0002", "worker-key-future",
         )
         self.assertIsNone(key)
 
@@ -332,13 +336,19 @@ class SandboxBrokerReceiptTrustPostgresTests(unittest.IsolatedAsyncioTestCase):
     async def test_not_yet_valid_provider_key_prevents_partial_consumption(self):
         await self.connection.execute(
             """
-            UPDATE public.sandbox_broker_receipt_keys
-            SET not_before = clock_timestamp() + INTERVAL '1 hour',
-                not_after = clock_timestamp() + INTERVAL '2 hours'
-            WHERE purpose = 'provider-cleanup'
-            """
+            INSERT INTO public.sandbox_broker_receipt_keys
+                (purpose, issuer, key_id, public_key, not_before, not_after)
+            VALUES (
+                'provider-cleanup', 'cloud-provider', 'provider-key-future',
+                $1, clock_timestamp() + INTERVAL '1 hour',
+                clock_timestamp() + INTERVAL '2 hours'
+            )
+            """,
+            b"f" * 32,
         )
-        self.assertIs(await self.consume(self.entries()), False)
+        entries = self.entries()
+        entries[1]["key_id"] = "provider-key-future"
+        self.assertIs(await self.consume(entries), False)
         count = await self.connection.fetchval(
             "SELECT count(*) FROM public.sandbox_broker_receipt_nonces"
         )
