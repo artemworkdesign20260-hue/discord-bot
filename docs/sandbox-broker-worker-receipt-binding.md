@@ -1,7 +1,10 @@
 # Worker receipt binding contract
 
 Status: partial implementation with database-backed assignment, runner-image
-admission, trusted receipt-key lookup, and durable atomic replay protection.
+admission, trusted receipt-key lookup, durable atomic replay protection, and
+an outcome writer bound to immutable current assignment history. The outcome
+writer rejects every PASSED claim until authenticated Worker receipt evidence
+is durably verified and integrated. 
 `sandbox_worker_receipts.py` provides bounded JSON parsing, Ed25519
 verification for separate Worker and provider receipts, and exact assignment
 binding. `sandbox_broker_receipt_postgres.py` and the dedicated-broker
@@ -153,7 +156,13 @@ A receipt is eligible to become an outcome candidate only if all checks pass:
 6. A PASS requires all mandatory checks and health checks to be true. Worker
    assertions alone do not prove provider cleanup or host isolation.
 7. The Supervisor, not the worker, records the outcome using the existing
-   lease-token and revision fencing.
+   lease-token and revision fencing. Migration
+   `20270101p_sandbox_broker_outcome_assignment_binding.sql` additionally
+   requires the job row to match its immutable current Worker assignment
+   history. It rejects missing or stale assignments and preserves the live
+   lease checks. It currently rejects all `PASSED` outcomes because the
+   authenticated signed Worker receipt is not yet durably persisted and bound
+   to the outcome transaction.
 
 Any mismatch, missing key, expired/revoked key, replay, timeout, malformed
 receipt, or verifier outage must fail closed and must not create a PASSED
@@ -303,9 +312,13 @@ transaction while a second connection attempts to record an outcome. It
 confirms the outcome waits on the row lock, then returns false after the
 quarantine commits; the final job is `NEEDS_RECONCILIATION`, the execution
 lease identity is cleared, the revision is incremented once, and no outcome
-candidate is written. The PostgreSQL cleanup suite applies migrations E, G, F,
-and H in order to exercise both the job claim/quarantine and cleanup lifecycle
-functions.
+candidate is written. The PostgreSQL cleanup suite now applies migrations E, G, F, H, K, L, N, O,
+and P in order. It exercises assignment admission/history, exact assignment
+binding during outcome recording, least-privilege access, and cleanup lifecycle
+functions. The outcome integration tests verify missing assignments, stale
+attempts, and a concurrent attempt advance while an outcome call waits on the
+job-row lock. A passing boolean-only claim is explicitly rejected without
+mutating the job; signed Worker receipt persistence is still not implemented.
 
 ## Implementation gates
 
@@ -313,8 +326,12 @@ functions.
    runner-image admission are implemented by
    `20270101k_sandbox_broker_worker_assignment.sql`,
    `20270101l_sandbox_broker_worker_assignment_history.sql`,
-   `20270101n_sandbox_broker_runner_image_allowlist.sql`, and the fenced
-   `PostgresBrokerSupervisor.assign_worker` adapter. PostgreSQL CI exercises
+   `20270101n_sandbox_broker_runner_image_allowlist.sql`,
+   `20270101o_sandbox_broker_assignment_history_schema_guard.sql`, and the
+   fenced `PostgresBrokerSupervisor.assign_worker` adapter. Migration
+   `20270101p_sandbox_broker_outcome_assignment_binding.sql` binds outcome
+   recording to that immutable current assignment and refuses boolean-only
+   PASSED claims. PostgreSQL CI exercises
    assignment, history, unknown/revoked-image rejection, and runtime-role
    access boundaries. Still required: provision the separate broker database,
    define and securely operate the approved image inventory, and wire a
@@ -339,7 +356,9 @@ functions.
 4. Persist the complete verified receipt and its exact assignment binding
    atomically through narrowly scoped SECURITY DEFINER functions. The current
    nonce function stores replay identities only; it does not persist the signed
-   payload or create a PASSED outcome.
+   payload. Outcome recording now requires the immutable current Worker
+   assignment, but deliberately rejects PASSED until this receipt-persistence
+   and verification transaction exists.
 5. The standalone receipt verifier now requires the caller to supply the configured `expected_provider_issuer`; a valid signature from some other registered provider is rejected before replay consumption. This narrows issuer substitution, but it does not establish provider account scope or bind the receipt to a persisted resource lifecycle record. Those remain separate, unimplemented requirements.
 
 The verifier supports a separately provider-signed cleanup receipt
