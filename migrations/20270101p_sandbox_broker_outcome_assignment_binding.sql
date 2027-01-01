@@ -133,4 +133,55 @@ GRANT EXECUTE ON FUNCTION public.sandbox_broker_record_outcome(
     TEXT, TEXT, TEXT, BIGINT, TEXT, TEXT, BOOLEAN, BOOLEAN, BOOLEAN
 ) TO sandbox_broker_supervisor;
 
+-- CREATE OR REPLACE preserves prior ACLs. Strip every unexpected grantee and
+-- remove the Supervisor's ability to delegate this narrowly scoped function.
+DO $outcome_function_acl_hardening$
+DECLARE
+    outcome_oid OID;
+    owner_oid OID;
+    supervisor_oid OID;
+    grantee_record RECORD;
+BEGIN
+    SELECT procedure.oid, procedure.proowner, supervisor.oid
+    INTO outcome_oid, owner_oid, supervisor_oid
+    FROM pg_catalog.pg_proc procedure
+    JOIN pg_catalog.pg_namespace namespace
+      ON namespace.oid = procedure.pronamespace
+    JOIN pg_catalog.pg_roles supervisor
+      ON supervisor.rolname = 'sandbox_broker_supervisor'
+    WHERE namespace.nspname = 'public'
+      AND procedure.proname = 'sandbox_broker_record_outcome'
+      AND pg_catalog.oidvectortypes(procedure.proargtypes)
+          = 'text, text, text, bigint, text, text, boolean, boolean, boolean';
+
+    IF outcome_oid IS NULL OR owner_oid <> (
+        SELECT oid FROM pg_catalog.pg_roles
+        WHERE rolname = 'sandbox_broker_cleanup_owner'
+    ) OR supervisor_oid IS NULL THEN
+        RAISE EXCEPTION 'outcome function owner, signature, or Supervisor role is invalid';
+    END IF;
+
+    FOR grantee_record IN
+        SELECT DISTINCT role.rolname
+        FROM pg_catalog.pg_proc procedure
+        CROSS JOIN LATERAL pg_catalog.aclexplode(
+            COALESCE(
+                procedure.proacl,
+                pg_catalog.acldefault('f', procedure.proowner)
+            )
+        ) privilege
+        JOIN pg_catalog.pg_roles role ON role.oid = privilege.grantee
+        WHERE procedure.oid = outcome_oid
+          AND privilege.grantee NOT IN (owner_oid, supervisor_oid)
+    LOOP
+        EXECUTE pg_catalog.format(
+            'REVOKE ALL ON FUNCTION public.sandbox_broker_record_outcome(TEXT, TEXT, TEXT, BIGINT, TEXT, TEXT, BOOLEAN, BOOLEAN, BOOLEAN) FROM %I CASCADE',
+            grantee_record.rolname
+        );
+    END LOOP;
+
+    EXECUTE 'REVOKE GRANT OPTION FOR EXECUTE ON FUNCTION public.sandbox_broker_record_outcome(TEXT, TEXT, TEXT, BIGINT, TEXT, TEXT, BOOLEAN, BOOLEAN, BOOLEAN) FROM sandbox_broker_supervisor CASCADE';
+END;
+$outcome_function_acl_hardening$;
+
 COMMIT;
