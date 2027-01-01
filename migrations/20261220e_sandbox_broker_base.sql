@@ -25,6 +25,13 @@ BEGIN
     END LOOP;
 
     IF EXISTS (
+        SELECT 1 FROM pg_catalog.pg_roles
+        WHERE rolname = 'sandbox_broker_worker' AND rolcanlogin
+    ) THEN
+        RAISE EXCEPTION 'QA broker worker role must be NOLOGIN and receive no database credentials';
+    END IF;
+
+    IF EXISTS (
         SELECT 1
         FROM pg_catalog.pg_roles role
         WHERE role.rolname IN (
