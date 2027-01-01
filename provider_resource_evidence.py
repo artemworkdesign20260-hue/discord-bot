@@ -111,6 +111,8 @@ class ProviderDestroyReceipt:
             raise ValueError("provider destroy receipt does not match the exact job resource identity")
         if not isinstance(value["destroy_operation_id"], str) or not _SAFE.fullmatch(value["destroy_operation_id"]):
             raise ValueError("provider destroy operation id is invalid")
+        if value["destroy_operation_id"] == identity.create_operation_id:
+            raise ValueError("provider destroy operation id must differ from the create operation id")
         if not isinstance(value["observed_state"], str) or value["observed_state"] not in _STATES:
             raise ValueError("provider destroy observed state is invalid")
         if not isinstance(value["observed_at"], str):
