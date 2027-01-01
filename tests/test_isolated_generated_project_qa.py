@@ -47,6 +47,15 @@ class IsolatedGeneratedProjectQATests(unittest.IsolatedAsyncioTestCase):
         changed["main.py"] += "# changed\n"
         self.assertNotEqual(artifact_sha256(self.files), artifact_sha256(changed))
 
+    def test_rejects_non_string_paths_before_sorting(self):
+        for files in (
+            {1: "not-a-path", "main.py": "pass"},
+            {None: "not-a-path"},
+        ):
+            with self.subTest(files=files):
+                with self.assertRaisesRegex(ValueError, "invalid path"):
+                    artifact_sha256(files)
+
     def test_rejects_empty_artifact_and_unsafe_paths(self):
         for files in (
             {},
