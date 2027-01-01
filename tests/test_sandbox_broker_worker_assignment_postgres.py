@@ -11,6 +11,7 @@ DSN = os.environ.get("GROX_BROKER_TEST_DSN")
 ROOT = Path(__file__).resolve().parents[1]
 MIGRATION_K = ROOT / "migrations" / "20270101k_sandbox_broker_worker_assignment.sql"
 MIGRATION_L = ROOT / "migrations" / "20270101l_sandbox_broker_worker_assignment_history.sql"
+MIGRATION_N = ROOT / "migrations" / "20270101n_sandbox_broker_runner_image_allowlist.sql"
 
 
 @unittest.skipUnless(DSN, "dedicated ephemeral PostgreSQL test service is not configured")
@@ -48,12 +49,23 @@ class SandboxBrokerWorkerAssignmentPostgresTests(unittest.IsolatedAsyncioTestCas
         )
         await self.connection.execute(MIGRATION_K.read_text(encoding="utf-8"))
         await self.connection.execute(MIGRATION_L.read_text(encoding="utf-8"))
+        await self.connection.execute(MIGRATION_N.read_text(encoding="utf-8"))
         self.supervisor_id = "supervisor-test-01"
         self.token_hash = "a" * 64
         self.tenant_id = "tenant-test-001"
         self.artifact_sha256 = "b" * 64
         self.image_digest = "c" * 64
         self.now = datetime.now(timezone.utc)
+        await self.connection.execute(
+            """
+            INSERT INTO public.sandbox_broker_runner_image_allowlist (
+                platform, qa_profile, image_digest
+            ) VALUES ('Discord', 'discord-offline-v1', $1)
+            ON CONFLICT (platform, qa_profile, image_digest) DO UPDATE
+                SET revoked_at = NULL
+            """,
+            self.image_digest,
+        )
 
     async def asyncTearDown(self):
         await self.connection.close()
@@ -165,6 +177,42 @@ class SandboxBrokerWorkerAssignmentPostgresTests(unittest.IsolatedAsyncioTestCas
             [job_id, expired_job],
         )
         self.assertEqual(count, 0)
+
+    async def test_unapproved_or_revoked_runner_image_is_rejected(self):
+        unapproved_job = await self.create_job()
+        with self.assertRaises(asyncpg.CheckViolationError):
+            await self.assign(
+                unapproved_job,
+                "worker-" + secrets.token_hex(8),
+                image_digest="d" * 64,
+            )
+
+        await self.connection.execute(
+            """
+            UPDATE public.sandbox_broker_runner_image_allowlist
+            SET revoked_at = clock_timestamp()
+            WHERE platform = 'Discord'
+              AND qa_profile = 'discord-offline-v1'
+              AND image_digest = $1
+            """,
+            self.image_digest,
+        )
+        revoked_job = await self.create_job()
+        with self.assertRaises(asyncpg.CheckViolationError):
+            await self.assign(
+                revoked_job,
+                "worker-" + secrets.token_hex(8),
+            )
+
+        rows = await self.connection.fetch(
+            """
+            SELECT assigned_worker_id
+            FROM public.sandbox_broker_jobs
+            WHERE job_id = ANY($1::text[])
+            """,
+            [unapproved_job, revoked_job],
+        )
+        self.assertEqual([row["assigned_worker_id"] for row in rows], [None, None])
 
     async def test_worker_identity_cannot_be_reused_across_jobs(self):
         first_job = await self.create_job()
