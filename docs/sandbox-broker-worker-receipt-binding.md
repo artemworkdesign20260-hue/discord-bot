@@ -362,10 +362,13 @@ mutating the job; signed Worker receipt persistence is still not implemented.
    from that role. Mere membership that only permits `SET ROLE` is not enough,
    because this migration does not switch roles; the earlier registry
    migration intentionally removes its temporary owner-role membership from
-   the ordinary migration executor. Still required: operator
-   key provisioning/rotation procedures and independent review of the database
-   migration. Never trust a key
-   embedded in a receipt.
+   the ordinary migration executor. The migration also independently requires
+   `CREATE` on the `public` schema (to create the trigger function) and
+   `TRIGGER` on the receipt key table (to install the guard). The owner role
+   deliberately has no schema `CREATE` grant, so inheriting owner-role
+   privileges alone is insufficient. Still required: operator key
+   provisioning/rotation procedures and independent review of the database
+   migration. Never trust a key embedded in a receipt.
 4. Persist the complete verified receipt and its exact assignment binding
    atomically through narrowly scoped SECURITY DEFINER functions. The current
    nonce function stores replay identities only; it does not persist the signed
