@@ -44,6 +44,10 @@ class SandboxBrokerRunnerImageAllowlistMigrationTests(unittest.TestCase):
         self.assertIn("OWNER TO sandbox_broker_runner_image_owner", self.sql)
         self.assertIn("GRANT SELECT ON public.sandbox_broker_runner_image_allowlist", self.sql)
         self.assertIn(
+            "GRANT UPDATE (revoked_at) ON public.sandbox_broker_runner_image_allowlist",
+            self.sql,
+        )
+        self.assertIn(
             "FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker, sandbox_broker_supervisor CASCADE",
             self.sql,
         )
