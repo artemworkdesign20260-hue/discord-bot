@@ -175,6 +175,33 @@ class SandboxBrokerReceiptTrustPostgresTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(count, 0)
 
+    async def test_not_yet_valid_provider_key_prevents_partial_consumption(self):
+        await self.connection.execute(
+            """
+            UPDATE public.sandbox_broker_receipt_keys
+            SET not_before = clock_timestamp() + INTERVAL '1 hour',
+                not_after = clock_timestamp() + INTERVAL '2 hours'
+            WHERE purpose = 'provider-cleanup'
+            """
+        )
+        self.assertIs(await self.consume(self.entries()), False)
+        count = await self.connection.fetchval(
+            "SELECT count(*) FROM public.sandbox_broker_receipt_nonces"
+        )
+        self.assertEqual(count, 0)
+
+    async def test_replay_expiry_is_bounded_to_fifteen_minutes(self):
+        with self.assertRaises(asyncpg.InvalidParameterValueError):
+            await self.connection.fetchval(
+                "SELECT public.sandbox_broker_consume_receipt_nonces($1::jsonb, $2::timestamptz)",
+                json.dumps(self.entries(), sort_keys=True, separators=(",", ":")),
+                datetime.now(timezone.utc) + timedelta(minutes=16),
+            )
+        count = await self.connection.fetchval(
+            "SELECT count(*) FROM public.sandbox_broker_receipt_nonces"
+        )
+        self.assertEqual(count, 0)
+
     async def test_duplicate_entries_are_rejected(self):
         entries = self.entries()
         entries[1] = dict(entries[0])
