@@ -24,6 +24,10 @@ BEGIN
 END;
 $preflight$;
 
+-- Temporarily grant the NOLOGIN function/table owner role to the migration
+-- operator so ownership can be transferred, then revoke it before commit.
+GRANT sandbox_broker_auth_owner TO CURRENT_USER;
+
 CREATE TABLE IF NOT EXISTS public.sandbox_broker_artifacts (
     object_key TEXT PRIMARY KEY
         CHECK (object_key ~ '^v1/[0-9a-f]{64}$'),
@@ -94,5 +98,7 @@ GRANT EXECUTE ON FUNCTION public.sandbox_broker_put_artifact(TEXT, BYTEA)
 GRANT EXECUTE ON FUNCTION public.sandbox_broker_get_artifact(TEXT)
     TO sandbox_broker_api;
 GRANT USAGE ON SCHEMA public TO sandbox_broker_api;
+
+REVOKE sandbox_broker_auth_owner FROM CURRENT_USER;
 
 COMMIT;
