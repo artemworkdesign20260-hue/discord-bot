@@ -77,7 +77,7 @@ def create_broker_app(
             return web.json_response({"error": "request_too_large"}, status=413)
 
         try:
-            payload = json.loads(raw_body)
+            payload = json.loads(raw_body, object_pairs_hook=_unique_json_object)
             submission = QAJobSubmission.from_mapping(payload)
         except (json.JSONDecodeError, UnicodeDecodeError, TypeError, ValueError):
             return web.json_response({"error": "invalid_job_submission"}, status=400)
