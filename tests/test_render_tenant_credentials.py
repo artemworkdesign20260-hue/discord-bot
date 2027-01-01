@@ -35,7 +35,7 @@ def service_record():
 
 
 class RenderTenantCredentialHandoffTests(IsolatedAsyncioTestCase):
-    def make_request(self, *, env_pages=None, service=None, put_status=200, put_error=None):
+    def make_request(self, *, env_pages=None, service=None, put_status=200, put_error=None, put_readback=None):
         calls = []
         pages = list(env_pages or [[]])
 
@@ -44,6 +44,10 @@ class RenderTenantCredentialHandoffTests(IsolatedAsyncioTestCase):
             if url.endswith(f"/services/{SERVICE_ID}"):
                 return 200, service if service is not None else service_record()
             if url.endswith("/env-vars") and method == "GET":
+                if any(call[0] == "PUT" for call in calls) and put_readback is not None:
+                    return 200, put_readback
+                if any(call[0] == "PUT" for call in calls) and put_status == 200:
+                    return 200, [{"envVar": {"key": "DATABASE_URL", "value": DATABASE_URL}}]
                 if pages:
                     return 200, pages.pop(0)
                 return 200, []
@@ -82,7 +86,16 @@ class RenderTenantCredentialHandoffTests(IsolatedAsyncioTestCase):
         self.assertEqual(calls[2][0], "PUT")
         self.assertTrue(calls[2][1].endswith("/env-vars/DATABASE_URL"))
         self.assertEqual(calls[2][3], {"value": DATABASE_URL})
+        self.assertEqual([call[0] for call in calls], ["GET", "GET", "PUT", "GET"])
         self.assertFalse(any("replace" in str(call) for call in calls))
+
+    async def test_successful_put_requires_exact_secret_readback(self):
+        request, calls = self.make_request(
+            put_readback=[{"envVar": {"key": "DATABASE_URL", "value": "postgresql://wrong"}}]
+        )
+        with self.assertRaisesRegex(RenderTenantCredentialError, "read-back did not confirm"):
+            await self.deliver(request)
+        self.assertEqual([call[0] for call in calls], ["GET", "GET", "PUT", "GET"])
 
     async def test_lease_loss_after_render_put_prevents_success_report(self):
         request, calls = self.make_request()
