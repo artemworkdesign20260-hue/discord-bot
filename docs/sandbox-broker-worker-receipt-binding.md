@@ -178,7 +178,9 @@ fail-closed SQL behavior until this evidence path is implemented end-to-end.
    interface are implemented in `sandbox_worker_receipts.py`.
 3. The dedicated-broker migration and async PostgreSQL adapters now implement
    trusted public-key lookup with validity/revocation checks and atomic
-   consumption of both receipt IDs. Unit tests cover cross-tenant/attempt/
+   consumption of both receipt IDs. The nonce transaction locks both active
+   trust-key rows while consuming the pair, serializing acceptance against
+   concurrent operator revocation. Unit tests cover cross-tenant/attempt/
    revision/artifact/image substitution, wrong Worker, provider cleanup/
    isolation mismatch, replay, invalid signatures, duplicate keys, invalid
    UTF-8, oversized input, and unavailable trust services. An ephemeral
