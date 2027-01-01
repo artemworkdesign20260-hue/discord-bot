@@ -236,6 +236,7 @@ async def verify_worker_and_cleanup_receipts(
     *,
     key_registry: ReceiptKeyRegistry,
     replay_store: ReceiptReplayStore,
+    expected_provider_issuer: str,
     now: int | None = None,
 ) -> VerifiedWorkerReceipt:
     """Verify signatures, assignment fields, and atomic replay for two claims.
@@ -288,6 +289,12 @@ async def verify_worker_and_cleanup_receipts(
 
     if not isinstance(provider["issuer"], str) or not _ID.fullmatch(provider["issuer"]):
         raise ReceiptVerificationError("Provider receipt issuer is invalid.")
+    if (
+        not isinstance(expected_provider_issuer, str)
+        or not _ID.fullmatch(expected_provider_issuer)
+        or provider["issuer"] != expected_provider_issuer
+    ):
+        raise ReceiptVerificationError("Provider receipt issuer does not match the configured provider.")
     if not isinstance(provider["key_id"], str) or not _ID.fullmatch(provider["key_id"]):
         raise ReceiptVerificationError("Provider receipt key identity is invalid.")
     if not isinstance(provider["receipt_id"], str) or not _RECEIPT_ID.fullmatch(provider["receipt_id"]):
