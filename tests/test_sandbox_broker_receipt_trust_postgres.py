@@ -161,6 +161,45 @@ class SandboxBrokerReceiptTrustPostgresTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(worker_count, 0)
 
+    async def test_concurrent_revocation_waits_for_accepted_receipt_transaction(self):
+        other = await asyncpg.connect(DSN)
+        revoke_task = None
+        try:
+            async with self.connection.transaction():
+                accepted = await self.consume(self.entries())
+                self.assertIs(accepted, True)
+                revoke_task = asyncio.create_task(
+                    other.execute(
+                        """
+                        UPDATE public.sandbox_broker_receipt_keys
+                        SET revoked_at = clock_timestamp()
+                        WHERE purpose = 'worker-result'
+                          AND issuer = 'worker-attempt-0002'
+                          AND key_id = 'worker-key-01'
+                        """
+                    )
+                )
+                # The receipt function must retain FOR SHARE locks until this
+                # transaction commits, so operator revocation cannot overtake it.
+                await asyncio.sleep(0.1)
+                self.assertFalse(revoke_task.done())
+            await asyncio.wait_for(revoke_task, timeout=5)
+            revoked = await other.fetchval(
+                """
+                SELECT revoked_at IS NOT NULL
+                FROM public.sandbox_broker_receipt_keys
+                WHERE purpose = 'worker-result'
+                  AND issuer = 'worker-attempt-0002'
+                  AND key_id = 'worker-key-01'
+                """
+            )
+            self.assertIs(revoked, True)
+        finally:
+            if revoke_task is not None and not revoke_task.done():
+                revoke_task.cancel()
+                await asyncio.gather(revoke_task, return_exceptions=True)
+            await other.close()
+
     async def test_revoked_provider_key_prevents_partial_consumption(self):
         await self.connection.execute(
             """
