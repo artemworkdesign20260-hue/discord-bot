@@ -75,6 +75,10 @@ class SandboxBrokerWorkerAssignmentMigrationTests(unittest.TestCase):
         self.assertIn("FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker CASCADE", self.sql)
         self.assertIn("TO sandbox_broker_supervisor", self.sql)
         self.assertIn("REVOKE sandbox_broker_assignment_owner FROM CURRENT_USER", self.sql)
+        self.assertIn("DO $function_acl_hardening$", self.sql)
+        self.assertIn("pg_catalog.aclexplode", self.sql)
+        self.assertIn("privilege.grantee NOT IN (owner_oid, supervisor_oid)", self.sql)
+        self.assertIn("REVOKE GRANT OPTION FOR EXECUTE ON FUNCTION", self.sql)
         grants = re.findall(
             r"GRANT EXECUTE ON FUNCTION public\.sandbox_broker_assign_worker",
             self.sql,
