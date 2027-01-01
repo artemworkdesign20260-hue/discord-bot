@@ -76,8 +76,12 @@ fields (plus a detached Ed25519 signature envelope):
 
 The verifier uses Ed25519 via the pinned `cryptography` dependency so the
 Supervisor can verify with a trusted public key without giving the worker a
-shared signing secret. Key lookup is an injected `ReceiptKeyRegistry` contract;
-the module does not ship a registry or trust a public key supplied by a receipt.
+shared signing secret. The dedicated-broker migration now defines
+`sandbox_broker_receipt_keys` with purpose/issuer/key binding, validity
+windows, and revocation, and `PostgresReceiptTrustAdapters` performs lookup
+through a SECURITY DEFINER function. The migration deliberately provides no
+runtime key-write path: provisioning and revocation are operator-controlled.
+The verifier never trusts a public key supplied by a receipt.
 A separate provider-signed receipt binds the same assignment and worker ID,
 asserts an isolation-attestation digest, and records `cleanup_status=DELETED`.
 The provider signature authenticates the provider's statement; it does not
@@ -138,20 +142,26 @@ fail-closed SQL behavior until this evidence path is implemented end-to-end.
    these migrations to Grox production Neon.
 2. The v1 canonical Worker/provider receipt schema, bounded duplicate-safe JSON
    parser, Ed25519 signature checks, exact assignment binding, and atomic replay
-   store interface are implemented in `sandbox_worker_receipts.py`. Unit tests
-   cover cross-tenant/attempt/revision/artifact/image substitution, wrong
-   Worker, provider cleanup/isolation mismatch, replay, invalid signatures,
-   duplicate keys, invalid UTF-8, oversized input, and unavailable trust services.
-3. Still required: deploy the trusted key registry with key rotation/revocation
-   and a durable atomic replay-store adapter; add integration tests for revoked
-   keys, transaction rollback, and service outages. Never trust a key embedded
-   in a receipt.
-4. Persist the verified receipt and its exact assignment binding atomically
-   through narrowly scoped SECURITY DEFINER functions.
+   interface are implemented in `sandbox_worker_receipts.py`.
+3. The dedicated-broker migration and async PostgreSQL adapters now implement
+   trusted public-key lookup with validity/revocation checks and atomic
+   consumption of both receipt IDs. Unit tests cover cross-tenant/attempt/
+   revision/artifact/image substitution, wrong Worker, provider cleanup/
+   isolation mismatch, replay, invalid signatures, duplicate keys, invalid
+   UTF-8, oversized input, and unavailable trust services. An ephemeral
+   PostgreSQL integration test exercises key lookup, revocation, replay
+   rollback, and supervisor-only access in CI. Still required: operator key
+   provisioning/rotation procedures and independent review of the database
+   migration. Never trust a key embedded in a receipt.
+4. Persist the complete verified receipt and its exact assignment binding
+   atomically through narrowly scoped SECURITY DEFINER functions. The current
+   nonce function stores replay identities only; it does not persist the signed
+   payload or create a PASSED outcome.
 5. The verifier supports a separately provider-signed cleanup receipt bound
-   to the same assignment and Worker identity. Still required: implement the
-   provider adapter, independently query resource state, and persist cleanup
-   evidence tied to the exact account scope and resource lifecycle.
+   to the same assignment and Worker identity. Still required: bind the provider
+   account scope into the persisted assignment, implement the provider adapter,
+   independently query resource state, and persist cleanup evidence tied to
+   the exact account scope and resource lifecycle.
 6. Wire a real isolated worker lifecycle with resource limits, network policy,
    process supervision, logs, cancellation, timeout enforcement, and verified
    destruction.
