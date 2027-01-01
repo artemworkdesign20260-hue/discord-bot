@@ -337,7 +337,7 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
         from github_atomic_publish import publish_files_atomically
 
         invalid_headers = (
-            {"Authorization": "Bearer test\\r\\nX-Evil: yes"},
+            {"Authorization": "Bearer test" + chr(13) + chr(10) + "X-Evil: yes"},
             {"Authorization": "Bearer test", "authorization": "Bearer other"},
             {"Authorization": "токен"},
             {"Authorization": "x" * 8193},
