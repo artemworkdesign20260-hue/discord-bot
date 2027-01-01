@@ -93,7 +93,7 @@ $preflight$;
 GRANT sandbox_broker_cleanup_owner TO CURRENT_USER;
 
 REVOKE ALL ON TABLE public.sandbox_broker_jobs
-    FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker, sandbox_broker_supervisor;
+    FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker, sandbox_broker_supervisor CASCADE;
 
 -- Remove legacy direct table grants to every role except the table owner and
 -- the two dedicated NOLOGIN SECURITY DEFINER owners. PUBLIC and runtime-role
@@ -120,7 +120,7 @@ BEGIN
           )
     LOOP
         EXECUTE pg_catalog.format(
-            'REVOKE ALL ON TABLE public.sandbox_broker_jobs FROM %I',
+            'REVOKE ALL ON TABLE public.sandbox_broker_jobs FROM %I CASCADE',
             grantee_record.rolname
         );
     END LOOP;
