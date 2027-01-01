@@ -1,6 +1,6 @@
 import unittest
 import uuid
-from unittest.mock import AsyncMock, patch
+from unittest.mock import ANY, AsyncMock, patch
 
 from neon_tenant_provisioner import (
     NeonProvisioningReconciliationRequired,
@@ -559,7 +559,8 @@ class TenantProvisioningServiceTests(unittest.IsolatedAsyncioTestCase):
             )
         persist_ops.assert_awaited_once()
         provisioner.wait_for_operations.assert_awaited_once_with(
-            project_id="project-921", operation_ids=(operation_id,)
+            project_id="project-921", operation_ids=(operation_id,),
+            ensure_live_lease=ANY,
         )
         persist_project.assert_awaited_once()
         self.assertEqual(outcome.status, "project_created")
@@ -590,7 +591,8 @@ class TenantProvisioningServiceTests(unittest.IsolatedAsyncioTestCase):
             )
         persist_ops.assert_not_awaited()
         provisioner.wait_for_operations.assert_awaited_once_with(
-            project_id="project-921", operation_ids=(operation_id,)
+            project_id="project-921", operation_ids=(operation_id,),
+            ensure_live_lease=ANY,
         )
         self.assertEqual(outcome.status, "project_created")
 
@@ -620,7 +622,8 @@ class TenantProvisioningServiceTests(unittest.IsolatedAsyncioTestCase):
                 neon_region_id=REGION_ID,
             )
         provisioner.wait_for_operations.assert_awaited_once_with(
-            project_id="project-921", operation_ids=(operation_id,)
+            project_id="project-921", operation_ids=(operation_id,),
+            ensure_live_lease=ANY,
         )
         self.assertEqual(outcome.status, "project_created")
 
