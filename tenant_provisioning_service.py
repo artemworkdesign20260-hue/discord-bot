@@ -388,7 +388,7 @@ async def provision_tenant_neon_project(
                 tenant_project_name=tenant_project_name,
                 allow_create=allow_create,
                 before_create=record_create_intent if allow_create else None,
-                ensure_live_lease=ensure_live_lease if allow_create else None,
+                ensure_live_lease=ensure_live_lease,
             )
             operation_ids = tuple(project.operation_ids) or tuple(persisted_operation_ids)
             if not operation_ids and (
