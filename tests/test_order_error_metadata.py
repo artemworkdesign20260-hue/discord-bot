@@ -47,7 +47,10 @@ class OrderErrorMetadataTests(unittest.TestCase):
             and node.name == "process_order"
         )
         body = ast.get_source_segment(source, process_order)
-        error_transitions = body.count('order.status = "ERROR"')
+        error_transitions = (
+            body.count('order.status = "ERROR"')
+            + body.count('order.status = "INTERRUPTED"')
+        )
         self.assertGreater(error_transitions, 0)
         self.assertEqual(body.count("order.error_type ="), error_transitions)
         self.assertEqual(body.count("order.error_stage ="), error_transitions)

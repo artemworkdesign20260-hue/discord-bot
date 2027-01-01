@@ -6,6 +6,7 @@ updated only after GitHub has accepted the complete commit.
 from pathlib import PurePosixPath
 from urllib.parse import quote
 import re
+import unicodedata
 
 
 def build_github_tree_entries(root_dir: str, files: dict[str, str]) -> list[dict[str, str]]:
@@ -18,8 +19,20 @@ def build_github_tree_entries(root_dir: str, files: dict[str, str]) -> list[dict
     if (
         not root.parts
         or root.is_absolute()
-        or any(part in {"", ".", ".."} for part in root_parts)
         or "\\" in root_dir
+        or ":" in root_dir
+        or unicodedata.normalize("NFC", root_dir) != root_dir
+        or any(
+            part in {"", ".", ".."}
+            or part.endswith((".", " "))
+            or part.split(".", 1)[0].upper() in {
+            "CON", "PRN", "AUX", "NUL",
+            *(f"COM{index}" for index in range(1, 10)),
+            *(f"LPT{index}" for index in range(1, 10)),
+        }
+            or any(ord(character) < 32 or ord(character) == 127 for character in part)
+            for part in root_parts
+        )
     ):
         raise ValueError("Некоректний кореневий каталог проєкту.")
 
@@ -28,24 +41,53 @@ def build_github_tree_entries(root_dir: str, files: dict[str, str]) -> list[dict
 
     entries = []
     seen = set()
+    canonical_seen = set()
     for filename, content in sorted(files.items()):
         if not isinstance(filename, str) or not filename.strip():
             raise ValueError("Назва файлу проєкту порожня або некоректна.")
         raw_parts = filename.split("/")
         relative = PurePosixPath(filename)
+        reserved_windows_names = {
+            "CON", "PRN", "AUX", "NUL",
+            *(f"COM{index}" for index in range(1, 10)),
+            *(f"LPT{index}" for index in range(1, 10)),
+        }
         if (
             not relative.parts
             or relative.is_absolute()
             or "\\" in filename
-            or any(part in {"", ".", ".."} for part in raw_parts)
+            or ":" in filename
+            or unicodedata.normalize("NFC", filename) != filename
+            or any(
+                part in {"", ".", ".."}
+                or part.endswith((".", " "))
+                or part.split(".", 1)[0].upper() in reserved_windows_names
+                for part in raw_parts
+            )
+            or any(
+                ord(character) < 32 or ord(character) == 127
+                for character in filename
+            )
         ):
             raise ValueError(f"Некоректний шлях файлу проєкту: {filename!r}.")
         full_path = str(root / relative)
-        if full_path in seen:
-            raise ValueError(f"Повторний шлях файлу проєкту: {full_path}.")
+        canonical_path = full_path.casefold()
+        if full_path in seen or canonical_path in canonical_seen:
+            raise ValueError(f"Повторний або неоднозначний шлях файлу проєкту: {full_path}.")
+        for index in range(1, len(full_path.split("/"))):
+            parent_path = "/".join(full_path.split("/")[:index]).casefold()
+            if parent_path in canonical_seen:
+                raise ValueError(
+                    f"Конфлікт файлу й каталогу в наборі проєкту: {parent_path} та {full_path}."
+                )
+        if any(existing.startswith(canonical_path + "/") for existing in canonical_seen):
+            raise ValueError(
+                f"Конфлікт файлу й каталогу в наборі проєкту: {full_path}."
+            )
         if not isinstance(content, str):
             raise ValueError(f"Вміст файлу {filename!r} має бути текстом.")
         seen.add(full_path)
+        canonical_seen.add(canonical_path)
         entries.append({
             "path": full_path,
             "mode": "100644",
@@ -98,8 +140,20 @@ def generated_project_branch(root_dir: str, prefix: str = "generated-projects") 
     if (
         not root.parts
         or root.is_absolute()
-        or any(part in {"", ".", ".."} for part in root_parts)
         or "\\" in root_dir
+        or ":" in root_dir
+        or unicodedata.normalize("NFC", root_dir) != root_dir
+        or any(
+            part in {"", ".", ".."}
+            or part.endswith((".", " "))
+            or part.split(".", 1)[0].upper() in {
+                "CON", "PRN", "AUX", "NUL",
+                *(f"COM{index}" for index in range(1, 10)),
+                *(f"LPT{index}" for index in range(1, 10)),
+            }
+            or any(ord(character) < 32 or ord(character) == 127 for character in part)
+            for part in root_parts
+        )
     ):
         raise ValueError("Некоректний кореневий каталог проєкту.")
 
@@ -132,8 +186,12 @@ async def publish_files_atomically(
     *,
     create_branch_if_missing: bool = False,
     base_branch: str | None = None,
+    orphan_new_branch: bool = False,
 ) -> dict:
-    """Create one tree and one commit, then atomically advance/create its branch ref."""
+    """Publish a complete project; optionally create a parentless, clean project branch."""
+    if orphan_new_branch and not create_branch_if_missing:
+        raise ValueError("Ізольована публікація потребує create_branch_if_missing=True.")
+
     entries = build_github_tree_entries(root_dir, files)
     branch = validate_git_branch_name(branch)
     branch_ref = quote(branch, safe="/")
@@ -171,43 +229,67 @@ async def publish_files_atomically(
     except RuntimeError as error:
         if not create_branch_if_missing or "(404)" not in str(error):
             raise
-        if not isinstance(base_branch, str) or not base_branch.strip():
-            raise ValueError("Для нової гілки GitHub потрібно вказати base_branch.") from error
-        base_branch = validate_git_branch_name(base_branch)
         branch_exists = False
+        ref_data = None
+
+    if branch_exists and orphan_new_branch:
+        raise RuntimeError(
+            "Ізольована гілка проєкту вже існує; повторну публікацію заблоковано "
+            "для захисту її дерева файлів."
+        )
+
+    base_sha = None
+    base_tree_sha = None
+    if branch_exists:
+        base_sha = (ref_data.get("object") or {}).get("sha")
+        if not isinstance(base_sha, str) or not base_sha:
+            raise RuntimeError("GitHub не повернув SHA поточного коміту гілки.")
+        commit_data = await request_json(
+            "GET", f"{base_url}/commits/{base_sha}"
+        )
+        base_tree_sha = (commit_data.get("tree") or {}).get("sha")
+        if not isinstance(base_tree_sha, str) or not base_tree_sha:
+            raise RuntimeError("GitHub не повернув базове дерево гілки.")
+    elif not orphan_new_branch:
+        if not isinstance(base_branch, str) or not base_branch.strip():
+            raise ValueError("Для нової гілки GitHub потрібно вказати base_branch.")
+        base_branch = validate_git_branch_name(base_branch)
         ref_data = await request_json(
             "GET",
             f"{base_url}/ref/heads/{quote(base_branch, safe='/')}",
         )
+        base_sha = (ref_data.get("object") or {}).get("sha")
+        if not isinstance(base_sha, str) or not base_sha:
+            raise RuntimeError("GitHub не повернув SHA базового коміту гілки.")
+        commit_data = await request_json(
+            "GET", f"{base_url}/commits/{base_sha}"
+        )
+        base_tree_sha = (commit_data.get("tree") or {}).get("sha")
+        if not isinstance(base_tree_sha, str) or not base_tree_sha:
+            raise RuntimeError("GitHub не повернув базове дерево гілки.")
 
-    base_sha = (ref_data.get("object") or {}).get("sha")
-    if not isinstance(base_sha, str) or not base_sha:
-        raise RuntimeError("GitHub не повернув SHA поточного коміту гілки.")
-
-    commit_data = await request_json(
-        "GET", f"{base_url}/commits/{base_sha}"
-    )
-    base_tree_sha = (commit_data.get("tree") or {}).get("sha")
-    if not isinstance(base_tree_sha, str) or not base_tree_sha:
-        raise RuntimeError("GitHub не повернув базове дерево гілки.")
-
+    tree_payload = {"tree": entries}
+    if base_tree_sha:
+        tree_payload["base_tree"] = base_tree_sha
     tree_data = await request_json(
         "POST",
         f"{base_url}/trees",
-        payload={"base_tree": base_tree_sha, "tree": entries},
+        payload=tree_payload,
     )
     tree_sha = tree_data.get("sha")
     if not isinstance(tree_sha, str) or not tree_sha:
         raise RuntimeError("GitHub не повернув SHA нового дерева файлів.")
 
+    commit_payload = {
+        "message": commit_message,
+        "tree": tree_sha,
+    }
+    if base_sha:
+        commit_payload["parents"] = [base_sha]
     new_commit = await request_json(
         "POST",
         f"{base_url}/commits",
-        payload={
-            "message": commit_message,
-            "tree": tree_sha,
-            "parents": [base_sha],
-        },
+        payload=commit_payload,
     )
     new_commit_sha = new_commit.get("sha")
     if not isinstance(new_commit_sha, str) or not new_commit_sha:

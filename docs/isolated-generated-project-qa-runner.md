@@ -1,12 +1,16 @@
 # Isolated generated-project QA runner — design contract
 
-Status: design only. This document does not claim that a runner exists or that generated code is currently executed in isolation.
+Status: runner design only; the publication gate is now enforced in the Grox orchestrator, but no isolated execution service exists or is configured. The current gate therefore fails closed and blocks token requests, GitHub publication, and Render deployment for generated projects. This document does not claim that generated code is currently executed in isolation.
 
 ## Security boundary
 
 Generated project files are untrusted input. The Grox Discord process must never import, execute, or launch generated Python files. Static AST validation and AI review are preflight checks, not a sandbox.
 
 The QA worker must run on a separate disposable execution host or managed container service. It must not share the Grox process, filesystem, network namespace, service account, environment, or production database credentials.
+
+## Broker API authentication boundary
+
+The SQL enqueue function accepts a tenant identifier as an argument; PostgreSQL cannot infer that identifier from an untrusted caller. Therefore the sandbox_broker_api database role is a private service credential, not an end-user credential: it must never be exposed to clients, generated projects, or the worker. A future broker HTTP API must authenticate the caller first (for example, verify a signed identity token), derive the tenant identifier exclusively from the verified identity, and ignore/reject any tenant identifier supplied in the request body. Only that trusted API process may hold the database credential and invoke the enqueue function. Until that authenticated adapter and its cross-tenant negative tests exist, the enqueue SQL is groundwork only and must not be exposed or deployed. A caller-supplied tenant ID is not authentication.
 
 ## Components
 
@@ -58,7 +62,7 @@ Every job must have:
 - bounded structured result and bounded logs;
 - cleanup result recorded independently from QA result.
 
-A job may be marked `PASSED` only if the digest matches, worker isolation is confirmed, all required checks exit zero, health check passes, and cleanup succeeds. Missing/ambiguous results, lease loss, digest mismatch, or cleanup failure must never be treated as success.
+A job may be marked `PASSED` only if the digest matches, worker isolation is confirmed, all required checks exit zero, health check passes, and cleanup succeeds. Missing/ambiguous results, lease loss, digest mismatch, or cleanup failure must never be treated as success. A terminal failure report must still be recordable when cleanup fails (`cleanup_succeeded: false`); that evidence is operationally important for quarantine and manual reconciliation. The wire contract therefore permits a false cleanup flag on failure states but requires it to be true for `PASSED`.
 
 ## Publication gate
 
@@ -86,6 +90,82 @@ Any failure before step 7 must stop publication and deployment. The exact artifa
 - A failed or unavailable QA service never calls token reservation, GitHub publication, or Render deployment.
 - A successful QA job publishes byte-for-byte the artifact whose digest was tested.
 
+## Broker base schema (implemented, not deployed)
+
+The repository now includes `migrations/20261220e_sandbox_broker_base.sql` as the base schema for a separate QA broker database. It creates durable job identity, immutable artifact digest/reference, bounded attempt/deadline fields, supervisor lease/fencing metadata, terminal proof fields, and indexes for queued claims, expired leases, and deadlines. Cleanup candidate metadata is limited to an object of at most 8 KiB; the base schema has no free-form result/log payload column, and non-running jobs cannot retain an execution lease. Its preflight requires the three broker service roles to be provisioned out-of-band and rejects elevated attributes or role memberships. It grants no direct table access to API, worker, or supervisor roles; a later migration must expose narrowly scoped broker functions. The worker is explicitly not a database client.
+
+This base migration is schema groundwork only. The subsequent `20261220g_sandbox_broker_job_api.sql` migration adds narrowly scoped enqueue, claim, and heartbeat SQL functions, but does not provide completion/failure/finalization APIs, a trusted authenticated HTTP adapter, a supervisor process, artifact storage, container creation, network isolation, or an executable worker. The enqueue function accepts a tenant ID argument and is safe to invoke only through the private API database role held by a trusted adapter that derives tenant identity from verified authentication; that adapter does not exist yet. The enqueue API also persists the requested `deadline_seconds` separately from the absolute `deadline_at` timestamp and includes it in both the normal and concurrent idempotency-conflict checks. This avoids comparing a duration against a moving timestamp or silently accepting a retry that changes the job's execution budget. The API migration adds this column only when the base table is empty if upgrading an earlier schema; it fails closed rather than inventing deadline policy for existing jobs.
+
+The SQL functions are not a deployable broker service. These migrations are not deployed and must not be applied to the production Grox Neon project. The cleanup-claim migration can validate against the base table shape when both are applied in order to a dedicated broker database with the required roles.
+
+
+
+## Missing immutable artifact retrieval contract
+
+The current enqueue SQL stores `artifact_ref` as the literal `sha256:<digest>`; it is not an object-storage key, signed download reference, or retrievable artifact location. The schema contains no artifact bucket/object locator, and no artifact upload/download adapter or storage lifecycle is implemented. Therefore a supervisor cannot currently retrieve the source files from a job row, even though the design requires it to download and verify the digest. Also, `artifact_sha256()` hashes a canonical sorted sequence of UTF-8 file paths and file contents with length prefixes; it does not hash a ZIP/TAR archive. The manifest validator now rejects more than 500 files, paths longer than 1 KiB, individual files larger than 1 MiB, and total path-plus-content bytes above 8 MiB. It also rejects Unicode control and format characters in paths to reduce cross-platform path spoofing. These are preflight bounds, not a substitute for provider-side upload/download quotas. A future storage adapter must preserve and verify that exact manifest representation, or introduce a separately versioned canonical archive format and update every producer, consumer, and test together. Do not interpret the digest marker as an artifact location, and do not add arbitrary user-controlled URLs as a workaround: that would create an SSRF and cross-tenant access boundary. Before a broker can run, implement a private immutable artifact store and a tenant-scoped opaque object key, with the trusted authenticated API binding that key to the verified tenant and digest. The supervisor must fetch only through that private storage interface, verify the bytes against SHA-256, and never follow arbitrary URLs supplied by a job. Add cross-tenant and malicious-reference negative tests before enabling the path.
+
+## Incomplete broker job lifecycle
+
+The current SQL API migration exposes enqueue, claim, and heartbeat; the follow-up outcome migration adds fenced outcome recording and cleanup finalization. It does not expose cancellation or a recovery operation that coordinates disposable-worker destruction with provider-side reconciliation before any retry. The claim function detects an expired execution lease on the next claim call, clears its database lease identity, increments the fencing revision, and moves the job to `NEEDS_RECONCILIATION` before selecting any new queued job. It never requeues the expired execution. This is quarantine bookkeeping only: it does not stop or destroy the old process/container, so the exact provider resource must still be positively destroyed or reconciled before any retry. Coordinated recovery, cancellation, and supervisor-crash integration tests remain acceptance blockers for a real broker.
+
+### Tenant identity is an adapter responsibility
+
+The SQL enqueue function accepts `p_tenant_id` as an input value and checks it for shape and idempotency consistency; it does **not** authenticate the caller or prove that the caller owns that tenant. A valid-looking tenant ID supplied by an untrusted request body is not an authorization decision. Before any broker API is exposed, a private trusted adapter must authenticate the caller, derive the tenant identity from a server-side session/account mapping, ignore or reject caller-supplied tenant identifiers, and invoke the SQL function with the derived value. Only that adapter may hold the `sandbox_broker_api` database credential. Never expose the database role or SECURITY DEFINER function directly to generated workers, browser clients, or user-controlled code. Add cross-tenant authorization tests at the adapter boundary; SQL idempotency checks alone do not provide tenant isolation. The adapter and its authenticated identity mapping are not implemented yet, so the current SQL functions are not a public or production-ready API.
+
+The separate `CLEANUP_PENDING` lease functions have the same external-side-effect limitation: a database fencing revision prevents an expired supervisor from updating the row, but it cannot stop that supervisor from continuing an already-issued provider API request. The cleanup-claim SQL now quarantines any expired, previously held cleanup lease as `NEEDS_RECONCILIATION` and does not automatically issue another cleanup attempt. This is intentionally conservative: only jobs with no outstanding cleanup lease can be newly claimed. The quarantine is not proof that the provider resource still exists or was destroyed; an operator or future reconciliation adapter must inspect the exact persisted provider-resource identity and obtain a provider-backed destroy/read-after-write receipt before safely scheduling another attempt or finalizing cleanup. The current schema still lacks that resource identity and receipt, and the SQL does not implement a provider adapter or prove provider-side idempotency. Its lease is coordination metadata, not a kill switch for an in-flight network request. Add crash/timeout tests around provider calls before enabling automated reconciliation or cleanup retries.
+
 ## Current implementation boundary
 
-The current Grox flow has static validation/review before GitHub publication, but this design is not implemented. Existing sandbox-broker SQL migration files alone do not prove that an isolated execution service, worker image, runtime policy, or publication integration exists. The cleanup-claim migration requires a separately provisioned `public.sandbox_broker_jobs` base table and the `sandbox_broker_api`, `sandbox_broker_worker`, and `sandbox_broker_supervisor` roles; those prerequisites are not created by the current repository migrations. Its preflight now fails before schema mutation if they are absent. Do not apply it to the production Grox database, and do not enable a production publication gate until the broker base schema, worker, and controls have been independently tested.
+The isolated runner itself remains unimplemented. The Grox orchestrator now calls a fail-closed QA contract before requesting a Discord token and verifies the returned proof against a deterministic SHA-256 digest again immediately before GitHub publication. The contract accepts only a PASSED result for the exact artifact with explicit worker-isolation, required-checks, and cleanup confirmations. Because no remote runner adapter is configured, the current implementation intentionally blocks generated-project publication and deployment. Existing sandbox-broker SQL migration files alone do not prove that an isolated execution service, worker image, runtime policy, or publication integration exists. The cleanup-claim migration requires a separately provisioned `public.sandbox_broker_jobs` base table and the `sandbox_broker_api`, `sandbox_broker_worker`, and `sandbox_broker_supervisor` roles; those prerequisites are not created by the current repository migrations. Its preflight now fails before schema mutation if they are absent. Do not apply it to the production Grox database, and do not enable a production publication gate until the broker base schema, worker, and controls have been independently tested.
+
+
+## Fenced outcome and cleanup finalization SQL
+
+The follow-up migration `20261231h_sandbox_broker_outcome_finalize.sql` adds two supervisor-only functions. `sandbox_broker_record_outcome` accepts a candidate only against the current RUNNING lease token, fencing revision, unexpired lease, and exact stored artifact SHA-256; it moves the job to `CLEANUP_PENDING`, stores a bounded structured candidate, and clears the execution lease. A candidate marked PASSED must already carry positive isolation, test, and health proof. This function does not mark a job terminal or publishable.
+
+`sandbox_broker_finish_cleanup` requires the live cleanup lease token and revision, but its success path is deliberately disabled: even `p_cleanup_succeeded = TRUE` is rejected before the row is read because a supervisor-supplied boolean is not authenticated provider evidence. The only reachable finalization path moves the job to `NEEDS_RECONCILIATION`, records `cleanup_succeeded = false`, requires manual review, and preserves the original candidate. Consequently, this migration cannot currently produce a terminal `PASSED` job. Re-enabling success requires a durable provider receipt authenticated by a trusted adapter and bound to the exact provider account, resource, create/destroy operation, job, tenant, attempt, and artifact digest; structural JSON validation or a supervisor assertion is insufficient. The SQL does not itself destroy a container or prove provider-side deletion. No migration has been applied to production, and no broker runtime or authenticated HTTP adapter exists yet.
+
+
+## Expired execution lease recovery: fail closed
+
+An expired `RUNNING` lease is not proof that its generated-code process or container has stopped. The broker must not simply move that job back to `QUEUED`, increment an attempt, or allow another worker to execute the same artifact: the old process may still be alive and may still hold filesystem, process, or network resources.
+
+The current durable job schema does not yet store a provider-scoped runtime resource identity or a verified destroy receipt. Therefore an expired execution lease cannot currently be reconciled automatically. It must remain unavailable for another claim and be surfaced for manual reconciliation; no retry is safe until the supervisor can identify the exact runtime resource, positively confirm its destruction (or quarantine it under an explicit incident procedure), and persist that evidence against the job and fencing revision.
+
+Before implementing automatic recovery, add a narrowly scoped durable runtime record with provider, immutable resource identity, creation operation identity, and destroy/reconciliation evidence. Bind it to the job ID, tenant, artifact digest, and execution attempt. A stale worker's heartbeat and outcome calls must remain fenced out after lease expiry. A new attempt may be queued only after the previous runtime is positively reconciled; timeout alone is never a cleanup proof.
+
+
+## Provider-resource identity and reconciliation contract (required before retries)
+
+The current broker schema stores job and lease identity, but it does not persist the identity of the external worker/container resource or a provider-backed destroy receipt. A cleanup lease and its fencing revision protect database writes only; they do not cancel an in-flight provider request. Therefore an expired lease, timeout, lost response, or supervisor crash is an ambiguous external side effect, not evidence that deletion failed or succeeded.
+
+Before implementing automated cleanup retry or reconciliation, persist the following fields (or an equivalently reviewed normalized record) in the dedicated broker database:
+
+- provider_name and provider_account_scope: fixed allowlisted provider and non-secret account/region scope; never credentials.
+- provider_resource_id: exact opaque resource identifier returned by the provider, bound immutably to one broker job and one attempt. Do not accept a caller-supplied arbitrary URL or infer identity from a display name.
+- provider_create_operation_id: provider operation/request identifier for the create call, where supported; record it before treating creation as complete.
+- resource_attempt_number and artifact_sha256: bind the resource to the exact attempt and immutable artifact digest.
+- destroy_operation_id, destroy_requested_at, and destroy_deadline_at: durable identity and bounds for the one destroy operation.
+- reconciliation_state and a bounded reconciliation_revision: explicit states such as NOT_REQUIRED, DESTROY_REQUESTED, DESTROY_UNKNOWN, ABSENCE_CONFIRMED, and MANUAL_REVIEW.
+- A bounded provider receipt containing provider name/account scope, exact resource ID, operation ID, observed state, observation time, and adapter verification metadata. Store no bearer token, secret, arbitrary response body, or unbounded logs.
+
+The trusted provider adapter—not the worker and not an untrusted request body—must obtain and validate the resource ID and receipt. It must bind each receipt to the broker job, tenant, attempt, and artifact digest; reject cross-account or cross-job resource IDs; and perform read-after-write reconciliation against the provider's authoritative resource API. A plain boolean such as destroy_succeeded=true supplied by a supervisor is not sufficient evidence.
+
+Required state transitions:
+
+1. Persist the exact resource identity and create-operation identity before starting cleanup.
+2. Persist DESTROY_REQUESTED and a unique destroy-operation identity before making the provider delete call.
+3. If the provider gives an authoritative absence/deleted response, persist a verified receipt and move to ABSENCE_CONFIRMED.
+4. If the call times out, the supervisor crashes, the response is malformed, or provider state cannot be read, move to DESTROY_UNKNOWN / MANUAL_REVIEW; do not issue another delete or create a replacement worker.
+5. A later reconciliation process may query only the stored provider/account/resource identity. It may mark absence confirmed only with a fresh authenticated provider observation bound to that exact identity.
+6. A new cleanup attempt is permitted only after reconciliation proves the prior operation is no longer in flight and the exact resource still exists in a state for which another delete is safe, or proves the resource absent. If the provider cannot establish those facts, remain quarantined for manual review.
+7. Final QA success requires the verified absence receipt for the exact resource created for that attempt. Database lease expiry or a supervisor assertion alone can never satisfy cleanup proof.
+
+### Current retry API limitation
+
+sandbox_broker_schedule_cleanup_retry is currently fail-closed: it validates the request shape and then raises an explicit disabled error before mutating the job row. It does not accept provider-resource identity, a provider operation ID, or an authenticated reconciliation receipt, so it cannot safely schedule a retry. Keep this function disabled until the durable evidence contract above is implemented and the function requires an authenticated, exact-resource reconciliation receipt bound to the job, tenant, attempt, and artifact digest. Add negative tests for timeout, lost response, stale supervisor, cross-tenant resource ID, mismatched attempt/digest, and a still-running provider operation.
+
+
+## Provider evidence validator boundary
+
+The `provider_resource_evidence.py` module defines strict, secret-free schemas for immutable resource identity and provider destroy receipts. It rejects mismatches in provider, account scope, resource ID, create operation, job, tenant, attempt, and artifact digest; it also rejects unknown fields and timezone-naive observations. This is structural validation only: it does not authenticate a provider, prove a receipt was issued by a provider, or make the broker runtime safe to enable. Only a trusted provider adapter may populate the receipt after authenticated authoritative read-after-write verification. The broker SQL lifecycle is not yet wired to these records, and no automated cleanup retry may rely on this module alone.

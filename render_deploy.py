@@ -1,15 +1,10 @@
 """Pure helpers for constructing and validating Render service requests."""
 import re
 from pathlib import PurePosixPath
-from urllib.parse import urlsplit
 
 
 _ALLOWED_GENERATED_ENV = {
     "DISCORD_TOKEN",
-    "GROQ_API_KEY",
-    "BOT2_MODE",
-    "BOT2_MIN_GUILD_MEMBERS",
-    "DATABASE_URL",
 }
 
 
@@ -40,31 +35,6 @@ def normalize_discord_token(value: str | None) -> str | None:
     return normalized or None
 
 
-def validate_bot2_storage(is_bot2_service: bool, database_url: str | None) -> None:
-    """Require a real PostgreSQL connection URL before deploying Bot 2."""
-    if not is_bot2_service:
-        return
-    if not isinstance(database_url, str) or not database_url.strip():
-        raise ValueError(
-            "Bot 2 requires a dedicated persistent PostgreSQL DATABASE_URL."
-        )
-    try:
-        parsed = urlsplit(database_url.strip())
-    except ValueError as error:
-        raise ValueError(
-            "Bot 2 DATABASE_URL must be a valid PostgreSQL connection URL."
-        ) from error
-    if (
-        parsed.scheme not in {"postgres", "postgresql"}
-        or not parsed.hostname
-        or parsed.path in {"", "/"}
-    ):
-        raise ValueError(
-            "Bot 2 DATABASE_URL must use postgres:// or postgresql:// "
-            "and include a database name."
-        )
-
-
 def build_render_service_payload(
     *,
     service_name: str,
@@ -76,6 +46,10 @@ def build_render_service_payload(
     is_bot2_service: bool = False,
 ) -> dict:
     """Build the exact Render API payload; reject unsafe paths and env keys."""
+    if is_bot2_service:
+        raise ValueError(
+            "Розгортання Bot 2 заблоковано до впровадження перевіреної ізоляції бази даних на рівні замовлення."
+        )
     if not isinstance(service_name, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{2,62}", service_name):
         raise ValueError("Некоректна назва Render-сервісу.")
     if not isinstance(owner_id, str) or not owner_id.strip():
@@ -99,22 +73,6 @@ def build_render_service_payload(
         raise ValueError("Заборонені змінні середовища: " + ", ".join(sorted(unknown)))
     if any(not isinstance(value, str) for value in supplied.values()):
         raise ValueError("Усі значення Render env мають бути рядками.")
-    bot2_env_keys = {"BOT2_MODE", "BOT2_MIN_GUILD_MEMBERS", "DATABASE_URL"}
-    supplied_bot2_keys = set(supplied) & bot2_env_keys
-    if not is_bot2_service and supplied_bot2_keys:
-        raise ValueError(
-            "Змінні середовища Bot 2 заборонені для звичайних Discord-ботів."
-        )
-    if is_bot2_service:
-        if supplied.get("BOT2_MODE") != "1":
-            raise ValueError("Для Bot 2 потрібно явно встановити BOT2_MODE=1.")
-        min_members = supplied.get("BOT2_MIN_GUILD_MEMBERS")
-        if (
-            not isinstance(min_members, str)
-            or not re.fullmatch(r"\d{1,7}", min_members)
-            or int(min_members) > 1_000_000
-        ):
-            raise ValueError("BOT2_MIN_GUILD_MEMBERS має бути цілим числом від 0 до 1000000.")
     if "DISCORD_TOKEN" not in supplied:
         raise ValueError("Для Discord-бота потрібен окремий DISCORD_TOKEN.")
 
@@ -126,11 +84,6 @@ def build_render_service_payload(
     if not normalized_token:
         raise ValueError("Для Discord-бота потрібен окремий DISCORD_TOKEN.")
     supplied["DISCORD_TOKEN"] = normalized_token
-
-    if is_bot2_service:
-        database_url = supplied.get("DATABASE_URL")
-        validate_bot2_storage(True, database_url)
-        supplied["DATABASE_URL"] = database_url.strip()
 
     env_vars = [{"key": "PORT", "value": "10000"}]
     env_vars.extend(
@@ -151,7 +104,7 @@ def build_render_service_payload(
             "runtime": "python",
             "plan": "free",
             "region": "frankfurt",
-            "healthCheckPath": "/health" if is_bot2_service else "/",
+            "healthCheckPath": "/",
             "envSpecificDetails": {
                 "buildCommand": "pip install -r requirements.txt",
                 "startCommand": "python main.py",
@@ -219,6 +172,28 @@ def select_render_service_candidate(listed, service_name: str) -> dict | None:
     if len(matches) != 1:
         raise RuntimeError("Render reconciliation found multiple services with the same exact name.")
     return matches[0]
+
+
+def render_service_page_cursor(listed, seen_cursors=()) -> str | None:
+    """Validate a Render service-list page and return its final pagination cursor."""
+    if not isinstance(listed, list):
+        raise RuntimeError("Render service page must be a list.")
+    if not listed:
+        return None
+    seen = set(seen_cursors)
+    last_cursor = None
+    page_cursors: set[str] = set()
+    for item in listed:
+        if not isinstance(item, dict):
+            raise RuntimeError("Render service page contains a malformed entry.")
+        cursor = item.get("cursor")
+        if not isinstance(cursor, str) or not cursor.strip():
+            raise RuntimeError("Render service page contains an invalid pagination cursor.")
+        if cursor in seen or cursor in page_cursors:
+            raise RuntimeError("Render service pagination repeated without progress.")
+        page_cursors.add(cursor)
+        last_cursor = cursor
+    return last_cursor
 
 
 def render_recovery_payload_updates(service_id: str, service_url: str | None) -> dict:
