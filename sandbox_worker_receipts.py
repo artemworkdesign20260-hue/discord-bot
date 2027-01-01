@@ -37,7 +37,7 @@ _WORKER_FIELDS = frozenset({
 _PROVIDER_FIELDS = frozenset({
     "version", "issuer", "key_id", "job_id", "tenant_id", "attempt_count",
     "lease_revision", "artifact_sha256", "qa_profile", "runner_image_digest",
-    "receipt_id", "issued_at", "expires_at", "resource_id", "cleanup_status",
+    "receipt_id", "issued_at", "expires_at", "worker_id", "resource_id", "isolation_attestation_sha256", "cleanup_status",
 })
 
 
@@ -220,7 +220,9 @@ def verify_worker_and_cleanup_receipts(
         raise ReceiptVerificationError("Worker receipt key identity is invalid.")
     if not isinstance(worker["receipt_id"], str) or not _RECEIPT_ID.fullmatch(worker["receipt_id"]):
         raise ReceiptVerificationError("Worker receipt replay identity is invalid.")
-    if worker["status"] not in {"PASSED", "FAILED", "TIMED_OUT", "UNSUPPORTED_DEPENDENCY", "INFRA_ERROR"}:
+    if not isinstance(worker["status"], str) or worker["status"] not in {
+        "PASSED", "FAILED", "TIMED_OUT", "UNSUPPORTED_DEPENDENCY", "INFRA_ERROR"
+    }:
         raise ReceiptVerificationError("Worker receipt terminal status is invalid.")
     for field in ("checks_passed", "health_check_passed"):
         if type(worker[field]) is not bool:
@@ -234,10 +236,23 @@ def verify_worker_and_cleanup_receipts(
         raise ReceiptVerificationError("Provider receipt key identity is invalid.")
     if not isinstance(provider["receipt_id"], str) or not _RECEIPT_ID.fullmatch(provider["receipt_id"]):
         raise ReceiptVerificationError("Provider receipt replay identity is invalid.")
+    if provider["worker_id"] != assignment.worker_id:
+        raise ReceiptVerificationError("Provider receipt worker identity does not match the assignment.")
     if not isinstance(provider["resource_id"], str) or not _ID.fullmatch(provider["resource_id"]):
         raise ReceiptVerificationError("Provider resource identity is invalid.")
+    if (
+        not isinstance(provider["isolation_attestation_sha256"], str)
+        or not _SHA256.fullmatch(provider["isolation_attestation_sha256"])
+    ):
+        raise ReceiptVerificationError("Provider isolation attestation digest is invalid.")
     if provider["cleanup_status"] != "DELETED":
         raise ReceiptVerificationError("Provider has not attested resource deletion.")
+    if provider["issued_at"] < worker["issued_at"] or provider["issued_at"] > worker["expires_at"]:
+        raise ReceiptVerificationError("Provider cleanup receipt is outside the Worker execution window.")
+    if worker["status"] == "PASSED" and (
+        worker["checks_passed"] is not True or worker["health_check_passed"] is not True
+    ):
+        raise ReceiptVerificationError("PASSED requires successful checks and health verification.")
 
     _verify_signature(worker, worker_envelope["signature"], assignment.worker_id,
                       worker["key_id"], "worker-result", key_registry)
