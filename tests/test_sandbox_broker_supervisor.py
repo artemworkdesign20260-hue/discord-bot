@@ -36,6 +36,7 @@ class PostgresBrokerSupervisorTests(unittest.IsolatedAsyncioTestCase):
         lease = await supervisor.claim_one()
         self.assertEqual(lease.job_id, "job-broker-001")
         self.assertEqual(lease._lease_token, token)
+        self.assertNotIn(token, repr(lease))
         query, args = pool.calls[-1]
         self.assertIn("sandbox_broker_claim_job", query)
         self.assertEqual(args[0], "supervisor-a")
