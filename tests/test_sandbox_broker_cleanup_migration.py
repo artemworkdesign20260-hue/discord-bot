@@ -133,6 +133,15 @@ class SandboxBrokerCleanupMigrationTests(unittest.TestCase):
         self.assertIn("cleanup_lease_expires_at > clock_timestamp()", retry)
         self.assertIn("cleanup_lease_deadline_at > clock_timestamp()", retry)
 
+    def test_automatic_cleanup_retry_fails_closed_without_provider_evidence(self):
+        retry = self.sql.split("$schedule_cleanup_retry$", 2)[1]
+        self.assertIn("automated cleanup retry is disabled", retry)
+        self.assertIn("authenticated provider reconciliation evidence", retry)
+        self.assertLess(
+            retry.index("automated cleanup retry is disabled"),
+            retry.index("UPDATE public.sandbox_broker_jobs"),
+        )
+
     def test_only_supervisor_can_execute_cleanup_functions(self):
         self.assertIn("TO sandbox_broker_supervisor", self.sql)
         self.assertIn("FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker", self.sql)
