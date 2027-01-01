@@ -40,6 +40,7 @@ class SandboxBrokerAssignmentHistorySchemaGuardTests(unittest.TestCase):
         self.assertIn("constraint_row.contype = 'p'", self.sql)
         self.assertIn("constraint_row.contype = 'u'", self.sql)
         self.assertIn("constraint_row.contype = 'f'", self.sql)
+        self.assertGreaterEqual(self.sql.count("constraint_row.convalidated"), 4)
         self.assertIn("constraint_row.confdeltype = 'r'", self.sql)
         self.assertIn("ARRAY[job_id_attnum, attempt_count_attnum]", self.sql)
         self.assertIn("ARRAY[worker_id_attnum]", self.sql)
