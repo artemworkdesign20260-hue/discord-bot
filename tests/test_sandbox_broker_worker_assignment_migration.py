@@ -33,6 +33,8 @@ class SandboxBrokerWorkerAssignmentMigrationTests(unittest.TestCase):
         self.assertIn("assigned_attempt_count INTEGER", self.sql)
         self.assertIn("runner_image_digest CHAR(64)", self.sql)
         self.assertIn("worker_assigned_at TIMESTAMPTZ", self.sql)
+        self.assertIn("CREATE UNIQUE INDEX IF NOT EXISTS sandbox_broker_jobs_assigned_worker_id_uidx", self.sql)
+        self.assertIn("WHERE assigned_worker_id IS NOT NULL", self.sql)
         constraint = self.sql.split(
             "ADD CONSTRAINT sandbox_broker_jobs_worker_assignment_shape_check CHECK",
             1,
