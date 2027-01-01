@@ -1,10 +1,11 @@
 """Cryptographic binding primitives for isolated QA Worker receipts.
 
 This module verifies Ed25519 signatures and assignment/cleanup binding only.
-It does not launch a Worker, establish isolation, authenticate a cloud provider,
-or provide a durable replay store. Production use requires trusted key-registry
-and atomic replay-store adapters; publication remains fail-closed until the
-whole runtime and provider cleanup path are independently deployed and tested.
+It does not launch a Worker, establish isolation, or authenticate a cloud
+provider. PostgreSQL trust-registry and atomic replay adapters exist separately
+and must be wired into the dedicated broker runtime. Publication remains
+fail-closed until the Worker runtime, provider cleanup path, and complete
+receipt-to-outcome integration are independently deployed and tested.
 """
 from __future__ import annotations
 
