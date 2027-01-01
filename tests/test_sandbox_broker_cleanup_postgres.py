@@ -323,7 +323,7 @@ class SandboxBrokerCleanupPostgresTests(unittest.IsolatedAsyncioTestCase):
                     await self.connection.execute(
                         """
                         UPDATE public.sandbox_broker_jobs
-                        SET artifact_sha256 = $2, artifact_ref = 'sha256:' || $2
+                        SET artifact_sha256 = $2::char(64), artifact_ref = 'sha256:' || $2::text
                         WHERE job_id = $1
                         """,
                         job_id,
@@ -349,7 +349,7 @@ class SandboxBrokerCleanupPostgresTests(unittest.IsolatedAsyncioTestCase):
                     await self.connection.execute(
                         """
                         UPDATE public.sandbox_broker_jobs
-                        SET artifact_sha256 = $2, artifact_ref = 'sha256:' || $2
+                        SET artifact_sha256 = $2::char(64), artifact_ref = 'sha256:' || $2::text
                         WHERE job_id = $1
                         """,
                         job_id,
