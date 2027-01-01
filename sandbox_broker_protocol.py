@@ -128,6 +128,13 @@ def _validate_terminal_result(value: Mapping) -> None:
 
 @dataclass(frozen=True, slots=True)
 class QATerminalResult:
+    """Schema-validated terminal claim; not authenticated execution evidence.
+
+    The boolean fields are caller-supplied data. Constructing this object or
+    passing status == "PASSED" does not verify a Worker/provider signature,
+    prove isolation or cleanup, or authorize publication. Authentication and
+    exact assignment/resource binding must happen in a trusted broker verifier.
+    """
     job_id: str
     status: str
     artifact_sha256: str
