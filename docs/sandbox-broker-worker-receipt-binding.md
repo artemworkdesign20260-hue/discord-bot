@@ -356,8 +356,12 @@ mutating the job; signed Worker receipt persistence is still not implemented.
    and public-key bytes append-only, blocks deletion, and permits only a
    one-way revocation transition. Rotation must add a new `key_id` and revoke
    the old identity; replacing key bytes under an existing identity is
-   rejected. Still required: operator key provisioning/rotation procedures
-   and independent review of the database migration. Never trust a key
+   rejected. The migration preflights that it runs as a database
+   superuser or a member of the dedicated receipt-owner role, because the
+   earlier registry migration intentionally removes its temporary owner-role
+   membership from the ordinary migration executor. Still required: operator
+   key provisioning/rotation procedures and independent review of the database
+   migration. Never trust a key
    embedded in a receipt.
 4. Persist the complete verified receipt and its exact assignment binding
    atomically through narrowly scoped SECURITY DEFINER functions. The current
