@@ -148,6 +148,7 @@ DECLARE
     inserted_count INTEGER;
     worker_receipt_count BIGINT;
     provider_receipt_count BIGINT;
+    locked_key_count INTEGER;
 BEGIN
     IF p_entries IS NULL OR jsonb_typeof(p_entries) <> 'array' THEN
         RAISE EXCEPTION 'receipt replay entries must be an array'
@@ -218,8 +219,30 @@ BEGIN
     USING expired
     WHERE nonce_row.ctid = expired.ctid;
 
+    -- Lock both active trust-key rows until this transaction commits. This
+    -- serializes receipt consumption against operator revocation: a concurrent
+    -- revoke either wins before this check (and consumption fails), or waits
+    -- until the accepted receipt pair has been committed.
+    PERFORM key_row.purpose
+    FROM public.sandbox_broker_receipt_keys AS key_row
+    JOIN jsonb_to_recordset(p_entries) AS entry(
+        purpose TEXT, issuer TEXT, key_id TEXT, receipt_id TEXT
+    )
+      ON key_row.purpose = entry.purpose
+     AND key_row.issuer = entry.issuer
+     AND key_row.key_id = entry.key_id
+    WHERE key_row.revoked_at IS NULL
+      AND key_row.not_before <= clock_timestamp()
+      AND key_row.not_after > clock_timestamp()
+    FOR SHARE OF key_row;
+
+    GET DIAGNOSTICS locked_key_count = ROW_COUNT;
+    IF locked_key_count <> 2 THEN
+        RETURN FALSE;
+    END IF;
+
     -- The exception block is a PostgreSQL subtransaction. If either receipt
-    -- ID is already consumed or its key was revoked, neither nonce is stored.
+    -- ID is already consumed, neither nonce is stored.
     BEGIN
         INSERT INTO public.sandbox_broker_receipt_nonces (
             purpose, issuer, key_id, receipt_id, expires_at
