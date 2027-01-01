@@ -127,6 +127,7 @@ class SandboxBrokerOutcomeFinalizeMigrationTests(unittest.TestCase):
 
     def test_outcome_function_acl_clears_legacy_grants_and_grant_options(self):
         self.assertIn("DO $acl_hardening$", self.sql)
+        self.assertIn("REVOKE ALL ON FUNCTION public.%I(%s) FROM %I CASCADE", self.sql)
         self.assertIn("pg_catalog.aclexplode", self.sql)
         self.assertIn("REVOKE ALL ON FUNCTION public.%I(%s) FROM PUBLIC", self.sql)
         self.assertIn(
