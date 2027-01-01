@@ -1,0 +1,130 @@
+import hashlib
+import unittest
+
+from sandbox_broker_supervisor import PostgresBrokerSupervisor
+
+
+class FakeSupervisorPool:
+    def __init__(self):
+        self.result = None
+        self.calls = []
+
+    async def fetchval(self, query, *args):
+        self.calls.append((query, args))
+        return self.result
+
+
+class PostgresBrokerSupervisorTests(unittest.IsolatedAsyncioTestCase):
+    async def test_claim_returns_valid_lease_and_only_hashes_token_in_db(self):
+        pool = FakeSupervisorPool()
+        token = "T" * 48
+        supervisor = PostgresBrokerSupervisor(
+            pool=pool, supervisor_id="supervisor-a", token_factory=lambda n: token
+        )
+        pool.result = {
+            "job_id": "job-broker-001",
+            "tenant_id": "tenant-alpha-01",
+            "artifact_ref": "sha256:" + "a" * 64,
+            "artifact_sha256": "a" * 64,
+            "platform": "Discord",
+            "qa_profile": "discord-offline-v1",
+            "attempt_count": 1,
+            "revision": 7,
+            "deadline_at": "deadline",
+            "lease_expires_at": "expiry",
+        }
+        lease = await supervisor.claim_one()
+        self.assertEqual(lease.job_id, "job-broker-001")
+        self.assertEqual(lease._lease_token, token)
+        query, args = pool.calls[-1]
+        self.assertIn("sandbox_broker_claim_job", query)
+        self.assertEqual(args[0], "supervisor-a")
+        self.assertEqual(args[1], hashlib.sha256(token.encode()).hexdigest())
+        self.assertNotIn(token, repr(args))
+
+    async def test_claim_empty_queue_returns_none(self):
+        pool = FakeSupervisorPool()
+        supervisor = PostgresBrokerSupervisor(pool=pool, supervisor_id="supervisor-a")
+        self.assertIsNone(await supervisor.claim_one())
+
+    async def test_claim_rejects_malformed_db_record(self):
+        pool = FakeSupervisorPool()
+        supervisor = PostgresBrokerSupervisor(pool=pool, supervisor_id="supervisor-a")
+        pool.result = {"job_id": "bad"}
+        with self.assertRaises(RuntimeError):
+            await supervisor.claim_one()
+
+    async def test_heartbeat_uses_same_fencing_identity_and_revision(self):
+        pool = FakeSupervisorPool()
+        token = "T" * 48
+        supervisor = PostgresBrokerSupervisor(
+            pool=pool, supervisor_id="supervisor-a", token_factory=lambda n: token
+        )
+        pool.result = {
+            "job_id": "job-broker-001",
+            "tenant_id": "tenant-alpha-01",
+            "artifact_ref": "sha256:" + "a" * 64,
+            "artifact_sha256": "a" * 64,
+            "platform": "Discord",
+            "qa_profile": "discord-offline-v1",
+            "attempt_count": 1,
+            "revision": 7,
+            "deadline_at": "deadline",
+            "lease_expires_at": "expiry",
+        }
+        lease = await supervisor.claim_one()
+        pool.result = True
+        self.assertTrue(await supervisor.heartbeat(lease))
+        query, args = pool.calls[-1]
+        self.assertIn("sandbox_broker_heartbeat_job", query)
+        self.assertEqual(args, (
+            "job-broker-001", "supervisor-a",
+            hashlib.sha256(token.encode()).hexdigest(), 7, 60
+        ))
+
+    async def test_heartbeat_false_means_lease_lost(self):
+        pool = FakeSupervisorPool()
+        token = "T" * 48
+        supervisor = PostgresBrokerSupervisor(
+            pool=pool, supervisor_id="supervisor-a", token_factory=lambda n: token
+        )
+        pool.result = {
+            "job_id": "job-broker-001",
+            "tenant_id": "tenant-alpha-01",
+            "artifact_ref": "sha256:" + "a" * 64,
+            "artifact_sha256": "a" * 64,
+            "platform": "Discord",
+            "qa_profile": "discord-offline-v1",
+            "attempt_count": 1,
+            "revision": 7,
+            "deadline_at": "deadline",
+            "lease_expires_at": "expiry",
+        }
+        lease = await supervisor.claim_one()
+        pool.result = False
+        self.assertFalse(await supervisor.heartbeat(lease))
+
+    async def test_invalid_heartbeat_result_fails_closed(self):
+        pool = FakeSupervisorPool()
+        supervisor = PostgresBrokerSupervisor(pool=pool, supervisor_id="supervisor-a")
+        pool.result = 1
+        lease = type("LeaseStub", (), {
+            "job_id": "job-broker-001",
+            "_lease_token": "T" * 48,
+        })()
+        with self.assertRaises(ValueError):
+            await supervisor.heartbeat(lease)
+
+    async def test_invalid_supervisor_identity_rejected(self):
+        with self.assertRaises(ValueError):
+            PostgresBrokerSupervisor(pool=FakeSupervisorPool(), supervisor_id="../bad")
+
+    async def test_invalid_lease_duration_rejected(self):
+        with self.assertRaises(ValueError):
+            PostgresBrokerSupervisor(
+                pool=FakeSupervisorPool(), supervisor_id="supervisor-a", lease_seconds=5
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()
