@@ -14,9 +14,10 @@ from datetime import datetime
 _SAFE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}$")
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 _PROVIDER = re.compile(r"^[a-z][a-z0-9-]{1,31}$")
+_RESOURCE_TYPE = re.compile(r"^[a-z][a-z0-9._-]{0,63}$")
 _STATES = frozenset({"PRESENT", "ABSENT", "DELETING", "UNKNOWN"})
 _RECEIPT_FIELDS = {
-    "provider", "account_scope", "resource_id", "create_operation_id",
+    "provider", "account_scope", "resource_type", "resource_id", "create_operation_id",
     "destroy_operation_id", "job_id", "tenant_id", "attempt_number",
     "artifact_sha256", "observed_state", "observed_at",
     "adapter_verification_id",
@@ -33,6 +34,7 @@ def _safe(value: object, field: str) -> str:
 class ProviderResourceIdentity:
     provider: str
     account_scope: str
+    resource_type: str
     resource_id: str
     create_operation_id: str
     job_id: str
@@ -50,6 +52,8 @@ class ProviderResourceIdentity:
             raise ValueError("provider resource identity has missing or unsupported fields")
         if not isinstance(value["provider"], str) or not _PROVIDER.fullmatch(value["provider"]):
             raise ValueError("provider resource identity provider is invalid")
+        if not isinstance(value["resource_type"], str) or not _RESOURCE_TYPE.fullmatch(value["resource_type"]):
+            raise ValueError("provider resource identity resource type is invalid")
         if type(value["attempt_number"]) is not int or value["attempt_number"] < 1:
             raise ValueError("provider resource identity attempt number is invalid")
         if not isinstance(value["artifact_sha256"], str) or not _SHA256.fullmatch(value["artifact_sha256"]):
@@ -57,6 +61,7 @@ class ProviderResourceIdentity:
         return cls(
             provider=value["provider"],
             account_scope=_safe(value["account_scope"], "account scope"),
+            resource_type=value["resource_type"],
             resource_id=_safe(value["resource_id"], "resource id"),
             create_operation_id=_safe(value["create_operation_id"], "create operation id"),
             job_id=_safe(value["job_id"], "job id"),
@@ -69,6 +74,7 @@ class ProviderResourceIdentity:
         return {
             "provider": self.provider,
             "account_scope": self.account_scope,
+            "resource_type": self.resource_type,
             "resource_id": self.resource_id,
             "create_operation_id": self.create_operation_id,
             "job_id": self.job_id,
@@ -103,7 +109,7 @@ class ProviderDestroyReceipt:
             raise ValueError("expected provider resource identity is required")
         identity = ProviderResourceIdentity.from_mapping({
             key: value[key] for key in (
-                "provider", "account_scope", "resource_id", "create_operation_id",
+                "provider", "account_scope", "resource_type", "resource_id", "create_operation_id",
                 "job_id", "tenant_id", "attempt_number", "artifact_sha256",
             )
         })
@@ -145,6 +151,7 @@ def receipt_confirms_absence(receipt: ProviderDestroyReceipt) -> bool:
         expected = ProviderResourceIdentity.from_mapping({
             "provider": receipt.provider,
             "account_scope": receipt.account_scope,
+            "resource_type": receipt.resource_type,
             "resource_id": receipt.resource_id,
             "create_operation_id": receipt.create_operation_id,
             "job_id": receipt.job_id,
