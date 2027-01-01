@@ -79,7 +79,7 @@ class SandboxBrokerWorkerAssignmentHistoryMigrationTests(unittest.TestCase):
         self.assertIn("OWNER TO sandbox_broker_assignment_owner", self.sql)
         self.assertIn("GRANT sandbox_broker_assignment_owner TO CURRENT_USER", self.sql)
         self.assertIn("REVOKE sandbox_broker_assignment_owner FROM CURRENT_USER", self.sql)
-        self.assertIn("sandbox_broker_assignment_owner NOLOGIN", self.sql)
+        self.assertIn("AND NOT rolcanlogin", self.sql)
         self.assertIn("SET search_path = pg_catalog", self.sql)
         self.assertIn("TO sandbox_broker_supervisor", self.sql)
         self.assertIn("REVOKE GRANT OPTION FOR EXECUTE ON FUNCTION", self.sql)
