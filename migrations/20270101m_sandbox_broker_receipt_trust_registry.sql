@@ -15,6 +15,24 @@ BEGIN
     ) THEN
         RAISE EXCEPTION 'broker runtime roles have unsafe attributes';
     END IF;
+
+    IF EXISTS (
+        SELECT 1 FROM pg_catalog.pg_roles
+        WHERE rolname = 'sandbox_broker_worker' AND rolcanlogin
+    ) THEN
+        RAISE EXCEPTION 'broker worker role must be NOLOGIN and receive no database credentials';
+    END IF;
+    IF EXISTS (
+        SELECT 1
+        FROM pg_catalog.pg_auth_members membership
+        JOIN pg_catalog.pg_roles AS member_role
+          ON member_role.oid IN (membership.roleid, membership.member)
+        WHERE member_role.rolname IN (
+            'sandbox_broker_api', 'sandbox_broker_worker', 'sandbox_broker_supervisor'
+        )
+    ) THEN
+        RAISE EXCEPTION 'broker runtime roles must not participate in role memberships';
+    END IF;
     IF EXISTS (
         SELECT 1 FROM unnest(ARRAY[
             'sandbox_broker_api', 'sandbox_broker_worker', 'sandbox_broker_supervisor'
