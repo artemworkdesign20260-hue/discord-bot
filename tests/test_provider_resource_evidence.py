@@ -13,6 +13,7 @@ class ProviderResourceEvidenceTests(unittest.TestCase):
         self.identity = ProviderResourceIdentity.from_mapping({
             "provider": "render",
             "account_scope": "account-prod-us",
+            "resource_type": "service",
             "resource_id": "srv-abc123",
             "create_operation_id": "create-op-123",
             "job_id": "qa-job-123",
@@ -51,6 +52,7 @@ class ProviderResourceEvidenceTests(unittest.TestCase):
         for field, value in (
             ("provider", "other-provider"),
             ("account_scope", "other-account"),
+            ("resource_type", "database"),
             ("resource_id", "other-resource"),
             ("create_operation_id", "other-create-op"),
         ):
