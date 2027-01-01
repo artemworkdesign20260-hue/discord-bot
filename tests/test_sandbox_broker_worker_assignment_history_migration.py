@@ -77,6 +77,8 @@ class SandboxBrokerWorkerAssignmentHistoryMigrationTests(unittest.TestCase):
 
     def test_function_remains_supervisor_only_and_owned_by_nologin_role(self):
         self.assertIn("OWNER TO sandbox_broker_assignment_owner", self.sql)
+        self.assertIn("GRANT sandbox_broker_assignment_owner TO CURRENT_USER", self.sql)
+        self.assertIn("REVOKE sandbox_broker_assignment_owner FROM CURRENT_USER", self.sql)
         self.assertIn("sandbox_broker_assignment_owner NOLOGIN", self.sql)
         self.assertIn("SET search_path = pg_catalog", self.sql)
         self.assertIn("TO sandbox_broker_supervisor", self.sql)
