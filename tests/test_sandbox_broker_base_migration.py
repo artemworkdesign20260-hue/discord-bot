@@ -124,6 +124,7 @@ class SandboxBrokerBaseMigrationTests(unittest.TestCase):
         self.assertIn("DO $table_acl_hardening$", self.sql)
         self.assertIn("pg_catalog.aclexplode", self.sql)
         self.assertIn("REVOKE ALL ON TABLE public.sandbox_broker_jobs FROM %I", self.sql)
+        self.assertIn("FROM %I CASCADE", self.sql)
         self.assertIn("'sandbox_broker_job_api_owner'", self.sql)
         self.assertIn("'sandbox_broker_cleanup_owner'", self.sql)
         self.assertIn("privilege.grantee <> relation.relowner", self.sql)
