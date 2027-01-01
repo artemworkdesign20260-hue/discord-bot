@@ -229,9 +229,19 @@ async def store_tenant_database_url_in_render(
             update_status = None
 
         if update_status == 200:
-            # The provider may have accepted the write near lease expiry.
-            # Do not report a successful handoff to a worker that no longer
-            # owns the tenant lease.
+            # A successful HTTP status is not proof that the intended secret
+            # is stored. Read it back and require an exact value match.
+            try:
+                reconciled = await _read_direct_database_url(
+                    request_json, service_id=service_id, headers=headers
+                )
+            except Exception:
+                reconciled = None
+            if reconciled != database_url:
+                raise RenderTenantCredentialError(
+                    "Render accepted the credential update but read-back did not confirm the exact value; manual reconciliation is required."
+                )
+            # Re-fence after read-back before reporting a successful handoff.
             if await ensure_live_lease() is not True:
                 raise RenderTenantCredentialError(
                     "Tenant credential lease was lost after Render secret delivery; reconcile before continuing."
