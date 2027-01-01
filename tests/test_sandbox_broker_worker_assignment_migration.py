@@ -25,6 +25,7 @@ class SandboxBrokerWorkerAssignmentMigrationTests(unittest.TestCase):
 
     def test_assignment_columns_are_all_or_none(self):
         self.assertIn("assigned_worker_id TEXT", self.sql)
+        self.assertIn("assigned_attempt_count INTEGER", self.sql)
         self.assertIn("runner_image_digest CHAR(64)", self.sql)
         self.assertIn("worker_assigned_at TIMESTAMPTZ", self.sql)
         constraint = self.sql.split(
@@ -32,6 +33,8 @@ class SandboxBrokerWorkerAssignmentMigrationTests(unittest.TestCase):
             1,
         )[1].split(");", 1)[0]
         self.assertIn("assigned_worker_id IS NULL", constraint)
+        self.assertIn("assigned_attempt_count IS NULL", constraint)
+        self.assertIn("assigned_attempt_count BETWEEN 1 AND attempt_count", constraint)
         self.assertIn("runner_image_digest IS NULL", constraint)
         self.assertIn("worker_assigned_at IS NULL", constraint)
         self.assertIn("runner_image_digest ~ '^[0-9a-f]{64}$'", constraint)
@@ -56,7 +59,7 @@ class SandboxBrokerWorkerAssignmentMigrationTests(unittest.TestCase):
             "revision = p_expected_revision",
             "lease_expires_at > clock_timestamp()",
             "lease_deadline_at > clock_timestamp()",
-            "assigned_worker_id IS NULL",
+            "assigned_attempt_count IS DISTINCT FROM attempt_count",
             "runner_image_digest IS NULL",
             "worker_assigned_at IS NULL",
         ):
@@ -69,7 +72,11 @@ class SandboxBrokerWorkerAssignmentMigrationTests(unittest.TestCase):
         self.assertIn("FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker CASCADE", self.sql)
         self.assertIn("TO sandbox_broker_supervisor", self.sql)
         self.assertIn("REVOKE sandbox_broker_assignment_owner FROM CURRENT_USER", self.sql)
-        self.assertNotIn("GRANT EXECUTE ON FUNCTION public.sandbox_broker_assign_worker", self.sql.split("TO sandbox_broker_supervisor", 1)[0])
+        grants = re.findall(
+            r"GRANT EXECUTE ON FUNCTION public\\.sandbox_broker_assign_worker",
+            self.sql,
+        )
+        self.assertEqual(len(grants), 1)
 
     def test_migration_does_not_claim_to_launch_or_attest_a_worker(self):
         self.assertIn("does not launch a worker or attest isolation", self.sql)
