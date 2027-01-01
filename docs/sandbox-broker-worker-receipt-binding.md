@@ -159,6 +159,63 @@ Any mismatch, missing key, expired/revoked key, replay, timeout, malformed
 receipt, or verifier outage must fail closed and must not create a PASSED
 candidate.
 
+## Proposed durable provider-resource lifecycle (not implemented)
+
+The provider evidence helper is currently a standalone structural validator.
+It is not called by `verify_worker_and_cleanup_receipts`, is not backed by a
+per-attempt resource table, and must not be interpreted as evidence that a
+provider API request occurred. The following is the minimum contract for a
+future adapter and persistence implementation; it is a design requirement,
+not a deployed schema or runtime.
+
+A durable resource record must be created before the external create request
+and be uniquely associated with one `(job_id, attempt_count)`. It must bind
+the tenant, current lease revision, artifact digest, provider identifier,
+provider account scope, normalized resource type, and a unique create-request
+identity. Once the provider returns a resource, persist the exact provider
+resource ID and provider create-operation ID. The identity fields must be
+immutable for that attempt. A retry or new attempt must not silently adopt a
+resource created for an earlier attempt.
+
+The lifecycle should be monotonic and fail closed:
+
+- `PROVISIONING`: intent is durable; the create request may not yet have a
+  confirmed provider result.
+- `ACTIVE`: the provider's authoritative response has been checked and the
+  exact resource ID plus create-operation ID are durably bound.
+- `DELETING`: cleanup has been requested for that exact identity.
+- `ABSENT`: an authenticated adapter has queried the same provider account
+  and resource identity after deletion and confirmed authoritative absence.
+- `NEEDS_RECONCILIATION`: create/delete outcome is ambiguous, provider access
+  is unavailable, identity differs, or authoritative absence cannot be proven.
+
+Only the expected next transition may commit, using a row lock or compare-and-
+set against the current lifecycle revision. Duplicate callbacks must be
+idempotent; stale attempts, stale lease revisions, and substituted resource
+identities must not advance the record. A timeout after sending create or
+delete is an ambiguous outcome, not proof of failure or success. Reconcile
+against the provider using the persisted request/operation identity; if the
+provider cannot establish the exact resource state, retain
+`NEEDS_RECONCILIATION` and do not release the job as clean.
+
+The provider adapter contract must authenticate to a configured provider
+account without exposing credentials to the Worker, map provider-native
+resource types to the normalized slug, and return a bounded secret-free
+evidence object. For deletion, it must verify the provider's documented
+authoritative absence semantics in the same account and region/project scope;
+a timeout, generic error, or unverified `404` must not be translated to
+`ABSENT`. Persist the signed cleanup receipt and the exact resource-record
+revision it verifies. Finalization must atomically require that the resource
+record is `ABSENT`, the receipt matches its immutable identity and revision,
+the execution assignment still matches the same attempt, and the cleanup
+lease/fencing token is current. Otherwise quarantine.
+
+No provider-specific adapter, durable resource table, lifecycle transition
+function, or end-to-end cleanup finalizer is implemented by this PR. Do not
+add a production migration until the actual provider, account-scope semantics,
+idempotency behavior, authoritative read-after-delete behavior, and credential
+boundary have been selected and independently reviewed.
+
 ## Cleanup is a separate trust domain
 
 Worker completion and resource cleanup are separate events. The worker must
