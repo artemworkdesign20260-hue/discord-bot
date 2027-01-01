@@ -166,8 +166,11 @@ CREATE INDEX IF NOT EXISTS sandbox_broker_jobs_deadline_idx
     ON public.sandbox_broker_jobs (deadline_at, job_id)
     WHERE state IN ('QUEUED', 'RUNNING', 'CLEANUP_PENDING');
 
--- No direct SELECT/INSERT/UPDATE grants are issued here. The next broker API
--- migration must expose narrowly scoped, fenced SECURITY DEFINER functions.
+-- Revoke any pre-existing direct table grants as well as preventing new ones.
+-- The runtime roles must use only the narrowly scoped SECURITY DEFINER APIs.
+REVOKE ALL ON TABLE public.sandbox_broker_jobs
+    FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker, sandbox_broker_supervisor;
+
 -- The worker receives no database credentials and must never connect here.
 
 COMMIT;
