@@ -1,0 +1,81 @@
+import re
+import unittest
+from pathlib import Path
+
+
+MIGRATION = (
+    Path(__file__).resolve().parents[1]
+    / "migrations"
+    / "20270101k_sandbox_broker_worker_assignment.sql"
+)
+
+
+class SandboxBrokerWorkerAssignmentMigrationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.sql = MIGRATION.read_text(encoding="utf-8")
+
+    def test_migration_is_atomic_and_refuses_production_schema_shortcuts(self):
+        lines = [line.strip() for line in self.sql.splitlines() if line.strip()]
+        self.assertEqual(lines[0], "BEGIN;")
+        self.assertEqual(lines[-1], "COMMIT;")
+        self.assertIn("dedicated sandbox_broker_jobs base table is required", self.sql)
+        self.assertIn("NEVER apply to Grox production Neon", self.sql)
+        self.assertIn("relrowsecurity", self.sql)
+
+    def test_assignment_columns_are_all_or_none(self):
+        self.assertIn("assigned_worker_id TEXT", self.sql)
+        self.assertIn("runner_image_digest CHAR(64)", self.sql)
+        self.assertIn("worker_assigned_at TIMESTAMPTZ", self.sql)
+        constraint = self.sql.split(
+            "ADD CONSTRAINT sandbox_broker_jobs_worker_assignment_shape_check CHECK",
+            1,
+        )[1].split(");", 1)[0]
+        self.assertIn("assigned_worker_id IS NULL", constraint)
+        self.assertIn("runner_image_digest IS NULL", constraint)
+        self.assertIn("worker_assigned_at IS NULL", constraint)
+        self.assertIn("runner_image_digest ~ '^[0-9a-f]{64}$'", constraint)
+
+    def test_assignment_function_is_security_definer_with_fixed_search_path(self):
+        match = re.search(
+            r"CREATE OR REPLACE FUNCTION public\.sandbox_broker_assign_worker\(.*?AS \$assign_worker\$",
+            self.sql,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(match)
+        header = match.group(0)
+        self.assertIn("SECURITY DEFINER", header)
+        self.assertIn("SET search_path = pg_catalog", header)
+
+    def test_assignment_requires_current_live_fenced_lease(self):
+        function = self.sql.split("AS $assign_worker$", 1)[1].split("$assign_worker$;", 1)[0]
+        for predicate in (
+            "state = 'RUNNING'",
+            "lease_owner = p_supervisor_id",
+            "lease_token_hash = p_lease_token_hash",
+            "revision = p_expected_revision",
+            "lease_expires_at > clock_timestamp()",
+            "lease_deadline_at > clock_timestamp()",
+            "assigned_worker_id IS NULL",
+            "runner_image_digest IS NULL",
+            "worker_assigned_at IS NULL",
+        ):
+            with self.subTest(predicate=predicate):
+                self.assertIn(predicate, function)
+
+    def test_only_supervisor_can_execute_assignment_function(self):
+        self.assertIn("sandbox_broker_assignment_owner NOLOGIN", self.sql)
+        self.assertIn("must not participate in role memberships", self.sql)
+        self.assertIn("FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker CASCADE", self.sql)
+        self.assertIn("TO sandbox_broker_supervisor", self.sql)
+        self.assertIn("REVOKE sandbox_broker_assignment_owner FROM CURRENT_USER", self.sql)
+        self.assertNotIn("GRANT EXECUTE ON FUNCTION public.sandbox_broker_assign_worker", self.sql.split("TO sandbox_broker_supervisor", 1)[0])
+
+    def test_migration_does_not_claim_to_launch_or_attest_a_worker(self):
+        self.assertIn("does not launch a worker or attest isolation", self.sql)
+        self.assertNotIn("CREATE EXTENSION", self.sql)
+        self.assertNotIn("http", self.sql.lower())
+
+
+if __name__ == "__main__":
+    unittest.main()
