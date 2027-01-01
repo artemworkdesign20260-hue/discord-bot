@@ -1,12 +1,16 @@
 # Worker receipt binding contract
 
-Status: design specification with partial assignment metadata and receipt
-verification primitives. `sandbox_worker_receipts.py` now provides a bounded
-JSON parser, Ed25519 verification for separate Worker and provider receipts,
-exact assignment binding, and an atomic replay-store interface. It does not
-provide the trusted key registry, durable replay-store adapter, provider API,
-Worker runtime, or publication integration. The isolated QA entry point remains
-fail-closed until those pieces are deployed and independently tested.
+Status: partial implementation with database-backed assignment, runner-image
+admission, trusted receipt-key lookup, and durable atomic replay protection.
+`sandbox_worker_receipts.py` provides bounded JSON parsing, Ed25519
+verification for separate Worker and provider receipts, and exact assignment
+binding. `sandbox_broker_receipt_postgres.py` and the dedicated-broker
+migrations provide trusted key lookup and durable replay consumption. These
+components are not yet wired into a complete runtime: provider API execution,
+Worker/container launch, authoritative cleanup verification, persisted verified
+receipt/outcome integration, and publication remain unimplemented. The isolated
+QA entry point remains fail-closed until those pieces are deployed and
+independently tested.
 
 ## Audit finding
 
