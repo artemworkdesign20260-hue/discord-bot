@@ -25,6 +25,7 @@ def artifact_sha256(files: dict[str, str]) -> str:
     if not isinstance(files, dict) or not files:
         raise ValueError("Generated project artifact is empty or invalid.")
     digest = hashlib.sha256()
+    seen_paths: set[str] = set()
     for path, content in sorted(files.items()):
         if (
             not isinstance(path, str)
@@ -47,6 +48,20 @@ def artifact_sha256(files: dict[str, str]) -> str:
             or not isinstance(content, str)
         ):
             raise ValueError("Generated project artifact contains an invalid path or file.")
+        canonical_path = path.casefold()
+        if canonical_path in seen_paths:
+            raise ValueError("Generated project artifact contains colliding paths.")
+        path_parts = path.split("/")
+        for index in range(1, len(path_parts)):
+            parent_path = "/".join(path_parts[:index]).casefold()
+            if parent_path in seen_paths:
+                raise ValueError("Generated project artifact contains a file/directory conflict.")
+        if any(
+            existing.startswith(canonical_path + "/")
+            for existing in seen_paths
+        ):
+            raise ValueError("Generated project artifact contains a file/directory conflict.")
+        seen_paths.add(canonical_path)
         path_bytes = path.encode("utf-8")
         content_bytes = content.encode("utf-8")
         digest.update(len(path_bytes).to_bytes(8, "big"))
