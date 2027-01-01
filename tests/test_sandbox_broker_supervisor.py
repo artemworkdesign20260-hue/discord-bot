@@ -1,5 +1,6 @@
 import hashlib
 import unittest
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
 
@@ -344,6 +345,41 @@ class PostgresBrokerSupervisorTests(unittest.IsolatedAsyncioTestCase):
             lease, worker_id="worker-attempt-0001",
             runner_image_digest="c" * 64,
         ))
+
+    async def test_worker_assignment_rejects_forged_lease_identity_before_database(self):
+        pool = FakeSupervisorPool()
+        supervisor = PostgresBrokerSupervisor(pool=pool, supervisor_id="supervisor-a")
+        lease = BrokerLease(
+            supervisor_id="supervisor-a",
+            job_id="job-broker-001",
+            tenant_id="tenant-alpha-01",
+            artifact_ref="sha256:" + "a" * 64,
+            artifact_sha256="a" * 64,
+            platform="Discord",
+            qa_profile="discord-offline-v1",
+            attempt_count=2,
+            revision=9,
+            deadline_at=DEADLINE,
+            lease_expires_at=EXPIRY,
+            _lease_token="T" * 48,
+        )
+        forged_leases = (
+            replace(lease, supervisor_id="supervisor-b"),
+            replace(lease, tenant_id="../other-tenant"),
+            replace(lease, artifact_sha256="b" * 64),
+            replace(lease, attempt_count=True),
+            replace(lease, revision=True),
+            replace(lease, _lease_token="é" * 48),
+        )
+        for forged in forged_leases:
+            with self.subTest(lease=forged):
+                with self.assertRaises(ValueError):
+                    await supervisor.assign_worker(
+                        forged,
+                        worker_id="worker-attempt-0002",
+                        runner_image_digest="c" * 64,
+                    )
+        self.assertEqual(pool.calls, [])
 
     async def test_invalid_worker_assignment_is_rejected_before_database(self):
         pool = FakeSupervisorPool()
