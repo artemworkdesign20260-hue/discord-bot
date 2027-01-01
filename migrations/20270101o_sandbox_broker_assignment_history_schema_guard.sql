@@ -72,6 +72,7 @@ BEGIN
         SELECT 1 FROM pg_catalog.pg_constraint constraint_row
         WHERE constraint_row.conrelid = history_table_oid
           AND constraint_row.contype = 'p'
+          AND constraint_row.convalidated
           AND constraint_row.conkey = ARRAY[job_id_attnum, attempt_count_attnum]::SMALLINT[]
     ) THEN
         RAISE EXCEPTION 'worker assignment history requires primary key (job_id, attempt_count)';
@@ -81,6 +82,7 @@ BEGIN
         SELECT 1 FROM pg_catalog.pg_constraint constraint_row
         WHERE constraint_row.conrelid = history_table_oid
           AND constraint_row.contype = 'u'
+          AND constraint_row.convalidated
           AND constraint_row.conkey = ARRAY[worker_id_attnum]::SMALLINT[]
     ) THEN
         RAISE EXCEPTION 'worker assignment history requires unique worker_id';
@@ -92,6 +94,7 @@ BEGIN
         WHERE constraint_row.conrelid = history_table_oid
           AND constraint_row.confrelid = job_table_oid
           AND constraint_row.contype = 'f'
+          AND constraint_row.convalidated
           AND constraint_row.conkey = ARRAY[job_id_attnum]::SMALLINT[]
           AND constraint_row.confkey = ARRAY[
               (SELECT attribute.attnum
@@ -111,6 +114,7 @@ BEGIN
         FROM pg_catalog.pg_constraint constraint_row
         WHERE constraint_row.conrelid = history_table_oid
           AND constraint_row.contype = 'c'
+          AND constraint_row.convalidated
     ) < 9 THEN
         RAISE EXCEPTION 'worker assignment history is missing required identity and lifecycle checks';
     END IF;
