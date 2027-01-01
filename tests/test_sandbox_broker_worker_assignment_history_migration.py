@@ -87,7 +87,7 @@ class SandboxBrokerWorkerAssignmentHistoryMigrationTests(unittest.TestCase):
 
     def test_assignment_function_owner_has_column_scoped_job_access(self):
         self.assertIn(
-            "REVOKE ALL ON TABLE public.sandbox_broker_jobs\\n"
+            "REVOKE ALL ON TABLE public.sandbox_broker_jobs\n"
             "    FROM sandbox_broker_assignment_owner",
             self.sql,
         )
