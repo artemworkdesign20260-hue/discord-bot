@@ -48,7 +48,9 @@ def _identifier(value: str, field: str) -> str:
     return '"' + value + '"'
 
 
-def _connection_uri_matches(uri: str, role_name: str, database_name: str) -> bool:
+def _connection_uri_matches(
+    uri: str, role_name: str, database_name: str, expected_hostname: str
+) -> bool:
     if not isinstance(uri, str) or len(uri) > 8192:
         return False
     try:
@@ -56,7 +58,7 @@ def _connection_uri_matches(uri: str, role_name: str, database_name: str) -> boo
         return (
             parsed.scheme in {"postgres", "postgresql"}
             and bool(parsed.hostname)
-            and parsed.hostname.endswith(".neon.tech")
+            and parsed.hostname == expected_hostname
             and unquote(parsed.username or "") == role_name
             and bool(parsed.password)
             and unquote(parsed.path.lstrip("/")) == database_name
@@ -73,6 +75,7 @@ async def provision_neon_runtime_role(
     database_name: str,
     schema_name: str,
     database_owner_role: str,
+    expected_hostname: str,
     role_name: str,
     execute_sql: ExecuteSql,
     create_role: CreateRuntimeRole,
@@ -99,6 +102,14 @@ async def provision_neon_runtime_role(
     db = _identifier(database_name, "database_name")
     schema = _identifier(schema_name, "schema_name")
     owner = _identifier(database_owner_role, "database_owner_role")
+    if (
+        not isinstance(expected_hostname, str)
+        or not re.fullmatch(
+            r"ep-[a-z0-9-]+(?:-pooler)?\.[a-z0-9-]+\.aws\.neon\.tech",
+            expected_hostname,
+        )
+    ):
+        raise ValueError("expected_hostname must identify the tenant's Neon endpoint.")
     role = _identifier(role_name, "role_name")
     callbacks = (
         execute_sql, create_role, inspect_role, reset_password, persist_operation_ids,
@@ -141,7 +152,7 @@ async def provision_neon_runtime_role(
         if not isinstance(role_state, Mapping):
             raise NeonRuntimeRoleError("Runtime role inspection returned malformed state.")
         exists = role_state.get("exists")
-        if exists not in {True, False}:
+        if type(exists) is not bool:
             raise NeonRuntimeRoleError("Runtime role existence could not be established.")
         if exists:
             forbidden_flags = ("superuser", "create_db", "create_role", "bypass_rls")
@@ -238,7 +249,9 @@ async def provision_neon_runtime_role(
             database_name=database_name,
             role_name=role_name,
         )
-        if not _connection_uri_matches(uri, role_name, database_name):
+        if not _connection_uri_matches(
+            uri, role_name, database_name, expected_hostname
+        ):
             raise NeonRuntimeRoleError("Neon returned a connection URI with an unexpected identity.")
 
         # The self-test may perform database writes. Fence it immediately
