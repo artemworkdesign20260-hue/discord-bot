@@ -100,11 +100,17 @@ GRANT sandbox_broker_assignment_owner TO CURRENT_USER;
 GRANT USAGE ON SCHEMA public TO sandbox_broker_assignment_owner;
 GRANT SELECT, UPDATE ON public.sandbox_broker_jobs TO sandbox_broker_assignment_owner;
 
+-- Remove the earlier, weaker signature before installing the identity-bound form.
+DROP FUNCTION IF EXISTS public.sandbox_broker_assign_worker(TEXT, TEXT, TEXT, BIGINT, TEXT, TEXT);
+
 CREATE OR REPLACE FUNCTION public.sandbox_broker_assign_worker(
     p_job_id TEXT,
     p_supervisor_id TEXT,
     p_lease_token_hash TEXT,
     p_expected_revision BIGINT,
+    p_expected_attempt_count INTEGER,
+    p_expected_tenant_id TEXT,
+    p_expected_artifact_sha256 TEXT,
     p_worker_id TEXT,
     p_runner_image_digest TEXT
 )
@@ -118,7 +124,8 @@ BEGIN
        OR COALESCE(p_supervisor_id, '') !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
        OR COALESCE(p_lease_token_hash, '') !~ '^[0-9a-f]{64}$'
        OR p_expected_revision IS NULL OR p_expected_revision < 1
-       OR COALESCE(p_worker_id, '') !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$'
+       OR p_expected_attempt_count IS NULL OR p_expected_attempt_count < 1
+       OR COALESCE(p_expected_tenant_id, '') !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{2,127} '^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$'
        OR COALESCE(p_runner_image_digest, '') !~ '^[0-9a-f]{64}$' THEN
         RAISE EXCEPTION 'broker worker assignment arguments are invalid'
             USING ERRCODE = '22023';
@@ -135,6 +142,11 @@ BEGIN
       AND lease_owner = p_supervisor_id
       AND lease_token_hash = p_lease_token_hash
       AND revision = p_expected_revision
+      AND attempt_count = p_expected_attempt_count
+      AND tenant_id = p_expected_tenant_id
+      AND artifact_sha256 = p_expected_artifact_sha256
+      AND platform = 'Discord'
+      AND qa_profile = 'discord-offline-v1'
       AND lease_expires_at > clock_timestamp()
       AND lease_deadline_at > clock_timestamp()
       AND assigned_attempt_count IS DISTINCT FROM attempt_count;
@@ -143,20 +155,20 @@ BEGIN
 END;
 $assign_worker$;
 
-ALTER FUNCTION public.sandbox_broker_assign_worker(TEXT, TEXT, TEXT, BIGINT, TEXT, TEXT)
+ALTER FUNCTION public.sandbox_broker_assign_worker(TEXT, TEXT, TEXT, BIGINT, INTEGER, TEXT, TEXT, TEXT, TEXT)
     OWNER TO sandbox_broker_assignment_owner;
 
 REVOKE ALL ON TABLE public.sandbox_broker_jobs
     FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker, sandbox_broker_supervisor CASCADE;
-REVOKE ALL ON FUNCTION public.sandbox_broker_assign_worker(TEXT, TEXT, TEXT, BIGINT, TEXT, TEXT)
+REVOKE ALL ON FUNCTION public.sandbox_broker_assign_worker(TEXT, TEXT, TEXT, BIGINT, INTEGER, TEXT, TEXT, TEXT, TEXT)
     FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker CASCADE;
-GRANT EXECUTE ON FUNCTION public.sandbox_broker_assign_worker(TEXT, TEXT, TEXT, BIGINT, TEXT, TEXT)
+GRANT EXECUTE ON FUNCTION public.sandbox_broker_assign_worker(TEXT, TEXT, TEXT, BIGINT, INTEGER, TEXT, TEXT, TEXT, TEXT)
     TO sandbox_broker_supervisor;
 GRANT USAGE ON SCHEMA public TO sandbox_broker_supervisor;
 
 -- CREATE OR REPLACE preserves old ACLs. Remove every stale grantee except
 -- the dedicated NOLOGIN owner and the supervisor service role.
-REVOKE ALL ON FUNCTION public.sandbox_broker_assign_worker(TEXT, TEXT, TEXT, BIGINT, TEXT, TEXT)
+REVOKE ALL ON FUNCTION public.sandbox_broker_assign_worker(TEXT, TEXT, TEXT, BIGINT, INTEGER, TEXT, TEXT, TEXT, TEXT)
     FROM PUBLIC CASCADE;
 DO $function_acl_hardening$
 DECLARE
@@ -208,12 +220,218 @@ BEGIN
           AND privilege.grantee NOT IN (owner_oid, supervisor_oid)
     LOOP
         EXECUTE pg_catalog.format(
-            'REVOKE ALL ON FUNCTION public.sandbox_broker_assign_worker(TEXT, TEXT, TEXT, BIGINT, TEXT, TEXT) FROM %I CASCADE',
+            'REVOKE ALL ON FUNCTION public.sandbox_broker_assign_worker(TEXT, TEXT, TEXT, BIGINT, INTEGER, TEXT, TEXT, TEXT, TEXT) FROM %I CASCADE',
             grantee_record.rolname
         );
     END LOOP;
 
-    EXECUTE 'REVOKE GRANT OPTION FOR EXECUTE ON FUNCTION public.sandbox_broker_assign_worker(TEXT, TEXT, TEXT, BIGINT, TEXT, TEXT) FROM sandbox_broker_supervisor CASCADE';
+    EXECUTE 'REVOKE GRANT OPTION FOR EXECUTE ON FUNCTION public.sandbox_broker_assign_worker(TEXT, TEXT, TEXT, BIGINT, INTEGER, TEXT, TEXT, TEXT, TEXT) FROM sandbox_broker_supervisor CASCADE';
+END;
+$function_acl_hardening$;
+
+REVOKE CREATE ON SCHEMA public FROM sandbox_broker_assignment_owner;
+REVOKE sandbox_broker_assignment_owner FROM CURRENT_USER;
+COMMIT;
+
+       OR COALESCE(p_expected_artifact_sha256, '') !~ '^[0-9a-f]{64} '^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$'
+       OR COALESCE(p_runner_image_digest, '') !~ '^[0-9a-f]{64}$' THEN
+        RAISE EXCEPTION 'broker worker assignment arguments are invalid'
+            USING ERRCODE = '22023';
+    END IF;
+
+    UPDATE public.sandbox_broker_jobs
+    SET assigned_worker_id = p_worker_id,
+        assigned_attempt_count = attempt_count,
+        runner_image_digest = p_runner_image_digest,
+        worker_assigned_at = clock_timestamp(),
+        updated_at = clock_timestamp()
+    WHERE job_id = p_job_id
+      AND state = 'RUNNING'
+      AND lease_owner = p_supervisor_id
+      AND lease_token_hash = p_lease_token_hash
+      AND revision = p_expected_revision
+      AND lease_expires_at > clock_timestamp()
+      AND lease_deadline_at > clock_timestamp()
+      AND assigned_attempt_count IS DISTINCT FROM attempt_count;
+
+    RETURN FOUND;
+END;
+$assign_worker$;
+
+ALTER FUNCTION public.sandbox_broker_assign_worker(TEXT, TEXT, TEXT, BIGINT, INTEGER, TEXT, TEXT, TEXT, TEXT)
+    OWNER TO sandbox_broker_assignment_owner;
+
+REVOKE ALL ON TABLE public.sandbox_broker_jobs
+    FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker, sandbox_broker_supervisor CASCADE;
+REVOKE ALL ON FUNCTION public.sandbox_broker_assign_worker(TEXT, TEXT, TEXT, BIGINT, INTEGER, TEXT, TEXT, TEXT, TEXT)
+    FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker CASCADE;
+GRANT EXECUTE ON FUNCTION public.sandbox_broker_assign_worker(TEXT, TEXT, TEXT, BIGINT, INTEGER, TEXT, TEXT, TEXT, TEXT)
+    TO sandbox_broker_supervisor;
+GRANT USAGE ON SCHEMA public TO sandbox_broker_supervisor;
+
+-- CREATE OR REPLACE preserves old ACLs. Remove every stale grantee except
+-- the dedicated NOLOGIN owner and the supervisor service role.
+REVOKE ALL ON FUNCTION public.sandbox_broker_assign_worker(TEXT, TEXT, TEXT, BIGINT, INTEGER, TEXT, TEXT, TEXT, TEXT)
+    FROM PUBLIC CASCADE;
+DO $function_acl_hardening$
+DECLARE
+    assignment_oid OID;
+    owner_oid OID;
+    supervisor_oid OID;
+    grantee_record RECORD;
+BEGIN
+    IF (
+        SELECT count(*)
+        FROM pg_catalog.pg_proc procedure
+        JOIN pg_catalog.pg_namespace namespace
+          ON namespace.oid = procedure.pronamespace
+        WHERE namespace.nspname = 'public'
+          AND procedure.proname = 'sandbox_broker_assign_worker'
+          AND pg_catalog.oidvectortypes(procedure.proargtypes)
+              = 'text, text, text, bigint, text, text'
+    ) <> 1 THEN
+        RAISE EXCEPTION 'expected exactly one broker worker assignment function';
+    END IF;
+
+    SELECT procedure.oid, procedure.proowner, supervisor.oid
+    INTO assignment_oid, owner_oid, supervisor_oid
+    FROM pg_catalog.pg_proc procedure
+    JOIN pg_catalog.pg_namespace namespace
+      ON namespace.oid = procedure.pronamespace
+    JOIN pg_catalog.pg_roles supervisor
+      ON supervisor.rolname = 'sandbox_broker_supervisor'
+    WHERE namespace.nspname = 'public'
+      AND procedure.proname = 'sandbox_broker_assign_worker'
+      AND pg_catalog.oidvectortypes(procedure.proargtypes)
+          = 'text, text, text, bigint, text, text';
+
+    IF assignment_oid IS NULL THEN
+        RAISE EXCEPTION 'expected broker worker assignment function is missing';
+    END IF;
+
+    FOR grantee_record IN
+        SELECT DISTINCT role.rolname
+        FROM pg_catalog.pg_proc procedure
+        CROSS JOIN LATERAL pg_catalog.aclexplode(
+            COALESCE(
+                procedure.proacl,
+                pg_catalog.acldefault('f', procedure.proowner)
+            )
+        ) privilege
+        JOIN pg_catalog.pg_roles role ON role.oid = privilege.grantee
+        WHERE procedure.oid = assignment_oid
+          AND privilege.grantee NOT IN (owner_oid, supervisor_oid)
+    LOOP
+        EXECUTE pg_catalog.format(
+            'REVOKE ALL ON FUNCTION public.sandbox_broker_assign_worker(TEXT, TEXT, TEXT, BIGINT, INTEGER, TEXT, TEXT, TEXT, TEXT) FROM %I CASCADE',
+            grantee_record.rolname
+        );
+    END LOOP;
+
+    EXECUTE 'REVOKE GRANT OPTION FOR EXECUTE ON FUNCTION public.sandbox_broker_assign_worker(TEXT, TEXT, TEXT, BIGINT, INTEGER, TEXT, TEXT, TEXT, TEXT) FROM sandbox_broker_supervisor CASCADE';
+END;
+$function_acl_hardening$;
+
+REVOKE CREATE ON SCHEMA public FROM sandbox_broker_assignment_owner;
+REVOKE sandbox_broker_assignment_owner FROM CURRENT_USER;
+COMMIT;
+
+       OR COALESCE(p_worker_id, '') !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$'
+       OR COALESCE(p_runner_image_digest, '') !~ '^[0-9a-f]{64}$' THEN
+        RAISE EXCEPTION 'broker worker assignment arguments are invalid'
+            USING ERRCODE = '22023';
+    END IF;
+
+    UPDATE public.sandbox_broker_jobs
+    SET assigned_worker_id = p_worker_id,
+        assigned_attempt_count = attempt_count,
+        runner_image_digest = p_runner_image_digest,
+        worker_assigned_at = clock_timestamp(),
+        updated_at = clock_timestamp()
+    WHERE job_id = p_job_id
+      AND state = 'RUNNING'
+      AND lease_owner = p_supervisor_id
+      AND lease_token_hash = p_lease_token_hash
+      AND revision = p_expected_revision
+      AND lease_expires_at > clock_timestamp()
+      AND lease_deadline_at > clock_timestamp()
+      AND assigned_attempt_count IS DISTINCT FROM attempt_count;
+
+    RETURN FOUND;
+END;
+$assign_worker$;
+
+ALTER FUNCTION public.sandbox_broker_assign_worker(TEXT, TEXT, TEXT, BIGINT, INTEGER, TEXT, TEXT, TEXT, TEXT)
+    OWNER TO sandbox_broker_assignment_owner;
+
+REVOKE ALL ON TABLE public.sandbox_broker_jobs
+    FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker, sandbox_broker_supervisor CASCADE;
+REVOKE ALL ON FUNCTION public.sandbox_broker_assign_worker(TEXT, TEXT, TEXT, BIGINT, INTEGER, TEXT, TEXT, TEXT, TEXT)
+    FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker CASCADE;
+GRANT EXECUTE ON FUNCTION public.sandbox_broker_assign_worker(TEXT, TEXT, TEXT, BIGINT, INTEGER, TEXT, TEXT, TEXT, TEXT)
+    TO sandbox_broker_supervisor;
+GRANT USAGE ON SCHEMA public TO sandbox_broker_supervisor;
+
+-- CREATE OR REPLACE preserves old ACLs. Remove every stale grantee except
+-- the dedicated NOLOGIN owner and the supervisor service role.
+REVOKE ALL ON FUNCTION public.sandbox_broker_assign_worker(TEXT, TEXT, TEXT, BIGINT, INTEGER, TEXT, TEXT, TEXT, TEXT)
+    FROM PUBLIC CASCADE;
+DO $function_acl_hardening$
+DECLARE
+    assignment_oid OID;
+    owner_oid OID;
+    supervisor_oid OID;
+    grantee_record RECORD;
+BEGIN
+    IF (
+        SELECT count(*)
+        FROM pg_catalog.pg_proc procedure
+        JOIN pg_catalog.pg_namespace namespace
+          ON namespace.oid = procedure.pronamespace
+        WHERE namespace.nspname = 'public'
+          AND procedure.proname = 'sandbox_broker_assign_worker'
+          AND pg_catalog.oidvectortypes(procedure.proargtypes)
+              = 'text, text, text, bigint, text, text'
+    ) <> 1 THEN
+        RAISE EXCEPTION 'expected exactly one broker worker assignment function';
+    END IF;
+
+    SELECT procedure.oid, procedure.proowner, supervisor.oid
+    INTO assignment_oid, owner_oid, supervisor_oid
+    FROM pg_catalog.pg_proc procedure
+    JOIN pg_catalog.pg_namespace namespace
+      ON namespace.oid = procedure.pronamespace
+    JOIN pg_catalog.pg_roles supervisor
+      ON supervisor.rolname = 'sandbox_broker_supervisor'
+    WHERE namespace.nspname = 'public'
+      AND procedure.proname = 'sandbox_broker_assign_worker'
+      AND pg_catalog.oidvectortypes(procedure.proargtypes)
+          = 'text, text, text, bigint, text, text';
+
+    IF assignment_oid IS NULL THEN
+        RAISE EXCEPTION 'expected broker worker assignment function is missing';
+    END IF;
+
+    FOR grantee_record IN
+        SELECT DISTINCT role.rolname
+        FROM pg_catalog.pg_proc procedure
+        CROSS JOIN LATERAL pg_catalog.aclexplode(
+            COALESCE(
+                procedure.proacl,
+                pg_catalog.acldefault('f', procedure.proowner)
+            )
+        ) privilege
+        JOIN pg_catalog.pg_roles role ON role.oid = privilege.grantee
+        WHERE procedure.oid = assignment_oid
+          AND privilege.grantee NOT IN (owner_oid, supervisor_oid)
+    LOOP
+        EXECUTE pg_catalog.format(
+            'REVOKE ALL ON FUNCTION public.sandbox_broker_assign_worker(TEXT, TEXT, TEXT, BIGINT, INTEGER, TEXT, TEXT, TEXT, TEXT) FROM %I CASCADE',
+            grantee_record.rolname
+        );
+    END LOOP;
+
+    EXECUTE 'REVOKE GRANT OPTION FOR EXECUTE ON FUNCTION public.sandbox_broker_assign_worker(TEXT, TEXT, TEXT, BIGINT, INTEGER, TEXT, TEXT, TEXT, TEXT) FROM sandbox_broker_supervisor CASCADE';
 END;
 $function_acl_hardening$;
 
