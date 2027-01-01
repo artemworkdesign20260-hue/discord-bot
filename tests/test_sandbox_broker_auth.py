@@ -34,10 +34,11 @@ class SandboxBrokerAuthTests(unittest.IsolatedAsyncioTestCase):
 
         async def lookup(key_id):
             self.assertEqual(key_id, self.key_id)
-            return self.secret, self.tenant_id
+            return self.secret, self.tenant_id, 7
 
-        async def consume(key_id, nonce, expires_at):
+        async def consume(key_id, nonce, credential_version, expires_at):
             self.assertEqual(key_id, self.key_id)
+            self.assertEqual(credential_version, 7)
             self.assertEqual(expires_at, int(self.timestamp) + 600)
             marker = (key_id, nonce)
             if marker in used:
@@ -110,7 +111,7 @@ class SandboxBrokerAuthTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_nonce_store_failure_fails_closed_without_principal(self):
         async def lookup(_key_id):
-            return self.secret, self.tenant_id
+            return self.secret, self.tenant_id, 7
 
         async def unavailable(*_args):
             raise RuntimeError("nonce store unavailable")
@@ -145,7 +146,7 @@ class SandboxBrokerAuthTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_invalid_credential_record_never_consumes_nonce(self):
         async def malformed(_key_id):
-            return b"short", self.tenant_id
+            return b"short", self.tenant_id, 7
 
         async def consume(*_args):
             self.fail("Nonce must not be consumed for malformed credentials.")
@@ -163,7 +164,7 @@ class SandboxBrokerAuthTests(unittest.IsolatedAsyncioTestCase):
         async def lookup(_key_id):
             return self.secret, self.tenant_id
 
-        async def consume(key_id, nonce, _expires_at):
+        async def consume(key_id, nonce, _credential_version, _expires_at):
             marker = (key_id, nonce)
             if marker in used:
                 return False
