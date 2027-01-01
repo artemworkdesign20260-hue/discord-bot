@@ -137,6 +137,12 @@ class SandboxWorkerReceiptTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.replay.calls), 1)
         self.assertEqual(len(self.replay.calls[0][0]), 2)
 
+    async def test_replay_retention_covers_the_longer_receipt_expiry(self):
+        worker = dict(self.worker, expires_at=self.now + 200)
+        provider = dict(self.provider, expires_at=self.now + 60)
+        await self.verify(worker, provider)
+        self.assertEqual(self.replay.calls[0][1], self.now + 200)
+
     async def test_replay_is_rejected(self):
         await self.verify()
         with self.assertRaisesRegex(ReceiptVerificationError, "already been used"):
