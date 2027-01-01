@@ -405,5 +405,87 @@ class PostgresBrokerSupervisorTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(pool.calls, [])
 
+    async def test_launch_authorization_rechecks_live_assignment_and_current_image_approval(self):
+        pool = FakeSupervisorPool()
+        token = "T" * 48
+        supervisor = PostgresBrokerSupervisor(
+            pool=pool, supervisor_id="supervisor-a", token_factory=lambda n: token
+        )
+        lease = BrokerLease(
+            supervisor_id="supervisor-a",
+            job_id="job-broker-001",
+            tenant_id="tenant-alpha-01",
+            artifact_ref="sha256:" + "a" * 64,
+            artifact_sha256="a" * 64,
+            platform="Discord",
+            qa_profile="discord-offline-v1",
+            attempt_count=2,
+            revision=9,
+            deadline_at=DEADLINE,
+            lease_expires_at=EXPIRY,
+            _lease_token=token,
+        )
+        pool.result = True
+        self.assertTrue(await supervisor.authorize_worker_launch(
+            lease, worker_id="worker-attempt-0002",
+            runner_image_digest="b" * 64,
+        ))
+        query, args = pool.calls[-1]
+        self.assertIn("sandbox_broker_worker_launch_is_authorized", query)
+        self.assertEqual(args, (
+            "job-broker-001", "supervisor-a",
+            hashlib.sha256(token.encode()).hexdigest(), 9, 2,
+            "tenant-alpha-01", "a" * 64,
+            "worker-attempt-0002", "b" * 64,
+        ))
+        self.assertNotIn(token, repr(args))
+
+    async def test_launch_authorization_false_means_do_not_start_worker(self):
+        pool = FakeSupervisorPool()
+        supervisor = PostgresBrokerSupervisor(pool=pool, supervisor_id="supervisor-a")
+        lease = BrokerLease(
+            supervisor_id="supervisor-a",
+            job_id="job-broker-001",
+            tenant_id="tenant-alpha-01",
+            artifact_ref="sha256:" + "a" * 64,
+            artifact_sha256="a" * 64,
+            platform="Discord",
+            qa_profile="discord-offline-v1",
+            attempt_count=1,
+            revision=1,
+            deadline_at=DEADLINE,
+            lease_expires_at=EXPIRY,
+            _lease_token="T" * 48,
+        )
+        pool.result = False
+        self.assertFalse(await supervisor.authorize_worker_launch(
+            lease, worker_id="worker-attempt-0001",
+            runner_image_digest="b" * 64,
+        ))
+
+    async def test_launch_authorization_rejects_invalid_identity_before_database(self):
+        pool = FakeSupervisorPool()
+        supervisor = PostgresBrokerSupervisor(pool=pool, supervisor_id="supervisor-a")
+        lease = BrokerLease(
+            supervisor_id="supervisor-a",
+            job_id="job-broker-001",
+            tenant_id="tenant-alpha-01",
+            artifact_ref="sha256:" + "a" * 64,
+            artifact_sha256="a" * 64,
+            platform="Discord",
+            qa_profile="discord-offline-v1",
+            attempt_count=1,
+            revision=1,
+            deadline_at=DEADLINE,
+            lease_expires_at=EXPIRY,
+            _lease_token="T" * 48,
+        )
+        with self.assertRaises(ValueError):
+            await supervisor.authorize_worker_launch(
+                lease, worker_id="../bad-worker",
+                runner_image_digest="not-a-digest",
+            )
+        self.assertEqual(pool.calls, [])
+
 if __name__ == "__main__":
     unittest.main()

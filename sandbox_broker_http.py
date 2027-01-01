@@ -36,8 +36,8 @@ def _unique_json_object(pairs):
     return result
 
 
-CredentialLookup = Callable[[str], Awaitable[tuple[bytes, str] | None]]
-NonceConsumer = Callable[[str, str, int], Awaitable[bool]]
+CredentialLookup = Callable[[str], Awaitable[tuple[bytes, str, int] | None]]
+NonceConsumer = Callable[[str, str, int, int], Awaitable[bool]]
 EnqueueJob = Callable[[str, QAJobSubmission], Awaitable[Mapping]]
 
 

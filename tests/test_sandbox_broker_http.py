@@ -31,9 +31,9 @@ class SandboxBrokerHTTPTests(unittest.IsolatedAsyncioTestCase):
         async def lookup(key_id):
             if key_id != self.key_id:
                 return None
-            return self.secret, self.tenant_id
+            return self.secret, self.tenant_id, 1
 
-        async def consume(key_id, nonce, expires_at):
+        async def consume(key_id, nonce, credential_version, expires_at):
             marker = (key_id, nonce)
             if marker in self.consumed:
                 return False
@@ -86,6 +86,20 @@ class SandboxBrokerHTTPTests(unittest.IsolatedAsyncioTestCase):
         })
         self.assertEqual(len(self.enqueued), 1)
         self.assertEqual(self.enqueued[0][0], self.tenant_id)
+
+    async def test_request_body_over_limit_returns_413_before_authentication(self):
+        body = b"x" * (64 * 1024 + 1)
+        headers = {
+            "Content-Type": "application/json",
+            "X-Grox-Key-Id": self.key_id,
+            "X-Grox-Timestamp": self.timestamp,
+            "X-Grox-Nonce": self.nonce,
+            "X-Grox-Signature": "v1=" + "0" * 64,
+        }
+        response = await self.client.post(JOBS_PATH, data=body, headers=headers)
+        self.assertEqual(response.status, 413)
+        self.assertEqual(self.consumed, set())
+        self.assertEqual(self.enqueued, [])
 
     async def test_invalid_signature_never_enqueues(self):
         response = await self.client.post(

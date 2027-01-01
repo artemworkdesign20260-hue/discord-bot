@@ -298,10 +298,17 @@ BEGIN
         ),
         cleanup_revision = cleanup_revision + 1,
         updated_at = clock_timestamp()
-    WHERE state = 'CLEANUP_PENDING'
-      AND cleanup_lease_owner IS NOT NULL
-      AND cleanup_lease_expires_at <= clock_timestamp()
-      AND cleanup_manual_review_required = FALSE;
+    WHERE job_id IN (
+        SELECT job_id
+        FROM public.sandbox_broker_jobs
+        WHERE state = 'CLEANUP_PENDING'
+          AND cleanup_lease_owner IS NOT NULL
+          AND cleanup_lease_expires_at <= clock_timestamp()
+          AND cleanup_manual_review_required = FALSE
+        ORDER BY cleanup_lease_expires_at ASC, job_id ASC
+        LIMIT 100
+        FOR UPDATE SKIP LOCKED
+    );
 
     -- Jobs that exhausted attempts without an active lease are also quarantined.
     UPDATE public.sandbox_broker_jobs

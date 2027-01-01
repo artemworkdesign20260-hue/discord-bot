@@ -1,0 +1,525 @@
+import asyncio
+import json
+import os
+import secrets
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import asyncpg
+
+
+DSN = os.environ.get("GROX_BROKER_TEST_DSN")
+ROOT = Path(__file__).resolve().parents[1]
+MIGRATION_E = ROOT / "migrations" / "20261220e_sandbox_broker_base.sql"
+MIGRATION_G = ROOT / "migrations" / "20261220g_sandbox_broker_job_api.sql"
+MIGRATION_F = ROOT / "migrations" / "20261220f_sandbox_broker_supervisor_cleanup_claim.sql"
+MIGRATION_H = ROOT / "migrations" / "20261231h_sandbox_broker_outcome_finalize.sql"
+
+
+@unittest.skipUnless(DSN, "dedicated ephemeral PostgreSQL test service is not configured")
+class SandboxBrokerCleanupPostgresTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.database = "grox_cleanup_" + secrets.token_hex(6)
+        self.admin = await asyncpg.connect(DSN)
+        await self.admin.execute(f'CREATE DATABASE "{self.database}"')
+        self.connection = await asyncpg.connect(DSN, database=self.database)
+
+        for role in (
+            "sandbox_broker_api",
+            "sandbox_broker_worker",
+            "sandbox_broker_supervisor",
+        ):
+            await self.admin.execute(
+                f"DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles "
+                f"WHERE rolname = '{role}') THEN CREATE ROLE {role} NOLOGIN; END IF; END $$"
+            )
+
+        await self.connection.execute(MIGRATION_E.read_text(encoding="utf-8"))
+        await self.connection.execute(MIGRATION_G.read_text(encoding="utf-8"))
+        await self.connection.execute(MIGRATION_F.read_text(encoding="utf-8"))
+        await self.connection.execute(MIGRATION_H.read_text(encoding="utf-8"))
+
+    async def asyncTearDown(self):
+        if getattr(self, "connection", None) is not None:
+            await self.connection.close()
+        if getattr(self, "admin", None) is not None:
+            await self.admin.execute(
+                """
+                SELECT pg_catalog.pg_terminate_backend(pid)
+                FROM pg_catalog.pg_stat_activity
+                WHERE datname = $1 AND pid <> pg_backend_pid()
+                """,
+                self.database,
+            )
+            await self.admin.execute(f'DROP DATABASE IF EXISTS "{self.database}"')
+            await self.admin.close()
+
+    async def create_expired_cleanup_job(self):
+        job_id = "cleanup-" + secrets.token_hex(8)
+        now = datetime.now(timezone.utc)
+        expired = now - timedelta(minutes=1)
+        await self.connection.execute(
+            """
+            INSERT INTO public.sandbox_broker_jobs (
+                job_id, idempotency_key, tenant_id, artifact_ref,
+                artifact_sha256, platform, qa_profile, state, deadline_at,
+                cleanup_lease_owner, cleanup_lease_token_hash,
+                cleanup_lease_expires_at, cleanup_lease_deadline_at
+            ) VALUES (
+                $1, $2, 'tenant-cleanup-test', 'sha256:' || $3, $3,
+                'Discord', 'discord-offline-v1', 'CLEANUP_PENDING', $4,
+                'supervisor-cleanup-test', $5, $6, $6
+            )
+            """,
+            job_id,
+            "idem-" + secrets.token_hex(12),
+            "a" * 64,
+            now + timedelta(hours=1),
+            "b" * 64,
+            expired,
+        )
+        return job_id
+
+    async def claim_cleanup(self, connection=None):
+        connection = connection or self.connection
+        return await connection.fetchval(
+            """
+            SELECT public.sandbox_broker_claim_cleanup(
+                'supervisor-claim-test', $1, 60
+            )
+            """,
+            "c" * 64,
+        )
+
+    async def create_running_execution_job(self):
+        job_id = "running-" + secrets.token_hex(8)
+        artifact_sha256 = "d" * 64
+        execution_token = "e" * 64
+        now = datetime.now(timezone.utc)
+        await self.connection.execute(
+            """
+            INSERT INTO public.sandbox_broker_jobs (
+                job_id, idempotency_key, tenant_id, artifact_ref,
+                artifact_sha256, platform, qa_profile, state,
+                attempt_count, deadline_at, lease_owner, lease_token_hash,
+                lease_expires_at, lease_deadline_at, revision, started_at
+            ) VALUES (
+                $1, $2, 'tenant-outcome-test', 'sha256:' || $3,
+                $3, 'Discord', 'discord-offline-v1', 'RUNNING',
+                1, $4, 'supervisor-outcome-test', $5,
+                $6, $7, 1, $8
+            )
+            """,
+            job_id,
+            "idem-" + secrets.token_hex(12),
+            artifact_sha256,
+            now + timedelta(hours=1),
+            execution_token,
+            now + timedelta(minutes=5),
+            now + timedelta(minutes=10),
+            now,
+        )
+        return job_id, artifact_sha256, execution_token
+
+    async def record_outcome(self, connection, job_id, artifact_sha256, token):
+        return await connection.fetchval(
+            """
+            SELECT public.sandbox_broker_record_outcome(
+                $1, 'supervisor-outcome-test', $2, 1, $3,
+                'FAILED', FALSE, FALSE, FALSE
+            )
+            """,
+            job_id,
+            token,
+            artifact_sha256,
+        )
+
+    async def create_claimed_outcome_job(self):
+        job_id = "outcome-" + secrets.token_hex(8)
+        artifact_sha256 = "d" * 64
+        execution_token = "e" * 64
+        now = datetime.now(timezone.utc)
+        await self.connection.execute(
+            """
+            INSERT INTO public.sandbox_broker_jobs (
+                job_id, idempotency_key, tenant_id, artifact_ref,
+                artifact_sha256, platform, qa_profile, state,
+                attempt_count, deadline_at, lease_owner, lease_token_hash,
+                lease_expires_at, lease_deadline_at, revision, started_at
+            ) VALUES (
+                $1, $2, 'tenant-outcome-test', 'sha256:' || $3,
+                $3, 'Discord', 'discord-offline-v1', 'RUNNING',
+                1, $4, 'supervisor-outcome-test', $5,
+                $6, $7, 1, $8
+            )
+            """,
+            job_id,
+            "idem-" + secrets.token_hex(12),
+            artifact_sha256,
+            now + timedelta(hours=1),
+            execution_token,
+            now + timedelta(minutes=5),
+            now + timedelta(minutes=10),
+            now,
+        )
+        recorded = await self.connection.fetchval(
+            """
+            SELECT public.sandbox_broker_record_outcome(
+                $1, 'supervisor-outcome-test', $2, 1, $3,
+                'FAILED', FALSE, FALSE, FALSE
+            )
+            """,
+            job_id,
+            execution_token,
+            artifact_sha256,
+        )
+        self.assertTrue(recorded)
+        cleanup_token = "f" * 64
+        claimed_raw = await self.connection.fetchval(
+            "SELECT public.sandbox_broker_claim_cleanup('supervisor-cleanup-test', $1, 60)",
+            cleanup_token,
+        )
+        self.assertIsNotNone(claimed_raw)
+        claimed = json.loads(claimed_raw) if isinstance(claimed_raw, str) else claimed_raw
+        self.assertEqual(claimed["job_id"], job_id)
+        return job_id, claimed["cleanup_revision"], cleanup_token
+
+    async def wait_until_connection_is_lock_blocked(self, connection):
+        for _ in range(100):
+            waiting = await self.admin.fetchval(
+                """
+                SELECT wait_event_type = 'Lock'
+                FROM pg_catalog.pg_stat_activity
+                WHERE pid = $1
+                """,
+                connection.get_server_pid(),
+            )
+            if waiting:
+                return
+            await asyncio.sleep(0.02)
+        self.fail("concurrent PostgreSQL operation did not block on the expected row lock")
+
+    async def finish_cleanup(self, connection, job_id, revision, token):
+        return await connection.fetchval(
+            """
+            SELECT public.sandbox_broker_finish_cleanup(
+                $1, 'supervisor-cleanup-test', $2, $3, FALSE, 'CLEANUP_UNCONFIRMED'
+            )
+            """,
+            job_id,
+            token,
+            revision,
+        )
+
+    async def heartbeat_cleanup(self, connection, job_id, revision, token):
+        return await connection.fetchval(
+            """
+            SELECT public.sandbox_broker_heartbeat_cleanup(
+                $1, 'supervisor-cleanup-test', $2, $3, 60
+            )
+            """,
+            job_id,
+            token,
+            revision,
+        )
+
+    async def test_expired_execution_lease_cannot_record_outcome(self):
+        job_id, artifact_sha256, token = await self.create_running_execution_job()
+        await self.connection.execute(
+            """
+            UPDATE public.sandbox_broker_jobs
+            SET lease_expires_at = clock_timestamp() - interval '1 second'
+            WHERE job_id = $1
+            """,
+            job_id,
+        )
+        accepted = await self.record_outcome(
+            self.connection, job_id, artifact_sha256, token
+        )
+        self.assertFalse(accepted)
+        state, revision = await self.connection.fetchrow(
+            "SELECT state, revision FROM public.sandbox_broker_jobs WHERE job_id = $1",
+            job_id,
+        )
+        self.assertEqual(state, "RUNNING")
+        self.assertEqual(revision, 1)
+
+    async def test_expired_execution_lease_quarantine_wins_over_concurrent_outcome(self):
+        job_id, artifact_sha256, token = await self.create_running_execution_job()
+        async with self.connection.transaction():
+            # Expire the lease inside the same uncommitted transaction that
+            # runs the sweeper. The competing outcome sees the previously
+            # committed live tuple, waits on this row lock, then rechecks the
+            # quarantined tuple after commit.
+            await self.connection.execute(
+                """
+                UPDATE public.sandbox_broker_jobs
+                SET lease_expires_at = clock_timestamp() - interval '1 second'
+                WHERE job_id = $1
+                """,
+                job_id,
+            )
+            await self.connection.fetchval(
+                "SELECT public.sandbox_broker_claim_job('supervisor-sweeper-test', $1, 60)",
+                "9" * 64,
+            )
+            competing = await asyncpg.connect(DSN, database=self.database)
+            outcome_task = asyncio.create_task(
+                self.record_outcome(competing, job_id, artifact_sha256, token)
+            )
+            try:
+                await self.wait_until_connection_is_lock_blocked(competing)
+            finally:
+                # The first transaction commits on context exit; the blocked
+                # outcome must then re-evaluate the RUNNING/live-lease predicate.
+                pass
+
+        accepted = await outcome_task
+        await competing.close()
+        self.assertFalse(accepted)
+        state, revision, owner, lease_hash, candidate = await self.connection.fetchrow(
+            """
+            SELECT state, revision, lease_owner, lease_token_hash, outcome_candidate
+            FROM public.sandbox_broker_jobs WHERE job_id = $1
+            """,
+            job_id,
+        )
+        self.assertEqual(state, "NEEDS_RECONCILIATION")
+        self.assertEqual(revision, 2)
+        self.assertIsNone(owner)
+        self.assertIsNone(lease_hash)
+        self.assertIsNone(candidate)
+
+    async def test_concurrent_cleanup_claim_assigns_one_lease_per_job(self):
+        job_id, artifact_sha256, execution_token = (
+            await self.create_running_execution_job()
+        )
+        self.assertTrue(
+            await self.record_outcome(
+                self.connection, job_id, artifact_sha256, execution_token
+            )
+        )
+        other = await asyncpg.connect(DSN, database=self.database)
+        try:
+            async with self.connection.transaction():
+                first_raw = await self.claim_cleanup(self.connection)
+                self.assertIsNotNone(first_raw)
+                first = (
+                    json.loads(first_raw)
+                    if isinstance(first_raw, str)
+                    else first_raw
+                )
+                self.assertEqual(first["job_id"], job_id)
+
+                # The first claim holds the selected row lock until commit.
+                # A concurrent claimant must skip it rather than issue a
+                # second cleanup lease for the same resource.
+                second = await self.claim_cleanup(other)
+                self.assertIsNone(second)
+
+            row = await self.connection.fetchrow(
+                """
+                SELECT state, cleanup_attempt_count, cleanup_lease_owner,
+                       cleanup_revision
+                FROM public.sandbox_broker_jobs
+                WHERE job_id = $1
+                """,
+                job_id,
+            )
+            self.assertEqual(row["state"], "CLEANUP_PENDING")
+            self.assertEqual(row["cleanup_attempt_count"], 1)
+            self.assertEqual(row["cleanup_lease_owner"], "supervisor-claim-test")
+            self.assertEqual(row["cleanup_revision"], 1)
+        finally:
+            await other.close()
+
+    async def test_duplicate_concurrent_execution_outcome_only_transitions_once(self):
+        job_id, artifact_sha256, token = await self.create_running_execution_job()
+        other = await asyncpg.connect(DSN, database=self.database)
+        try:
+            async with self.connection.transaction():
+                first = await self.record_outcome(
+                    self.connection, job_id, artifact_sha256, token
+                )
+                self.assertTrue(first)
+                duplicate = asyncio.create_task(
+                    self.record_outcome(other, job_id, artifact_sha256, token)
+                )
+                await self.wait_until_connection_is_lock_blocked(other)
+            self.assertFalse(await asyncio.wait_for(duplicate, timeout=5))
+            state, revision = await self.connection.fetchrow(
+                "SELECT state, revision FROM public.sandbox_broker_jobs WHERE job_id = $1",
+                job_id,
+            )
+            self.assertEqual(state, "CLEANUP_PENDING")
+            self.assertEqual(revision, 2)
+        finally:
+            await other.close()
+
+    async def test_cleanup_finalization_serializes_before_concurrent_heartbeat(self):
+        job_id, revision, token = await self.create_claimed_outcome_job()
+        other = await asyncpg.connect(DSN, database=self.database)
+        try:
+            async with self.connection.transaction():
+                finalized = await self.finish_cleanup(
+                    self.connection, job_id, revision, token
+                )
+                self.assertTrue(finalized)
+                heartbeat = asyncio.create_task(
+                    self.heartbeat_cleanup(other, job_id, revision, token)
+                )
+                await self.wait_until_connection_is_lock_blocked(other)
+            self.assertFalse(await asyncio.wait_for(heartbeat, timeout=5))
+        finally:
+            await other.close()
+
+    async def test_cleanup_finalization_rechecks_lease_expiry_after_row_lock_wait(self):
+        job_id, revision, token = await self.create_claimed_outcome_job()
+        other = await asyncpg.connect(DSN, database=self.database)
+        try:
+            async with self.connection.transaction():
+                await self.connection.execute(
+                    """
+                    UPDATE public.sandbox_broker_jobs
+                    SET cleanup_lease_expires_at = clock_timestamp() - interval '1 second'
+                    WHERE job_id = $1
+                    """,
+                    job_id,
+                )
+                finalize = asyncio.create_task(
+                    self.finish_cleanup(other, job_id, revision, token)
+                )
+                await self.wait_until_connection_is_lock_blocked(other)
+            self.assertFalse(await asyncio.wait_for(finalize, timeout=5))
+            state, manual_review = await self.connection.fetchrow(
+                """
+                SELECT state, cleanup_manual_review_required
+                FROM public.sandbox_broker_jobs WHERE job_id = $1
+                """,
+                job_id,
+            )
+            self.assertEqual(state, "CLEANUP_PENDING")
+            self.assertFalse(manual_review)
+        finally:
+            await other.close()
+
+    async def test_duplicate_concurrent_cleanup_finalization_only_commits_once(self):
+        job_id, revision, token = await self.create_claimed_outcome_job()
+        other = await asyncpg.connect(DSN, database=self.database)
+        try:
+            async with self.connection.transaction():
+                first = await self.finish_cleanup(
+                    self.connection, job_id, revision, token
+                )
+                self.assertTrue(first)
+                duplicate = asyncio.create_task(
+                    self.finish_cleanup(other, job_id, revision, token)
+                )
+                await self.wait_until_connection_is_lock_blocked(other)
+            self.assertFalse(await asyncio.wait_for(duplicate, timeout=5))
+            state = await self.connection.fetchval(
+                "SELECT state FROM public.sandbox_broker_jobs WHERE job_id = $1",
+                job_id,
+            )
+            self.assertEqual(state, "NEEDS_RECONCILIATION")
+        finally:
+            await other.close()
+
+    async def test_cleanup_claim_skips_heartbeat_locked_live_lease(self):
+        job_id = await self.create_expired_cleanup_job()
+        await self.connection.execute(
+            """
+            UPDATE public.sandbox_broker_jobs
+            SET cleanup_lease_expires_at = clock_timestamp() + interval '2 minutes',
+                cleanup_lease_deadline_at = clock_timestamp() + interval '5 minutes',
+                cleanup_revision = 1
+            WHERE job_id = $1
+            """,
+            job_id,
+        )
+        other = await asyncpg.connect(DSN, database=self.database)
+        try:
+            async with self.connection.transaction():
+                heartbeat = await self.heartbeat_cleanup(
+                    self.connection, job_id, 1, "b" * 64
+                )
+                self.assertTrue(heartbeat)
+                # The quarantine selector uses SKIP LOCKED: it must not wait
+                # behind the active heartbeat transaction or quarantine its
+                # still-live lease from a stale statement snapshot.
+                self.assertIsNone(await self.claim_cleanup(other))
+                state = await other.fetchval(
+                    "SELECT state FROM public.sandbox_broker_jobs WHERE job_id = $1",
+                    job_id,
+                )
+                self.assertEqual(state, "CLEANUP_PENDING")
+
+            state, expires_at = await self.connection.fetchrow(
+                """
+                SELECT state, cleanup_lease_expires_at
+                FROM public.sandbox_broker_jobs WHERE job_id = $1
+                """,
+                job_id,
+            )
+            self.assertEqual(state, "CLEANUP_PENDING")
+            self.assertGreater(expires_at, datetime.now(timezone.utc))
+        finally:
+            await other.close()
+
+    async def test_expired_cleanup_quarantine_processes_at_most_one_hundred_rows(self):
+        job_ids = [await self.create_expired_cleanup_job() for _ in range(101)]
+
+        self.assertIsNone(await self.claim_cleanup())
+        counts = await self.connection.fetchrow(
+            """
+            SELECT
+                count(*) FILTER (WHERE state = 'NEEDS_RECONCILIATION') AS quarantined,
+                count(*) FILTER (WHERE state = 'CLEANUP_PENDING') AS pending
+            FROM public.sandbox_broker_jobs
+            WHERE job_id = ANY($1::text[])
+            """,
+            job_ids,
+        )
+        self.assertEqual(counts["quarantined"], 100)
+        self.assertEqual(counts["pending"], 1)
+
+        self.assertIsNone(await self.claim_cleanup())
+        remaining = await self.connection.fetchval(
+            """
+            SELECT count(*) FROM public.sandbox_broker_jobs
+            WHERE job_id = ANY($1::text[]) AND state = 'NEEDS_RECONCILIATION'
+            """,
+            job_ids,
+        )
+        self.assertEqual(remaining, 101)
+
+    async def test_quarantine_skips_rows_locked_by_another_transaction(self):
+        job_id = await self.create_expired_cleanup_job()
+        other = await asyncpg.connect(DSN, database=self.database)
+        try:
+            async with self.connection.transaction():
+                await self.connection.fetchrow(
+                    "SELECT job_id FROM public.sandbox_broker_jobs WHERE job_id = $1 FOR UPDATE",
+                    job_id,
+                )
+                result = await self.claim_cleanup(other)
+                self.assertIsNone(result)
+                state = await other.fetchval(
+                    "SELECT state FROM public.sandbox_broker_jobs WHERE job_id = $1",
+                    job_id,
+                )
+                self.assertEqual(state, "CLEANUP_PENDING")
+
+            self.assertIsNone(await self.claim_cleanup(other))
+            state = await other.fetchval(
+                "SELECT state FROM public.sandbox_broker_jobs WHERE job_id = $1",
+                job_id,
+            )
+            self.assertEqual(state, "NEEDS_RECONCILIATION")
+        finally:
+            await other.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

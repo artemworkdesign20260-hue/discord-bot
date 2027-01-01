@@ -61,6 +61,41 @@ class GitHubAtomicPublishTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             build_github_tree_entries("generated_projects/order_1_x", {"main.py": b"bytes"})
 
+    def test_rejects_mixed_filename_key_types_before_sorting(self):
+        with self.assertRaises(ValueError):
+            build_github_tree_entries(
+                "generated_projects/order_1_x",
+                {"main.py": "ok", 7: "not a path"},
+            )
+
+    def test_rejects_unicode_format_controls_and_invalid_surrogates(self):
+        for filename in ("main\u202e.py", "bad\ud800.py"):
+            with self.subTest(filename=repr(filename)):
+                with self.assertRaises(ValueError):
+                    build_github_tree_entries(
+                        "generated_projects/order_1_x", {filename: "bad"}
+                    )
+
+    def test_enforces_file_count_path_and_per_file_size_limits(self):
+        with self.assertRaisesRegex(ValueError, "забагато файлів"):
+            build_github_tree_entries(
+                "generated/order_1_x",
+                {f"file_{index}.py": "x" for index in range(501)},
+            )
+        with self.assertRaises(ValueError):
+            build_github_tree_entries(
+                "generated/order_1_x", {"a" * 1025: "x"}
+            )
+        with self.assertRaisesRegex(ValueError, "перевищує допустимий розмір"):
+            build_github_tree_entries(
+                "generated/order_1_x", {"main.py": "x" * (1024 * 1024 + 1)}
+            )
+
+    def test_enforces_total_project_size_limit(self):
+        files = {f"file_{index}.py": "x" * (1024 * 1024) for index in range(9)}
+        with self.assertRaisesRegex(ValueError, "Загальний розмір"):
+            build_github_tree_entries("generated/order_1_x", files)
+
     def test_rejects_invalid_project_root(self):
         with self.assertRaises(ValueError):
             build_github_tree_entries("../outside", {"main.py": "bad"})
@@ -68,6 +103,17 @@ class GitHubAtomicPublishTests(unittest.TestCase):
     def test_rejects_dot_only_project_root(self):
         with self.assertRaises(ValueError):
             build_github_tree_entries(".", {"main.py": "bad"})
+
+    def test_rejects_root_format_controls_surrogates_and_oversized_paths(self):
+        for root in ("generated\u202e/order_1_x", "generated/" + ("x" * 1024), "generated/\ud800"):
+            with self.subTest(root=repr(root)):
+                with self.assertRaises(ValueError):
+                    build_github_tree_entries(root, {"main.py": "bad"})
+
+    def test_enforces_full_path_length_including_project_root(self):
+        root = "generated/" + ("x" * 500)
+        with self.assertRaisesRegex(ValueError, "Шлях файлу"):
+            build_github_tree_entries(root, {"y" * 511 + ".py": "ok"})
 
     def test_rejects_windows_separator_in_project_root(self):
         with self.assertRaises(ValueError):
@@ -241,6 +287,100 @@ class FakeSession:
 
 
 class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
+    async def test_rejects_invalid_commit_message_before_api_calls(self):
+        from github_atomic_publish import publish_files_atomically
+
+        for message in (" ", "x" * 501, None, "release\u202e malicious"):
+            with self.subTest(message=repr(message)):
+                session = FakeSession([])
+                with self.assertRaisesRegex(ValueError, "(?i)повідомлення коміту"):
+                    await publish_files_atomically(
+                        session, "https://api.github.com", {"Authorization": "Bearer test"},
+                        "owner/repo", "main", "generated/order_1",
+                        {"main.py": "print('ok')"}, message,
+                    )
+                self.assertEqual(session.calls, [])
+
+    async def test_rejects_unsafe_api_destinations_and_repository_paths(self):
+        from github_atomic_publish import publish_files_atomically
+
+        invalid_urls = (
+            "http://api.github.com",
+            "https://user:secret@api.github.com",
+            "https://api.github.com?redirect=evil",
+            "https://api.github.com/../evil",
+            "https://api.github.com#fragment",
+        )
+        for api_url in invalid_urls:
+            with self.subTest(api_url=api_url):
+                session = FakeSession([])
+                with self.assertRaises(ValueError):
+                    await publish_files_atomically(
+                        session, api_url, {"Authorization": "Bearer test"},
+                        "owner/repo", "main", "generated/order_1",
+                        {"main.py": "print('ok')"}, "safe commit",
+                    )
+                self.assertEqual(session.calls, [])
+
+        for invalid_repo in ("owner/../repo", "../repo", "owner/.."):
+            with self.subTest(repo=invalid_repo):
+                session = FakeSession([])
+                with self.assertRaisesRegex(ValueError, "шлях репозиторію"):
+                    await publish_files_atomically(
+                        session, "https://api.github.com", {"Authorization": "Bearer test"},
+                        invalid_repo, "main", "generated/order_1",
+                        {"main.py": "print('ok')"}, "safe commit",
+                    )
+                self.assertEqual(session.calls, [])
+
+    async def test_rejects_malformed_or_ambiguous_request_headers_before_api_calls(self):
+        from github_atomic_publish import publish_files_atomically
+
+        invalid_headers = (
+            {"Authorization": "Bearer test" + chr(13) + chr(10) + "X-Evil: yes"},
+            {"Authorization": "Bearer test", "authorization": "Bearer other"},
+            {"Authorization": "токен"},
+            {"Authorization": "x" * 8193},
+        )
+        for headers in invalid_headers:
+            with self.subTest(headers=repr(headers)[:80]):
+                session = FakeSession([])
+                with self.assertRaises(ValueError):
+                    await publish_files_atomically(
+                        session, "https://api.github.com", headers,
+                        "owner/repo", "main", "generated/order_1",
+                        {"main.py": "print('ok')"}, "safe commit",
+                    )
+                self.assertEqual(session.calls, [])
+
+    async def test_snapshots_request_headers_before_first_network_await(self):
+        from github_atomic_publish import publish_files_atomically
+
+        headers = {"Authorization": "Bearer original"}
+        class MutatingSession(FakeSession):
+            def _request(inner_self, method, url, **kwargs):
+                if not inner_self.calls:
+                    headers["Authorization"] = "Bearer mutated"
+                return super(MutatingSession, inner_self)._request(method, url, **kwargs)
+
+        session = MutatingSession([
+            FakeResponse(200, {"object": {"sha": "base123"}}),
+            FakeResponse(200, {"tree": {"sha": "treebase"}}),
+            FakeResponse(201, {"sha": "tree-new"}),
+            FakeResponse(201, {"sha": "commit-new"}),
+            FakeResponse(200, {"ref": "refs/heads/main"}),
+        ])
+        await publish_files_atomically(
+            session, "https://api.github.com", headers,
+            "owner/repo", "main", "generated/order_1",
+            {"main.py": "print('ok')"}, "safe commit",
+        )
+        self.assertEqual(headers["Authorization"], "Bearer mutated")
+        self.assertTrue(all(
+            call[2]["headers"]["Authorization"] == "Bearer original"
+            for call in session.calls
+        ))
+
     async def test_publishes_all_files_in_one_tree_and_one_commit(self):
         from github_atomic_publish import publish_files_atomically
 
@@ -264,6 +404,7 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
             [call[0] for call in session.calls],
             ["GET", "GET", "POST", "POST", "PATCH"],
         )
+        self.assertTrue(all(call[2]["allow_redirects"] is False for call in session.calls))
         tree_payload = session.calls[2][2]["json"]
         self.assertEqual(len(tree_payload["tree"]), 2)
         commit_payload = session.calls[3][2]["json"]

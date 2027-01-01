@@ -4,7 +4,7 @@ import unittest
 from provider_resource_evidence import (
     ProviderDestroyReceipt,
     ProviderResourceIdentity,
-    receipt_confirms_absence,
+    receipt_claims_absence,
 )
 
 
@@ -13,6 +13,7 @@ class ProviderResourceEvidenceTests(unittest.TestCase):
         self.identity = ProviderResourceIdentity.from_mapping({
             "provider": "render",
             "account_scope": "account-prod-us",
+            "resource_type": "service",
             "resource_id": "srv-abc123",
             "create_operation_id": "create-op-123",
             "job_id": "qa-job-123",
@@ -31,7 +32,7 @@ class ProviderResourceEvidenceTests(unittest.TestCase):
     def test_exact_identity_and_absence_receipt_round_trip(self):
         parsed = ProviderDestroyReceipt.from_mapping(self.receipt, expected=self.identity)
         self.assertEqual(parsed.to_mapping(), self.receipt)
-        self.assertTrue(receipt_confirms_absence(parsed))
+        self.assertTrue(receipt_claims_absence(parsed))
 
     def test_rejects_cross_tenant_or_cross_job_receipt(self):
         for field, value in (("tenant_id", "other-tenant"), ("job_id", "other-job")):
@@ -51,6 +52,7 @@ class ProviderResourceEvidenceTests(unittest.TestCase):
         for field, value in (
             ("provider", "other-provider"),
             ("account_scope", "other-account"),
+            ("resource_type", "database"),
             ("resource_id", "other-resource"),
             ("create_operation_id", "other-create-op"),
         ):
@@ -68,7 +70,7 @@ class ProviderResourceEvidenceTests(unittest.TestCase):
         for state in ("PRESENT", "DELETING", "UNKNOWN"):
             item = dict(self.receipt, observed_state=state)
             parsed = ProviderDestroyReceipt.from_mapping(item, expected=self.identity)
-            self.assertFalse(receipt_confirms_absence(parsed))
+            self.assertFalse(receipt_claims_absence(parsed))
         item = dict(self.receipt, observed_state="GONE")
         with self.assertRaisesRegex(ValueError, "observed state"):
             ProviderDestroyReceipt.from_mapping(item, expected=self.identity)
@@ -82,6 +84,7 @@ class ProviderResourceEvidenceTests(unittest.TestCase):
         invalid_expected = ProviderResourceIdentity(
             provider="render",
             account_scope="account-prod-us",
+            resource_type="service",
             resource_id="srv-abc123",
             create_operation_id="create-op-123",
             job_id="qa-job-123",
@@ -96,6 +99,7 @@ class ProviderResourceEvidenceTests(unittest.TestCase):
         invalid = ProviderDestroyReceipt(
             provider="render",
             account_scope="account-prod-us",
+            resource_type="service",
             resource_id="srv-abc123",
             create_operation_id="create-op-123",
             destroy_operation_id="destroy-op-123",
@@ -107,11 +111,12 @@ class ProviderResourceEvidenceTests(unittest.TestCase):
             observed_at="2026-12-31T12:00:00+00:00",
             adapter_verification_id="verify-123",
         )
-        self.assertFalse(receipt_confirms_absence(invalid))
+        self.assertFalse(receipt_claims_absence(invalid))
 
         malformed = ProviderDestroyReceipt(
             provider="render",
             account_scope="account-prod-us",
+            resource_type="service",
             resource_id="srv-abc123",
             create_operation_id="create-op-123",
             destroy_operation_id="destroy-op-123",
@@ -123,8 +128,8 @@ class ProviderResourceEvidenceTests(unittest.TestCase):
             observed_at="2026-12-31T12:00:00+00:00",
             adapter_verification_id="verify-123",
         )
-        self.assertFalse(receipt_confirms_absence(malformed))
-        self.assertFalse(receipt_confirms_absence({"observed_state": "ABSENT"}))
+        self.assertFalse(receipt_claims_absence(malformed))
+        self.assertFalse(receipt_claims_absence({"observed_state": "ABSENT"}))
 
     def test_destroy_operation_must_not_reuse_create_operation_id(self):
         item = dict(
@@ -136,8 +141,29 @@ class ProviderResourceEvidenceTests(unittest.TestCase):
 
     def test_timestamp_must_be_timezone_aware(self):
         item = dict(self.receipt, observed_at="2026-12-31T12:00:00")
-        with self.assertRaisesRegex(ValueError, "timezone"):
+        with self.assertRaisesRegex(ValueError, "observation time"):
             ProviderDestroyReceipt.from_mapping(item, expected=self.identity)
+
+    def test_timestamp_must_use_bounded_rfc3339_shape(self):
+        for observed_at in (
+            "2026-12-31 12:00:00+00:00",
+            "2026-12-31x12:00:00+00:00",
+            "2026-12-31T12:00:00." + ("1" * 100) + "+00:00",
+        ):
+            with self.subTest(observed_at=observed_at):
+                item = dict(self.receipt, observed_at=observed_at)
+                with self.assertRaisesRegex(ValueError, "observation time"):
+                    ProviderDestroyReceipt.from_mapping(item, expected=self.identity)
+
+    def test_timestamp_accepts_bounded_fraction_and_utc_z(self):
+        for observed_at in (
+            "2026-12-31T12:00:00.123456+00:00",
+            "2026-12-31T12:00:00Z",
+        ):
+            with self.subTest(observed_at=observed_at):
+                item = dict(self.receipt, observed_at=observed_at)
+                parsed = ProviderDestroyReceipt.from_mapping(item, expected=self.identity)
+                self.assertEqual(parsed.observed_at, observed_at)
 
     def test_identity_rejects_boolean_attempt_and_non_digest(self):
         value = self.identity.to_mapping()
@@ -147,6 +173,10 @@ class ProviderResourceEvidenceTests(unittest.TestCase):
         value = self.identity.to_mapping()
         value["artifact_sha256"] = "not-a-digest"
         with self.assertRaisesRegex(ValueError, "artifact digest"):
+            ProviderResourceIdentity.from_mapping(value)
+        value = self.identity.to_mapping()
+        value["resource_type"] = "Bad Type"
+        with self.assertRaisesRegex(ValueError, "resource type"):
             ProviderResourceIdentity.from_mapping(value)
 
 

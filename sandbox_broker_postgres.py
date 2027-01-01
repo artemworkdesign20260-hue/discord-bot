@@ -45,7 +45,7 @@ class PostgresBrokerAuthAdapters:
         self._pool = pool
         self._kms = kms
 
-    async def credential_lookup(self, key_id: str) -> tuple[bytes, str] | None:
+    async def credential_lookup(self, key_id: str) -> tuple[bytes, str, int] | None:
         if not isinstance(key_id, str) or not _KEY_ID.fullmatch(key_id):
             return None
         row = await self._pool.fetchrow(
@@ -82,7 +82,7 @@ class PostgresBrokerAuthAdapters:
         )
         if not isinstance(secret, bytes) or len(secret) < 32:
             raise RuntimeError("Broker KMS returned an invalid signing key.")
-        return secret, tenant_id
+        return secret, tenant_id, version
 
     async def enqueue_job(
         self, tenant_id: str, submission: QAJobSubmission
@@ -114,20 +114,25 @@ class PostgresBrokerAuthAdapters:
             raise RuntimeError("Broker enqueue function returned a mismatched artifact.")
         return dict(result)
 
-    async def consume_nonce(self, key_id: str, nonce: str, expires_at: int) -> bool:
+    async def consume_nonce(
+        self, key_id: str, nonce: str, credential_version: int, expires_at: int
+    ) -> bool:
         if (
             not isinstance(key_id, str)
             or not _KEY_ID.fullmatch(key_id)
             or not isinstance(nonce, str)
             or not _NONCE.fullmatch(nonce)
+            or type(credential_version) is not int
+            or credential_version < 1
             or type(expires_at) is not int
         ):
             raise ValueError("Broker nonce arguments are invalid.")
         expiry = datetime.fromtimestamp(expires_at, tz=timezone.utc)
         accepted = await self._pool.fetchval(
-            "SELECT public.sandbox_broker_consume_nonce($1, $2, $3)",
+            "SELECT public.sandbox_broker_consume_nonce($1, $2, $3, $4)",
             key_id,
             nonce,
+            credential_version,
             expiry,
         )
         if type(accepted) is not bool:

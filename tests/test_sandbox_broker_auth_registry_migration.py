@@ -56,6 +56,12 @@ class SandboxBrokerAuthRegistryMigrationTests(unittest.TestCase):
         self.assertIn("ON CONFLICT (key_id, nonce) DO NOTHING", function)
         self.assertIn("RETURN FOUND", function)
         self.assertIn("credential.revoked_at IS NULL", function)
+        self.assertIn("p_credential_version BIGINT", self.sql)
+        self.assertIn("credential.credential_version = p_credential_version", function)
+        self.assertEqual(function.count("credential.credential_version = p_credential_version"), 2)
+        self.assertIn("FOR SHARE OF credential", function)
+        self.assertIn("GET DIAGNOSTICS locked_credential_count = ROW_COUNT", function)
+        self.assertLess(function.index("FOR SHARE OF credential"), function.index("INSERT INTO public.sandbox_broker_request_nonces"))
         self.assertIn("DELETE FROM public.sandbox_broker_request_nonces AS nonce_row", function)
         self.assertIn("LIMIT 500", function)
         self.assertIn("FOR UPDATE SKIP LOCKED", function)
@@ -76,7 +82,7 @@ class SandboxBrokerAuthRegistryMigrationTests(unittest.TestCase):
             / "isolated-generated-project-qa-runner.md"
         ).read_text(encoding="utf-8")
         self.assertIn("has not been applied or configured anywhere", docs)
-        self.assertIn("No HTTP routes, KMS-backed credential lifecycle", docs)
+        self.assertIn("No live HTTP service, KMS-backed credential lifecycle", docs)
         self.assertIn("not a public or production-ready API", docs)
 
     def test_auth_owner_is_nologin_and_migration_membership_is_revoked(self):

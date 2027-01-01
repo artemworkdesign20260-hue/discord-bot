@@ -4,9 +4,14 @@ All generated files are written into one tree and one commit. The branch ref is
 updated only after GitHub has accepted the complete commit.
 """
 from pathlib import PurePosixPath
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 import re
 import unicodedata
+
+MAX_PROJECT_FILES = 500
+MAX_PROJECT_PATH_BYTES = 1024
+MAX_PROJECT_FILE_BYTES = 1024 * 1024
+MAX_PROJECT_TOTAL_BYTES = 8 * 1024 * 1024
 
 
 def build_github_tree_entries(root_dir: str, files: dict[str, str]) -> list[dict[str, str]]:
@@ -16,21 +21,30 @@ def build_github_tree_entries(root_dir: str, files: dict[str, str]) -> list[dict
 
     root_parts = root_dir.split("/")
     root = PurePosixPath(root_dir)
+    try:
+        root_bytes = root_dir.encode("utf-8", errors="strict")
+    except UnicodeEncodeError as error:
+        raise ValueError("Кореневий каталог містить некоректний Unicode.") from error
+    reserved_root_names = {
+        "CON", "PRN", "AUX", "NUL",
+        *(f"COM{index}" for index in range(1, 10)),
+        *(f"LPT{index}" for index in range(1, 10)),
+    }
     if (
         not root.parts
         or root.is_absolute()
         or "\\" in root_dir
         or ":" in root_dir
+        or len(root_bytes) > MAX_PROJECT_PATH_BYTES
         or unicodedata.normalize("NFC", root_dir) != root_dir
         or any(
             part in {"", ".", ".."}
             or part.endswith((".", " "))
-            or part.split(".", 1)[0].upper() in {
-            "CON", "PRN", "AUX", "NUL",
-            *(f"COM{index}" for index in range(1, 10)),
-            *(f"LPT{index}" for index in range(1, 10)),
-        }
-            or any(ord(character) < 32 or ord(character) == 127 for character in part)
+            or part.split(".", 1)[0].upper() in reserved_root_names
+            or any(
+                unicodedata.category(character) in {"Cc", "Cf"}
+                for character in part
+            )
             for part in root_parts
         )
     ):
@@ -38,13 +52,23 @@ def build_github_tree_entries(root_dir: str, files: dict[str, str]) -> list[dict
 
     if not isinstance(files, dict) or not files:
         raise ValueError("Немає файлів для публікації в GitHub.")
+    file_items = list(files.items())
+    if len(file_items) > MAX_PROJECT_FILES:
+        raise ValueError("Проєкт містить забагато файлів.")
+    if any(not isinstance(filename, str) for filename, _ in file_items):
+        raise ValueError("Назва файлу проєкту порожня або некоректна.")
 
     entries = []
     seen = set()
     canonical_seen = set()
-    for filename, content in sorted(files.items()):
+    total_bytes = 0
+    for filename, content in sorted(file_items, key=lambda item: item[0]):
         if not isinstance(filename, str) or not filename.strip():
             raise ValueError("Назва файлу проєкту порожня або некоректна.")
+        try:
+            filename_bytes = filename.encode("utf-8", errors="strict")
+        except UnicodeEncodeError as error:
+            raise ValueError("Назва файлу проєкту містить некоректний Unicode.") from error
         raw_parts = filename.split("/")
         relative = PurePosixPath(filename)
         reserved_windows_names = {
@@ -65,12 +89,15 @@ def build_github_tree_entries(root_dir: str, files: dict[str, str]) -> list[dict
                 for part in raw_parts
             )
             or any(
-                ord(character) < 32 or ord(character) == 127
+                unicodedata.category(character) in {"Cc", "Cf"}
                 for character in filename
             )
+            or len(filename_bytes) > MAX_PROJECT_PATH_BYTES
         ):
             raise ValueError(f"Некоректний шлях файлу проєкту: {filename!r}.")
         full_path = str(root / relative)
+        if len(full_path.encode("utf-8")) > MAX_PROJECT_PATH_BYTES:
+            raise ValueError(f"Шлях файлу проєкту надто довгий: {full_path!r}.")
         canonical_path = full_path.casefold()
         if full_path in seen or canonical_path in canonical_seen:
             raise ValueError(f"Повторний або неоднозначний шлях файлу проєкту: {full_path}.")
@@ -86,6 +113,17 @@ def build_github_tree_entries(root_dir: str, files: dict[str, str]) -> list[dict
             )
         if not isinstance(content, str):
             raise ValueError(f"Вміст файлу {filename!r} має бути текстом.")
+        if len(content) > MAX_PROJECT_FILE_BYTES:
+            raise ValueError(f"Файл {filename!r} перевищує допустимий розмір.")
+        try:
+            content_bytes = content.encode("utf-8", errors="strict")
+        except UnicodeEncodeError as error:
+            raise ValueError(f"Файл {filename!r} містить некоректний Unicode.") from error
+        if len(content_bytes) > MAX_PROJECT_FILE_BYTES:
+            raise ValueError(f"Файл {filename!r} перевищує допустимий розмір.")
+        total_bytes += len(full_path.encode("utf-8")) + len(content_bytes)
+        if total_bytes > MAX_PROJECT_TOTAL_BYTES:
+            raise ValueError("Загальний розмір проєкту перевищує допустиму межу.")
         seen.add(full_path)
         canonical_seen.add(canonical_path)
         entries.append({
@@ -191,7 +229,61 @@ async def publish_files_atomically(
     """Publish a complete project; optionally create a parentless, clean project branch."""
     if orphan_new_branch and not create_branch_if_missing:
         raise ValueError("Ізольована публікація потребує create_branch_if_missing=True.")
+    if not isinstance(commit_message, str) or not commit_message.strip() or len(commit_message) > 500:
+        raise ValueError("Некоректне або надто довге повідомлення коміту.")
+    if any(unicodedata.category(character) in {"Cc", "Cf"} for character in commit_message):
+        raise ValueError("Повідомлення коміту містить керівні символи.")
+    if (
+        not isinstance(repo, str)
+        or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo)
+        or any(part in {".", ".."} for part in repo.split("/"))
+    ):
+        raise ValueError("Некоректний шлях репозиторію GitHub.")
+    if not isinstance(api_url, str) or not api_url.strip():
+        raise ValueError("GitHub API URL порожній або некоректний.")
+    try:
+        api_parts = urlsplit(api_url)
+        api_host = api_parts.hostname
+        _ = api_parts.port
+    except ValueError as error:
+        raise ValueError("GitHub API URL некоректний.") from error
+    if (
+        api_parts.scheme != "https"
+        or not api_host
+        or api_parts.username is not None
+        or api_parts.password is not None
+        or api_parts.query
+        or api_parts.fragment
+        or any(unicodedata.category(character) in {"Cc", "Cf"} for character in api_url)
+        or any(part in {".", ".."} for part in api_parts.path.split("/"))
+    ):
+        raise ValueError("GitHub API URL має використовувати безпечну HTTPS адресу.")
 
+    api_url = api_url.rstrip("/")
+    if not isinstance(headers, dict):
+        raise ValueError("Заголовки GitHub API мають бути словником.")
+    header_items = list(headers.items())
+    safe_headers = {}
+    seen_header_names = set()
+    header_bytes = 0
+    for name, value in header_items:
+        if (
+            not isinstance(name, str)
+            or not name.isascii()
+            or not re.fullmatch(r"[A-Za-z0-9-]+", name)
+            or not isinstance(value, str)
+            or not value.isascii()
+            or len(value) > 8192
+            or any(ord(character) < 0x20 or ord(character) == 0x7f for character in value)
+            or name.casefold() in seen_header_names
+        ):
+            raise ValueError("Заголовки GitHub API містять некоректні або неоднозначні значення.")
+        seen_header_names.add(name.casefold())
+        header_bytes += len(name) + len(value)
+        if header_bytes > 16384:
+            raise ValueError("Заголовки GitHub API перевищують допустимий розмір.")
+        safe_headers[name] = value
+    headers = safe_headers
     entries = build_github_tree_entries(root_dir, files)
     branch = validate_git_branch_name(branch)
     branch_ref = quote(branch, safe="/")
@@ -199,7 +291,7 @@ async def publish_files_atomically(
 
     async def request_json(method: str, url: str, *, payload=None):
         request = getattr(session, method.lower())
-        kwargs = {"headers": headers}
+        kwargs = {"headers": headers, "allow_redirects": False}
         if payload is not None:
             kwargs["json"] = payload
         async with request(url, **kwargs) as response:

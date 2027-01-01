@@ -18,7 +18,7 @@ class FakeKeyRegistry:
     def __init__(self, keys):
         self.keys = keys
 
-    def lookup_public_key(self, issuer, key_id, purpose):
+    async def lookup_public_key(self, issuer, key_id, purpose):
         return self.keys.get((issuer, key_id, purpose))
 
 
@@ -27,7 +27,7 @@ class FakeReplayStore:
         self.consumed = set()
         self.calls = []
 
-    def consume_many(self, entries, *, expires_at, now):
+    async def consume_many(self, entries, *, expires_at, now):
         self.calls.append((entries, expires_at, now))
         if any(entry in self.consumed for entry in entries):
             return False
@@ -35,7 +35,7 @@ class FakeReplayStore:
         return True
 
 
-class SandboxWorkerReceiptTests(unittest.TestCase):
+class SandboxWorkerReceiptTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.now = 2_000_000_000
         self.assignment = WorkerAssignment(
@@ -116,19 +116,20 @@ class SandboxWorkerReceiptTests(unittest.TestCase):
             self.envelope(provider or self.provider, self.provider_private),
         )
 
-    def verify(self, worker=None, provider=None):
+    async def verify(self, worker=None, provider=None):
         worker_envelope, provider_envelope = self.envelopes(worker, provider)
-        return verify_worker_and_cleanup_receipts(
+        return await verify_worker_and_cleanup_receipts(
             self.assignment,
             worker_envelope,
             provider_envelope,
             key_registry=self.registry,
             replay_store=self.replay,
+            expected_provider_issuer="cloud-provider",
             now=self.now,
         )
 
-    def test_valid_dual_signed_receipts_bind_to_exact_assignment(self):
-        result = self.verify()
+    async def test_valid_dual_signed_receipts_bind_to_exact_assignment(self):
+        result = await self.verify()
         self.assertEqual(result.assignment, self.assignment)
         self.assertEqual(result.status, "PASSED")
         self.assertEqual(result.provider_resource_id, "container-resource-123")
@@ -136,13 +137,19 @@ class SandboxWorkerReceiptTests(unittest.TestCase):
         self.assertEqual(len(self.replay.calls), 1)
         self.assertEqual(len(self.replay.calls[0][0]), 2)
 
-    def test_replay_is_rejected(self):
-        self.verify()
+    async def test_replay_retention_covers_the_longer_receipt_expiry(self):
+        worker = dict(self.worker, expires_at=self.now + 200)
+        provider = dict(self.provider, expires_at=self.now + 60)
+        await self.verify(worker, provider)
+        self.assertEqual(self.replay.calls[0][1], self.now + 200)
+
+    async def test_replay_is_rejected(self):
+        await self.verify()
         with self.assertRaisesRegex(ReceiptVerificationError, "already been used"):
-            self.verify()
+            await self.verify()
         self.assertEqual(len(self.replay.calls), 2)
 
-    def test_tenant_attempt_revision_and_artifact_substitution_are_rejected(self):
+    async def test_tenant_attempt_revision_and_artifact_substitution_are_rejected(self):
         for field, value in (
             ("tenant_id", "tenant-other-99"),
             ("attempt_count", 3),
@@ -153,10 +160,10 @@ class SandboxWorkerReceiptTests(unittest.TestCase):
             with self.subTest(field=field):
                 worker = dict(self.worker, **{field: value})
                 with self.assertRaises(ReceiptVerificationError):
-                    self.verify(worker=worker)
+                    await self.verify(worker=worker)
         self.assertEqual(self.replay.calls, [])
 
-    def test_provider_must_attest_same_worker_and_resource_cleanup(self):
+    async def test_provider_must_attest_same_worker_and_resource_cleanup(self):
         for changes in (
             {"worker_id": "worker-other-0003"},
             {"cleanup_status": "CLEANUP_PENDING"},
@@ -166,57 +173,95 @@ class SandboxWorkerReceiptTests(unittest.TestCase):
             with self.subTest(changes=changes):
                 provider = dict(self.provider, **changes)
                 with self.assertRaises(ReceiptVerificationError):
-                    self.verify(provider=provider)
+                    await self.verify(provider=provider)
         self.assertEqual(self.replay.calls, [])
 
-    def test_provider_cleanup_must_follow_worker_execution(self):
+    async def test_provider_issuer_must_match_configured_provider(self):
+        provider = dict(self.provider, issuer="other-cloud-provider")
+        with self.assertRaisesRegex(ReceiptVerificationError, "configured provider"):
+            await self.verify(provider=provider)
+        self.assertEqual(self.replay.calls, [])
+
+    async def test_receipt_payload_is_snapshotted_before_async_key_lookup(self):
+        worker_envelope, provider_envelope = self.envelopes()
+
+        class MutatingRegistry(FakeKeyRegistry):
+            async def lookup_public_key(inner_self, issuer, key_id, purpose):
+                if purpose == "provider-cleanup":
+                    # Mutate the caller-owned envelope after the Worker signature
+                    # has been checked but before replay identities are consumed.
+                    worker_envelope["payload"]["receipt_id"] = "attackerChosenNonce_123456"
+                    worker_envelope["payload"]["status"] = "FAILED"
+                return await super(MutatingRegistry, inner_self).lookup_public_key(
+                    issuer, key_id, purpose
+                )
+
+        result = await verify_worker_and_cleanup_receipts(
+            self.assignment,
+            worker_envelope,
+            provider_envelope,
+            key_registry=MutatingRegistry(self.registry.keys),
+            replay_store=self.replay,
+            expected_provider_issuer="cloud-provider",
+            now=self.now,
+        )
+        self.assertEqual(result.status, "PASSED")
+        self.assertEqual(
+            self.replay.calls[0][0][0][3], "workerReceiptNonce_123456"
+        )
+        self.assertEqual(
+            worker_envelope["payload"]["receipt_id"],
+            "attackerChosenNonce_123456",
+        )
+
+    async def test_provider_cleanup_must_follow_worker_execution(self):
         provider = dict(self.provider, issued_at=self.now - 30)
         with self.assertRaisesRegex(ReceiptVerificationError, "execution window"):
-            self.verify(provider=provider)
+            await self.verify(provider=provider)
         self.assertEqual(self.replay.calls, [])
 
-    def test_passed_requires_successful_checks_and_health(self):
+    async def test_passed_requires_successful_checks_and_health(self):
         worker = dict(self.worker, checks_passed=False)
         with self.assertRaisesRegex(ReceiptVerificationError, "PASSED requires"):
-            self.verify(worker=worker)
+            await self.verify(worker=worker)
         self.assertEqual(self.replay.calls, [])
 
-    def test_expired_receipt_is_rejected_before_replay_consumption(self):
+    async def test_expired_receipt_is_rejected_before_replay_consumption(self):
         worker = dict(self.worker, expires_at=self.now - 1)
         with self.assertRaisesRegex(ReceiptVerificationError, "expired"):
-            self.verify(worker=worker)
+            await self.verify(worker=worker)
         self.assertEqual(self.replay.calls, [])
 
-    def test_bad_signature_is_rejected_before_replay_consumption(self):
+    async def test_bad_signature_is_rejected_before_replay_consumption(self):
         worker_envelope, provider_envelope = self.envelopes()
         worker_envelope["signature"] = "A" * 86
         with self.assertRaises(ReceiptVerificationError):
-            verify_worker_and_cleanup_receipts(
+            await verify_worker_and_cleanup_receipts(
                 self.assignment, worker_envelope, provider_envelope,
-                key_registry=self.registry, replay_store=self.replay, now=self.now,
+                key_registry=self.registry, replay_store=self.replay, expected_provider_issuer="cloud-provider", now=self.now,
             )
         self.assertEqual(self.replay.calls, [])
 
-    def test_missing_trusted_key_fails_closed(self):
+    async def test_missing_trusted_key_fails_closed(self):
         registry = FakeKeyRegistry({})
         worker_envelope, provider_envelope = self.envelopes()
         with self.assertRaises(ReceiptTrustUnavailable):
-            verify_worker_and_cleanup_receipts(
+            await verify_worker_and_cleanup_receipts(
                 self.assignment, worker_envelope, provider_envelope,
-                key_registry=registry, replay_store=self.replay, now=self.now,
+                key_registry=registry, replay_store=self.replay, expected_provider_issuer="cloud-provider", now=self.now,
             )
         self.assertEqual(self.replay.calls, [])
 
-    def test_replay_store_failure_fails_closed(self):
+    async def test_replay_store_failure_fails_closed(self):
         class BrokenReplayStore:
-            def consume_many(self, entries, *, expires_at, now):
+            async def consume_many(self, entries, *, expires_at, now):
                 raise OSError("database unavailable")
 
         worker_envelope, provider_envelope = self.envelopes()
         with self.assertRaises(ReceiptTrustUnavailable):
-            verify_worker_and_cleanup_receipts(
+            await verify_worker_and_cleanup_receipts(
                 self.assignment, worker_envelope, provider_envelope,
-                key_registry=self.registry, replay_store=BrokenReplayStore(), now=self.now,
+                key_registry=self.registry, replay_store=BrokenReplayStore(), expected_provider_issuer="cloud-provider", now=self.now,
             )
 
 
@@ -241,10 +286,10 @@ class SandboxWorkerReceiptTests(unittest.TestCase):
             {"payload": {}, "signature": "abc"},
         )
 
-    def test_unknown_fields_are_rejected(self):
+    async def test_unknown_fields_are_rejected(self):
         worker = dict(self.worker, cleanup_succeeded=True)
         with self.assertRaisesRegex(ReceiptVerificationError, "fields"):
-            self.verify(worker=worker)
+            await self.verify(worker=worker)
 
 
 if __name__ == "__main__":

@@ -1,10 +1,11 @@
 """Cryptographic binding primitives for isolated QA Worker receipts.
 
 This module verifies Ed25519 signatures and assignment/cleanup binding only.
-It does not launch a Worker, establish isolation, authenticate a cloud provider,
-or provide a durable replay store. Production use requires trusted key-registry
-and atomic replay-store adapters; publication remains fail-closed until the
-whole runtime and provider cleanup path are independently deployed and tested.
+It does not launch a Worker, establish isolation, or authenticate a cloud
+provider. PostgreSQL trust-registry and atomic replay adapters exist separately
+and must be wired into the dedicated broker runtime. Publication remains
+fail-closed until the Worker runtime, provider cleanup path, and complete
+receipt-to-outcome integration are independently deployed and tested.
 """
 from __future__ import annotations
 
@@ -50,12 +51,12 @@ class ReceiptTrustUnavailable(RuntimeError):
 
 
 class ReceiptKeyRegistry(Protocol):
-    def lookup_public_key(self, issuer: str, key_id: str, purpose: str) -> bytes | None:
+    async def lookup_public_key(self, issuer: str, key_id: str, purpose: str) -> bytes | None:
         """Return a raw 32-byte Ed25519 key from a trusted server-side registry."""
 
 
 class ReceiptReplayStore(Protocol):
-    def consume_many(
+    async def consume_many(
         self,
         entries: tuple[tuple[str, str, str, str], ...],
         *,
@@ -92,7 +93,14 @@ class WorkerAssignment:
 
 @dataclass(frozen=True, slots=True)
 class VerifiedWorkerReceipt:
-    """A verified result claim; not by itself authorization to publish."""
+    """A cryptographically verified claim pair; not authoritative cleanup or publish authorization.
+
+    ``status == "PASSED"`` reflects the Worker-signed test claim only. The
+    provider receipt is currently an authenticated provider statement, not a
+    verified read-after-delete observation bound to a persisted resource.
+    Callers must never treat this object as proof of resource absence or as a
+    final broker outcome.
+    """
 
     assignment: WorkerAssignment
     status: str
@@ -128,10 +136,10 @@ def _signature_bytes(value: object) -> bytes:
     return decoded
 
 
-def _verify_signature(payload: Mapping, signature: object, issuer: str, key_id: str,
-                      purpose: str, registry: ReceiptKeyRegistry) -> None:
+async def _verify_signature(payload: Mapping, signature: object, issuer: str, key_id: str,
+                             purpose: str, registry: ReceiptKeyRegistry) -> None:
     try:
-        public_key = registry.lookup_public_key(issuer, key_id, purpose)
+        public_key = await registry.lookup_public_key(issuer, key_id, purpose)
     except Exception as error:
         raise ReceiptTrustUnavailable("Trusted receipt key lookup failed.") from error
     if not isinstance(public_key, bytes) or len(public_key) != 32:
@@ -221,33 +229,51 @@ def parse_receipt_envelope(raw: bytes | str) -> Mapping:
     return value
 
 
-def verify_worker_and_cleanup_receipts(
+async def verify_worker_and_cleanup_receipts(
     assignment: WorkerAssignment,
     worker_envelope: Mapping,
     provider_envelope: Mapping,
     *,
     key_registry: ReceiptKeyRegistry,
     replay_store: ReceiptReplayStore,
+    expected_provider_issuer: str,
     now: int | None = None,
 ) -> VerifiedWorkerReceipt:
-    """Verify two independent signatures, exact assignment binding, and atomic replay.
+    """Verify signatures, assignment fields, and atomic replay for two claims.
 
-    Worker signs the execution result. The infrastructure provider separately
-    signs deletion of the exact resource. A Worker boolean cannot stand in for
-    provider cleanup evidence. Both receipt IDs are consumed atomically only
-    after every structural, binding, time, and signature check succeeds.
+    The Worker signs its execution result. The provider separately signs a
+    cleanup-status assertion. This function does not authenticate a provider
+    API read, bind the provider issuer/resource to a persisted per-attempt
+    resource record, or prove authoritative resource absence. Its returned
+    ``PASSED`` status is only the Worker claim, never a final broker outcome
+    or publication authorization. Both receipt IDs are consumed atomically
+    only after structural, assignment-field, time, and signature checks pass.
     """
     if not isinstance(assignment, WorkerAssignment):
         raise ReceiptVerificationError("Worker assignment is invalid.")
-    if not isinstance(worker_envelope, Mapping) or set(worker_envelope) != {"payload", "signature"}:
+    if not isinstance(worker_envelope, Mapping):
         raise ReceiptVerificationError("Worker receipt envelope shape is invalid.")
-    if not isinstance(provider_envelope, Mapping) or set(provider_envelope) != {"payload", "signature"}:
+    if not isinstance(provider_envelope, Mapping):
         raise ReceiptVerificationError("Provider receipt envelope shape is invalid.")
-    worker = worker_envelope["payload"]
-    provider = provider_envelope["payload"]
-    if not isinstance(worker, Mapping) or set(worker) != _WORKER_FIELDS:
+    # Snapshot all caller-controlled mappings before the first await. Otherwise
+    # another task could mutate a receipt after its signature is checked but
+    # before replay identities or the returned result are constructed.
+    try:
+        worker_envelope = dict(worker_envelope)
+        provider_envelope = dict(provider_envelope)
+        if set(worker_envelope) != {"payload", "signature"} or set(provider_envelope) != {"payload", "signature"}:
+            raise ReceiptVerificationError("Receipt envelope shape is invalid.")
+        if not isinstance(worker_envelope["payload"], Mapping) or not isinstance(provider_envelope["payload"], Mapping):
+            raise ReceiptVerificationError("Receipt payload must be an object.")
+        worker = dict(worker_envelope["payload"])
+        provider = dict(provider_envelope["payload"])
+        worker_signature = worker_envelope["signature"]
+        provider_signature = provider_envelope["signature"]
+    except (KeyError, TypeError, ValueError) as error:
+        raise ReceiptVerificationError("Receipt envelope shape is invalid.") from error
+    if set(worker) != _WORKER_FIELDS:
         raise ReceiptVerificationError("Worker receipt fields are missing or unsupported.")
-    if not isinstance(provider, Mapping) or set(provider) != _PROVIDER_FIELDS:
+    if set(provider) != _PROVIDER_FIELDS:
         raise ReceiptVerificationError("Provider cleanup receipt fields are missing or unsupported.")
 
     current = int(time.time()) if now is None else now
@@ -277,6 +303,12 @@ def verify_worker_and_cleanup_receipts(
 
     if not isinstance(provider["issuer"], str) or not _ID.fullmatch(provider["issuer"]):
         raise ReceiptVerificationError("Provider receipt issuer is invalid.")
+    if (
+        not isinstance(expected_provider_issuer, str)
+        or not _ID.fullmatch(expected_provider_issuer)
+        or provider["issuer"] != expected_provider_issuer
+    ):
+        raise ReceiptVerificationError("Provider receipt issuer does not match the configured provider.")
     if not isinstance(provider["key_id"], str) or not _ID.fullmatch(provider["key_id"]):
         raise ReceiptVerificationError("Provider receipt key identity is invalid.")
     if not isinstance(provider["receipt_id"], str) or not _RECEIPT_ID.fullmatch(provider["receipt_id"]):
@@ -301,18 +333,18 @@ def verify_worker_and_cleanup_receipts(
     ):
         raise ReceiptVerificationError("PASSED requires successful checks and health verification.")
 
-    _verify_signature(worker, worker_envelope["signature"], assignment.worker_id,
-                      worker["key_id"], "worker-result", key_registry)
-    _verify_signature(provider, provider_envelope["signature"], provider["issuer"],
-                      provider["key_id"], "provider-cleanup", key_registry)
+    await _verify_signature(worker, worker_signature, assignment.worker_id,
+                            worker["key_id"], "worker-result", key_registry)
+    await _verify_signature(provider, provider_signature, provider["issuer"],
+                            provider["key_id"], "provider-cleanup", key_registry)
 
     entries = (
         ("worker-result", assignment.worker_id, worker["key_id"], worker["receipt_id"]),
         ("provider-cleanup", provider["issuer"], provider["key_id"], provider["receipt_id"]),
     )
     try:
-        consumed = replay_store.consume_many(
-            entries, expires_at=min(worker["expires_at"], provider["expires_at"]), now=current
+        consumed = await replay_store.consume_many(
+            entries, expires_at=max(worker["expires_at"], provider["expires_at"]), now=current
         )
     except Exception as error:
         raise ReceiptTrustUnavailable("Durable receipt replay store is unavailable.") from error

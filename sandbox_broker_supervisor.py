@@ -191,6 +191,67 @@ class PostgresBrokerSupervisor:
             raise RuntimeError("Broker worker assignment function returned an invalid result.")
         return result
 
+    async def authorize_worker_launch(
+        self,
+        lease: BrokerLease,
+        *,
+        worker_id: str,
+        runner_image_digest: str,
+    ) -> bool:
+        """Re-check the live lease, exact assignment, and current image approval.
+
+        Call immediately before handing execution to a runtime provider. A
+        True result authorizes only this launch attempt at check time; it does
+        not itself start a process or prove runtime isolation.
+        """
+        if not isinstance(lease, BrokerLease):
+            raise ValueError("Broker lease is invalid.")
+        digest = lease.artifact_sha256
+        if (
+            lease.supervisor_id != self._supervisor_id
+            or not isinstance(lease.job_id, str)
+            or not _JOB_ID.fullmatch(lease.job_id)
+            or not isinstance(lease.tenant_id, str)
+            or not _TENANT_ID.fullmatch(lease.tenant_id)
+            or not isinstance(digest, str)
+            or not _SHA256.fullmatch(digest)
+            or lease.artifact_ref != "sha256:" + digest
+            or lease.platform != "Discord"
+            or lease.qa_profile != "discord-offline-v1"
+            or type(lease.attempt_count) is not int
+            or lease.attempt_count < 1
+            or type(lease.revision) is not int
+            or lease.revision < 1
+            or not _valid_lease_times(lease.deadline_at, lease.lease_expires_at)
+            or not isinstance(lease._lease_token, str)
+            or len(lease._lease_token) < 32
+            or not isinstance(worker_id, str)
+            or not _SAFE_WORKER.fullmatch(worker_id)
+            or not isinstance(runner_image_digest, str)
+            or not _RUNNER_IMAGE_DIGEST.fullmatch(runner_image_digest)
+        ):
+            raise ValueError("Broker worker launch identity is invalid.")
+        try:
+            token_bytes = lease._lease_token.encode("ascii")
+        except UnicodeEncodeError as exc:
+            raise ValueError("Broker worker launch identity is invalid.") from exc
+        token_hash = hashlib.sha256(token_bytes).hexdigest()
+        result = await self._pool.fetchval(
+            "SELECT public.sandbox_broker_worker_launch_is_authorized($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+            lease.job_id,
+            self._supervisor_id,
+            token_hash,
+            lease.revision,
+            lease.attempt_count,
+            lease.tenant_id,
+            digest,
+            worker_id,
+            runner_image_digest,
+        )
+        if type(result) is not bool:
+            raise RuntimeError("Broker worker launch authorization returned an invalid result.")
+        return result
+
     async def heartbeat(self, lease: BrokerLease) -> bool:
         if not isinstance(lease, BrokerLease):
             raise ValueError("Broker lease is invalid.")
