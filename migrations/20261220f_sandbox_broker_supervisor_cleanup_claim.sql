@@ -49,9 +49,18 @@ BEGIN
     END IF;
 
     IF EXISTS (
+        SELECT 1 FROM pg_catalog.pg_roles
+        WHERE rolname = 'sandbox_broker_worker' AND rolcanlogin
+    ) THEN
+        RAISE EXCEPTION 'broker worker role must be NOLOGIN and receive no database credentials';
+    END IF;
+
+    IF EXISTS (
         SELECT 1
         FROM pg_catalog.pg_roles role
-        WHERE role.rolname = 'sandbox_broker_supervisor'
+        WHERE role.rolname IN (
+            'sandbox_broker_api', 'sandbox_broker_worker', 'sandbox_broker_supervisor'
+        )
           AND (
               role.rolsuper
               OR role.rolcreatedb
@@ -61,25 +70,20 @@ BEGIN
           )
     ) THEN
         RAISE EXCEPTION
-            'sandbox_broker_supervisor must not have elevated role attributes';
+            'sandbox broker API, worker, and supervisor roles must not have elevated attributes';
     END IF;
 
     IF EXISTS (
         SELECT 1
         FROM pg_catalog.pg_auth_members membership
-        WHERE membership.roleid = (
-            SELECT role.oid
-            FROM pg_catalog.pg_roles role
-            WHERE role.rolname = 'sandbox_broker_supervisor'
-        )
-        OR membership.member = (
-            SELECT role.oid
-            FROM pg_catalog.pg_roles role
-            WHERE role.rolname = 'sandbox_broker_supervisor'
+        JOIN pg_catalog.pg_roles role
+          ON role.oid IN (membership.roleid, membership.member)
+        WHERE role.rolname IN (
+            'sandbox_broker_api', 'sandbox_broker_worker', 'sandbox_broker_supervisor'
         )
     ) THEN
         RAISE EXCEPTION
-            'sandbox_broker_supervisor must not participate in role memberships';
+            'sandbox broker API, worker, and supervisor roles must not participate in role memberships';
     END IF;
 
     -- The SECURITY DEFINER owner is deliberately NOBYPASSRLS and is not
@@ -144,6 +148,43 @@ ALTER ROLE sandbox_broker_cleanup_owner
 -- then revoke it after all three ALTER FUNCTION statements have completed.
 GRANT sandbox_broker_cleanup_owner TO CURRENT_USER;
 
+-- Cleanup and job operations are exposed only through fenced SECURITY DEFINER
+-- functions; do not preserve legacy direct grants to runtime roles or PUBLIC.
+REVOKE ALL ON TABLE public.sandbox_broker_jobs
+    FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker, sandbox_broker_supervisor CASCADE;
+-- Remove legacy direct table grants to every role except the table owner and
+-- the two dedicated NOLOGIN SECURITY DEFINER owners. PUBLIC and runtime-role
+-- grants are revoked explicitly above; this also clears unknown stale grantees.
+DO $table_acl_hardening$
+DECLARE
+    grantee_record RECORD;
+BEGIN
+    FOR grantee_record IN
+        SELECT DISTINCT role.rolname
+        FROM pg_catalog.pg_class relation
+        CROSS JOIN LATERAL pg_catalog.aclexplode(
+            COALESCE(
+                relation.relacl,
+                pg_catalog.acldefault('r', relation.relowner)
+            )
+        ) privilege
+        JOIN pg_catalog.pg_roles role ON role.oid = privilege.grantee
+        WHERE relation.oid = 'public.sandbox_broker_jobs'::regclass
+          AND privilege.grantee <> relation.relowner
+          AND role.rolname NOT IN (
+              'sandbox_broker_job_api_owner',
+              'sandbox_broker_cleanup_owner'
+          )
+    LOOP
+        EXECUTE pg_catalog.format(
+            'REVOKE ALL ON TABLE public.sandbox_broker_jobs FROM %I CASCADE',
+            grantee_record.rolname
+        );
+    END LOOP;
+END;
+$table_acl_hardening$;
+
+
 ALTER TABLE public.sandbox_broker_jobs
     ADD COLUMN IF NOT EXISTS cleanup_attempt_count INTEGER NOT NULL DEFAULT 0,
     ADD COLUMN IF NOT EXISTS cleanup_next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -168,6 +209,12 @@ ALTER TABLE public.sandbox_broker_jobs
 ALTER TABLE public.sandbox_broker_jobs
     ADD CONSTRAINT sandbox_broker_jobs_cleanup_attempt_limit_check
     CHECK (cleanup_attempt_limit BETWEEN 1 AND 50);
+
+ALTER TABLE public.sandbox_broker_jobs
+    DROP CONSTRAINT IF EXISTS sandbox_broker_jobs_cleanup_attempts_bounded_check;
+ALTER TABLE public.sandbox_broker_jobs
+    ADD CONSTRAINT sandbox_broker_jobs_cleanup_attempts_bounded_check
+    CHECK (cleanup_attempt_count <= cleanup_attempt_limit);
 
 ALTER TABLE public.sandbox_broker_jobs
     DROP CONSTRAINT IF EXISTS sandbox_broker_jobs_cleanup_revision_check;
@@ -232,15 +279,33 @@ BEGIN
             USING ERRCODE = '22023';
     END IF;
 
-    -- If the supervisor crashed during the final permitted attempt,
-    -- quarantine the job once its lease expires instead of leaving it
-    -- silently ineligible for another claim.
+    -- An expired lease may belong to a supervisor whose provider-side
+    -- delete request is still in flight. A DB fencing token cannot cancel
+    -- that request, so never issue another cleanup attempt automatically.
+    -- Quarantine every expired leased job for exact-resource reconciliation.
     UPDATE public.sandbox_broker_jobs
-    SET cleanup_manual_review_required = TRUE,
+    SET state = 'NEEDS_RECONCILIATION',
+        cleanup_manual_review_required = TRUE,
         cleanup_lease_owner = NULL,
         cleanup_lease_token_hash = NULL,
         cleanup_lease_expires_at = NULL,
         cleanup_lease_deadline_at = NULL,
+        cleanup_last_error_code = COALESCE(
+            cleanup_last_error_code, 'CLEANUP_LEASE_EXPIRED_REQUIRES_RECONCILIATION'
+        ),
+        last_error_code = COALESCE(
+            last_error_code, 'CLEANUP_LEASE_EXPIRED_REQUIRES_RECONCILIATION'
+        ),
+        cleanup_revision = cleanup_revision + 1,
+        updated_at = clock_timestamp()
+    WHERE state = 'CLEANUP_PENDING'
+      AND cleanup_lease_owner IS NOT NULL
+      AND cleanup_lease_expires_at <= clock_timestamp()
+      AND cleanup_manual_review_required = FALSE;
+
+    -- Jobs that exhausted attempts without an active lease are also quarantined.
+    UPDATE public.sandbox_broker_jobs
+    SET cleanup_manual_review_required = TRUE,
         cleanup_last_error_code = COALESCE(
             cleanup_last_error_code, 'ATTEMPTS_EXHAUSTED'
         ),
@@ -249,10 +314,7 @@ BEGIN
     WHERE state = 'CLEANUP_PENDING'
       AND cleanup_attempt_count >= cleanup_attempt_limit
       AND cleanup_manual_review_required = FALSE
-      AND (
-          cleanup_lease_expires_at IS NULL
-          OR cleanup_lease_expires_at <= clock_timestamp()
-      );
+      AND cleanup_lease_owner IS NULL;
 
     SELECT job_id
     INTO selected_job
@@ -261,10 +323,8 @@ BEGIN
       AND cleanup_next_attempt_at <= clock_timestamp()
       AND cleanup_manual_review_required = FALSE
       AND cleanup_attempt_count < cleanup_attempt_limit
-      AND (
-          cleanup_lease_expires_at IS NULL
-          OR cleanup_lease_expires_at <= clock_timestamp()
-      )
+      AND cleanup_lease_owner IS NULL
+      AND cleanup_lease_expires_at IS NULL
     ORDER BY cleanup_next_attempt_at ASC, job_id ASC
     LIMIT 1
     FOR UPDATE SKIP LOCKED;
@@ -306,7 +366,7 @@ ALTER FUNCTION public.sandbox_broker_claim_cleanup(TEXT, TEXT, INTEGER)
 REVOKE CREATE ON SCHEMA public FROM sandbox_broker_cleanup_owner;
 
 REVOKE ALL ON FUNCTION public.sandbox_broker_claim_cleanup(TEXT, TEXT, INTEGER)
-    FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker;
+    FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker CASCADE;
 GRANT EXECUTE ON FUNCTION public.sandbox_broker_claim_cleanup(TEXT, TEXT, INTEGER)
     TO sandbox_broker_supervisor;
 
@@ -363,15 +423,15 @@ REVOKE CREATE ON SCHEMA public FROM sandbox_broker_cleanup_owner;
 
 REVOKE ALL ON FUNCTION public.sandbox_broker_heartbeat_cleanup(
     TEXT, TEXT, TEXT, BIGINT, INTEGER
-) FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker;
+) FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker CASCADE;
 GRANT EXECUTE ON FUNCTION public.sandbox_broker_heartbeat_cleanup(
     TEXT, TEXT, TEXT, BIGINT, INTEGER
 ) TO sandbox_broker_supervisor;
 
 
--- Release a supervisor lease only when the caller proves ownership with the
--- one-time token and current cleanup revision. This schedules another attempt;
--- it does not mark the provider resource absent or release tenant quota.
+-- Retry scheduling is intentionally disabled until authenticated provider
+-- reconciliation evidence is bound to the exact resource and attempt. This
+-- function currently fails closed and never releases the lease or quota.
 CREATE OR REPLACE FUNCTION public.sandbox_broker_schedule_cleanup_retry(
     p_job_id TEXT,
     p_supervisor_id TEXT,
@@ -399,26 +459,13 @@ BEGIN
             USING ERRCODE = '22023';
     END IF;
 
-    UPDATE public.sandbox_broker_jobs
-    SET cleanup_next_attempt_at = p_retry_at,
-        cleanup_manual_review_required =
-            (cleanup_attempt_count >= cleanup_attempt_limit),
-        cleanup_lease_owner = NULL,
-        cleanup_lease_token_hash = NULL,
-        cleanup_lease_expires_at = NULL,
-        cleanup_lease_deadline_at = NULL,
-        cleanup_last_error_code = p_error_code,
-        cleanup_revision = cleanup_revision + 1,
-        updated_at = clock_timestamp()
-    WHERE job_id = p_job_id
-      AND state = 'CLEANUP_PENDING'
-      AND cleanup_lease_owner = p_supervisor_id
-      AND cleanup_lease_token_hash = p_lease_token_hash
-      AND cleanup_revision = p_expected_cleanup_revision
-      AND cleanup_lease_expires_at > clock_timestamp()
-      AND cleanup_lease_deadline_at > clock_timestamp();
-
-    RETURN FOUND;
+    -- Deliberately disable automatic retry until the exact provider resource,
+    -- destroy operation, and authenticated reconciliation receipt are durably
+    -- bound to this job and attempt. A database lease cannot prove that an
+    -- in-flight provider delete has stopped or succeeded.
+    RAISE EXCEPTION
+        'automated cleanup retry is disabled until authenticated provider reconciliation evidence is required'
+        USING ERRCODE = '55000';
 END;
 $schedule_cleanup_retry$;
 
@@ -430,7 +477,7 @@ REVOKE CREATE ON SCHEMA public FROM sandbox_broker_cleanup_owner;
 
 REVOKE ALL ON FUNCTION public.sandbox_broker_schedule_cleanup_retry(
     TEXT, TEXT, TEXT, BIGINT, TIMESTAMPTZ, TEXT
-) FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker;
+) FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker CASCADE;
 GRANT EXECUTE ON FUNCTION public.sandbox_broker_schedule_cleanup_retry(
     TEXT, TEXT, TEXT, BIGINT, TIMESTAMPTZ, TEXT
 ) TO sandbox_broker_supervisor;
@@ -495,10 +542,10 @@ BEGIN
           )
     LOOP
         EXECUTE pg_catalog.format(
-            'REVOKE ALL ON FUNCTION public.%I(%s) FROM PUBLIC',
+            'REVOKE ALL ON FUNCTION public.%I(%s) FROM PUBLIC CASCADE',
             function_record.proname,
             function_record.identity_arguments
-        );
+        ) CASCADE;
 
         FOR grantee_record IN
             SELECT DISTINCT role.rolname
@@ -517,13 +564,20 @@ BEGIN
               )
         LOOP
             EXECUTE pg_catalog.format(
-                'REVOKE ALL ON FUNCTION public.%I(%s) FROM %I',
+                'REVOKE ALL ON FUNCTION public.%I(%s) FROM %I CASCADE',
                 function_record.proname,
                 function_record.identity_arguments,
                 grantee_record.rolname
-            );
+            ) CASCADE;
         END LOOP;
 
+        -- The supervisor may execute these functions but must never delegate
+        -- that privilege to another role, including after a migration rerun.
+        EXECUTE pg_catalog.format(
+            'REVOKE GRANT OPTION FOR EXECUTE ON FUNCTION public.%I(%s) FROM sandbox_broker_supervisor CASCADE',
+            function_record.proname,
+            function_record.identity_arguments
+        );
         EXECUTE pg_catalog.format(
             'GRANT EXECUTE ON FUNCTION public.%I(%s) TO sandbox_broker_supervisor',
             function_record.proname,
