@@ -234,6 +234,7 @@ BEGIN
     WHERE key_row.revoked_at IS NULL
       AND key_row.not_before <= clock_timestamp()
       AND key_row.not_after > clock_timestamp()
+    ORDER BY key_row.purpose, key_row.issuer, key_row.key_id
     FOR SHARE OF key_row;
 
     GET DIAGNOSTICS locked_key_count = ROW_COUNT;
