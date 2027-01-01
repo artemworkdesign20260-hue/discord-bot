@@ -56,6 +56,15 @@ class IsolatedGeneratedProjectQATests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaisesRegex(ValueError, "invalid path"):
                     artifact_sha256(files)
 
+    def test_rejects_invalid_unicode_in_paths_and_contents(self):
+        for files in (
+            {"bad\\ud800.py": "pass"},
+            {"main.py": "bad\\udfff"},
+        ):
+            with self.subTest(files=files):
+                with self.assertRaisesRegex(ValueError, "invalid Unicode"):
+                    artifact_sha256(files)
+
     def test_rejects_empty_artifact_and_unsafe_paths(self):
         for files in (
             {},
