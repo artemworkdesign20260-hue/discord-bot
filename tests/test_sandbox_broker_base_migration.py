@@ -80,6 +80,13 @@ class SandboxBrokerBaseMigrationTests(unittest.TestCase):
         ):
             self.assertIn(proof, passed)
 
+    def test_existing_direct_table_grants_are_revoked_from_public_and_runtime_roles(self):
+        self.assertIn("REVOKE ALL ON TABLE public.sandbox_broker_jobs", self.sql)
+        revoke = self.sql.split("REVOKE ALL ON TABLE public.sandbox_broker_jobs", 1)[1].split(";", 1)[0]
+        for role in ("PUBLIC", "sandbox_broker_api", "sandbox_broker_worker", "sandbox_broker_supervisor"):
+            with self.subTest(role=role):
+                self.assertIn(role, revoke)
+
     def test_no_direct_service_role_table_grants_or_worker_db_access(self):
         self.assertNotRegex(
             self.sql,
