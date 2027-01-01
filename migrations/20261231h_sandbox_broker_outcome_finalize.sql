@@ -182,6 +182,16 @@ BEGIN
             USING ERRCODE = '22023';
     END IF;
 
+    -- A boolean supplied by the supervisor is not authenticated provider
+    -- evidence. Until a trusted adapter receipt is persisted and bound to this
+    -- exact job/tenant/attempt/resource, successful cleanup finalization is
+    -- disabled. Failure finalization remains available for quarantine.
+    IF p_cleanup_succeeded THEN
+        RAISE EXCEPTION
+            'successful cleanup finalization requires authenticated provider evidence'
+            USING ERRCODE = '55000';
+    END IF;
+
     SELECT outcome_candidate, artifact_sha256
     INTO candidate, expected_artifact_sha256
     FROM public.sandbox_broker_jobs
