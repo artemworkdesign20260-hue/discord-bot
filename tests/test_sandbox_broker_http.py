@@ -44,7 +44,7 @@ class SandboxBrokerHTTPTests(unittest.IsolatedAsyncioTestCase):
             self.enqueued.append((tenant_id, submission))
             return {
                 "job_id": "job-http-001",
-                "status": "QUEUED",
+                "state": "QUEUED",
                 "artifact_sha256": submission.artifact_sha256,
             }
 
@@ -113,6 +113,63 @@ class SandboxBrokerHTTPTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(response.status, 400)
         self.assertEqual(self.enqueued, [])
+
+    async def test_duplicate_auth_header_is_rejected_before_nonce_use(self):
+        headers = list(self.signed_headers().items())
+        headers.append(("X-Grox-Key-Id", self.key_id))
+        response = await self.client.post(
+            JOBS_PATH, data=self.body, headers=headers
+        )
+        self.assertEqual(response.status, 400)
+        self.assertEqual(self.consumed, set())
+        self.assertEqual(self.enqueued, [])
+
+    async def test_idempotent_existing_job_returns_ok(self):
+        async def existing_enqueue(_tenant_id, submission):
+            return {
+                "job_id": "job-http-001",
+                "state": "EXISTING",
+                "artifact_sha256": submission.artifact_sha256,
+            }
+
+        client = TestClient(TestServer(create_broker_app(
+            credential_lookup=self.lookup,
+            consume_nonce=self.consume,
+            enqueue_job=existing_enqueue,
+        )))
+        await client.start_server()
+        try:
+            response = await client.post(
+                JOBS_PATH, data=self.body,
+                headers=self.signed_headers(nonce="zyxwvutsrqponmlkjihgfedc"),
+            )
+            self.assertEqual(response.status, 200)
+            self.assertEqual((await response.json())["status"], "EXISTING")
+        finally:
+            await client.close()
+
+    async def test_invalid_enqueue_job_id_is_rejected(self):
+        async def invalid_enqueue(_tenant_id, submission):
+            return {
+                "job_id": "",
+                "state": "QUEUED",
+                "artifact_sha256": submission.artifact_sha256,
+            }
+
+        client = TestClient(TestServer(create_broker_app(
+            credential_lookup=self.lookup,
+            consume_nonce=self.consume,
+            enqueue_job=invalid_enqueue,
+        )))
+        await client.start_server()
+        try:
+            response = await client.post(
+                JOBS_PATH, data=self.body,
+                headers=self.signed_headers(nonce="zyxwvutsrqponmlkjihgfedc"),
+            )
+            self.assertEqual(response.status, 502)
+        finally:
+            await client.close()
 
     async def test_enqueue_exception_is_sanitized(self):
         async def failing_enqueue(_tenant_id, _submission):
