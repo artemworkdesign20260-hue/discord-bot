@@ -94,6 +94,9 @@ class PostgresReceiptTrustAdapters:
             })
         if len({(x["purpose"], x["issuer"], x["key_id"], x["receipt_id"]) for x in normalized}) != 2:
             raise ValueError("Receipt replay identities must be distinct.")
+        purposes = [entry["purpose"] for entry in normalized]
+        if purposes.count("worker-result") != 1 or purposes.count("provider-cleanup") != 1:
+            raise ValueError("Receipt replay requires one Worker and one provider receipt.")
         try:
             expiry = datetime.fromtimestamp(expires_at, tz=timezone.utc)
             payload = json.dumps(normalized, sort_keys=True, separators=(",", ":"), allow_nan=False)
