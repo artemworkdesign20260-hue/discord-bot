@@ -113,18 +113,81 @@ BEGIN
 
     FOR required_check IN
         SELECT * FROM (VALUES
-            ('sandbox_broker_worker_assignments_tenant_id_check', ARRAY['tenant_id', '~', 'A-Za-z0-9']::TEXT[]),
-            ('sandbox_broker_worker_assignments_attempt_count_check', ARRAY['attempt_count', '>= 1']::TEXT[]),
-            ('sandbox_broker_worker_assignments_worker_id_check', ARRAY['worker_id', '~', 'A-Za-z0-9']::TEXT[]),
-            ('sandbox_broker_worker_assignments_lease_revision_check', ARRAY['lease_revision', '>= 1']::TEXT[]),
-            ('sandbox_broker_worker_assignments_artifact_sha256_check', ARRAY['artifact_sha256', '~', '0-9a-f']::TEXT[]),
-            ('sandbox_broker_worker_assignments_platform_check', ARRAY['platform', 'Discord']::TEXT[]),
-            ('sandbox_broker_worker_assignments_qa_profile_check', ARRAY['qa_profile', 'discord-offline-v1']::TEXT[]),
-            ('sandbox_broker_worker_assignments_runner_image_digest_check', ARRAY['runner_image_digest', '~', '0-9a-f']::TEXT[]),
-            ('sandbox_broker_worker_assignments_check', ARRAY['assigned_at', '<=', 'lease_deadline_at']::TEXT[])
-        ) AS expected(constraint_name, required_tokens)
+            ('sandbox_broker_worker_assignments_tenant_id_check', $expr$(tenant_id ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}
+
+    IF (
+        SELECT count(*)
+        FROM pg_catalog.pg_constraint constraint_row
+        WHERE constraint_row.conrelid = history_table_oid
+          AND constraint_row.contype = 'c'
+          AND constraint_row.convalidated
+    ) < 9 THEN
+        RAISE EXCEPTION 'worker assignment history is missing required identity and lifecycle checks';
+    END IF;
+END;
+$assignment_history_schema$;
+
+COMMIT;
+::text)$expr$),
+            ('sandbox_broker_worker_assignments_attempt_count_check', $expr$(attempt_count >= 1)$expr$),
+            ('sandbox_broker_worker_assignments_worker_id_check', $expr$(worker_id ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}
+
+    IF (
+        SELECT count(*)
+        FROM pg_catalog.pg_constraint constraint_row
+        WHERE constraint_row.conrelid = history_table_oid
+          AND constraint_row.contype = 'c'
+          AND constraint_row.convalidated
+    ) < 9 THEN
+        RAISE EXCEPTION 'worker assignment history is missing required identity and lifecycle checks';
+    END IF;
+END;
+$assignment_history_schema$;
+
+COMMIT;
+::text)$expr$),
+            ('sandbox_broker_worker_assignments_lease_revision_check', $expr$(lease_revision >= 1)$expr$),
+            ('sandbox_broker_worker_assignments_artifact_sha256_check', $expr$(artifact_sha256 ~ '^[0-9a-f]{64}
+
+    IF (
+        SELECT count(*)
+        FROM pg_catalog.pg_constraint constraint_row
+        WHERE constraint_row.conrelid = history_table_oid
+          AND constraint_row.contype = 'c'
+          AND constraint_row.convalidated
+    ) < 9 THEN
+        RAISE EXCEPTION 'worker assignment history is missing required identity and lifecycle checks';
+    END IF;
+END;
+$assignment_history_schema$;
+
+COMMIT;
+::text)$expr$),
+            ('sandbox_broker_worker_assignments_platform_check', $expr$(platform = 'Discord'::text)$expr$),
+            ('sandbox_broker_worker_assignments_qa_profile_check', $expr$(qa_profile = 'discord-offline-v1'::text)$expr$),
+            ('sandbox_broker_worker_assignments_runner_image_digest_check', $expr$(runner_image_digest ~ '^[0-9a-f]{64}
+
+    IF (
+        SELECT count(*)
+        FROM pg_catalog.pg_constraint constraint_row
+        WHERE constraint_row.conrelid = history_table_oid
+          AND constraint_row.contype = 'c'
+          AND constraint_row.convalidated
+    ) < 9 THEN
+        RAISE EXCEPTION 'worker assignment history is missing required identity and lifecycle checks';
+    END IF;
+END;
+$assignment_history_schema$;
+
+COMMIT;
+::text)$expr$),
+            ('sandbox_broker_worker_assignments_check', $expr$(assigned_at <= lease_deadline_at)$expr$)
+        ) AS expected(constraint_name, expected_expression)
     LOOP
-        SELECT pg_catalog.pg_get_constraintdef(constraint_row.oid)
+        SELECT pg_catalog.regexp_replace(
+                   pg_catalog.pg_get_expr(constraint_row.conbin, constraint_row.conrelid),
+                   '\\s+', '', 'g'
+               )
         INTO actual_definition
         FROM pg_catalog.pg_constraint constraint_row
         WHERE constraint_row.conrelid = history_table_oid
@@ -132,11 +195,7 @@ BEGIN
           AND constraint_row.contype = 'c'
           AND constraint_row.convalidated;
 
-        IF actual_definition IS NULL OR EXISTS (
-            SELECT 1
-            FROM unnest(required_check.required_tokens) AS token(value)
-            WHERE pg_catalog.strpos(actual_definition, token.value) = 0
-        ) THEN
+        IF actual_definition IS DISTINCT FROM required_check.expected_expression THEN
             RAISE EXCEPTION 'worker assignment history constraint is missing, unvalidated, or has unexpected definition: %',
                 required_check.constraint_name;
         END IF;
