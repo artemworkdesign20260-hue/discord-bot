@@ -35,8 +35,7 @@ class SandboxBrokerAuthRegistryMigrationTests(unittest.TestCase):
         self.assertIn("encryption_key_ref TEXT NOT NULL", credentials)
         self.assertIn("credential_version BIGINT", credentials)
         self.assertIn("revoked_at TIMESTAMPTZ", credentials)
-        self.assertNotIn("\\n    secret TEXT", credentials)
-        self.assertNotIn("\\n    secret BYTEA", credentials)
+        self.assertNotRegex(credentials, r"(?m)^\\s*secret\\s+(?:TEXT|BYTEA)\\b")
 
     def test_nonce_registry_has_durable_unique_key_and_expiry_index(self):
         nonces = self.sql.split("CREATE TABLE IF NOT EXISTS public.sandbox_broker_request_nonces", 1)[1].split(");", 1)[0]
@@ -77,6 +76,7 @@ class SandboxBrokerAuthRegistryMigrationTests(unittest.TestCase):
         self.assertIn("has not been applied or configured anywhere", docs)
         self.assertIn("No HTTP routes, KMS-backed credential lifecycle", docs)
         self.assertIn("not a public or production-ready API", docs)
+
     def test_auth_owner_is_nologin_and_migration_membership_is_revoked(self):
         self.assertIn("CREATE ROLE sandbox_broker_auth_owner NOLOGIN", self.sql)
         self.assertIn("ALTER ROLE sandbox_broker_auth_owner", self.sql)
