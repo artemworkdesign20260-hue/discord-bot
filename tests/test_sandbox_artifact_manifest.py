@@ -58,7 +58,7 @@ class SandboxArtifactManifestTests(unittest.TestCase):
         # A two-entry manifest with equal path names is structurally invalid.
         from struct import pack
         payload = (
-            b"GROXQA1\\x00" + pack(">I", 2)
+            b"GROXQA1\x00" + pack(">I", 2)
             + pack(">II", 4, 1) + b"a.pyx"
             + pack(">II", 4, 1) + b"a.pyy"
         )
