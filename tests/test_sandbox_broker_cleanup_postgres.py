@@ -284,6 +284,37 @@ class SandboxBrokerCleanupPostgresTests(unittest.IsolatedAsyncioTestCase):
         finally:
             await other.close()
 
+    async def test_expired_cleanup_quarantine_serializes_before_concurrent_heartbeat(self):
+        job_id = await self.create_expired_cleanup_job()
+        await self.connection.execute(
+            "UPDATE public.sandbox_broker_jobs SET cleanup_revision = 1 WHERE job_id = $1",
+            job_id,
+        )
+        other = await asyncpg.connect(DSN, database=self.database)
+        try:
+            async with self.connection.transaction():
+                self.assertIsNone(await self.claim_cleanup(self.connection))
+                heartbeat = asyncio.create_task(
+                    other.fetchval(
+                        """
+                        SELECT public.sandbox_broker_heartbeat_cleanup(
+                            $1, 'supervisor-cleanup-test', $2, 1, 60
+                        )
+                        """,
+                        job_id,
+                        "b" * 64,
+                    )
+                )
+                await self.wait_until_connection_is_lock_blocked(other)
+            self.assertFalse(await asyncio.wait_for(heartbeat, timeout=5))
+            state = await self.connection.fetchval(
+                "SELECT state FROM public.sandbox_broker_jobs WHERE job_id = $1",
+                job_id,
+            )
+            self.assertEqual(state, "NEEDS_RECONCILIATION")
+        finally:
+            await other.close()
+
     async def test_expired_cleanup_quarantine_processes_at_most_one_hundred_rows(self):
         job_ids = [await self.create_expired_cleanup_job() for _ in range(101)]
 
