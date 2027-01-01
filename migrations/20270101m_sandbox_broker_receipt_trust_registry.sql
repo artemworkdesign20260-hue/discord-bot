@@ -146,6 +146,8 @@ SET search_path = pg_catalog
 AS $consume_receipt_nonces$
 DECLARE
     inserted_count INTEGER;
+    worker_receipt_count BIGINT;
+    provider_receipt_count BIGINT;
 BEGIN
     IF p_entries IS NULL OR jsonb_typeof(p_entries) <> 'array' THEN
         RAISE EXCEPTION 'receipt replay entries must be an array'
@@ -191,12 +193,13 @@ BEGIN
             USING ERRCODE = '22023';
     END IF;
 
-    IF (
-        SELECT
-            count(*) FILTER (WHERE item.value->>'purpose' = 'worker-result'),
-            count(*) FILTER (WHERE item.value->>'purpose' = 'provider-cleanup')
-        FROM jsonb_array_elements(p_entries) AS item(value)
-    ) <> (1, 1) THEN
+    SELECT
+        count(*) FILTER (WHERE item.value->>'purpose' = 'worker-result'),
+        count(*) FILTER (WHERE item.value->>'purpose' = 'provider-cleanup')
+    INTO worker_receipt_count, provider_receipt_count
+    FROM jsonb_array_elements(p_entries) AS item(value);
+
+    IF worker_receipt_count <> 1 OR provider_receipt_count <> 1 THEN
         RAISE EXCEPTION 'exactly one Worker receipt and one provider receipt are required'
             USING ERRCODE = '22023';
     END IF;
