@@ -255,11 +255,23 @@ async def verify_worker_and_cleanup_receipts(
         raise ReceiptVerificationError("Worker receipt envelope shape is invalid.")
     if not isinstance(provider_envelope, Mapping) or set(provider_envelope) != {"payload", "signature"}:
         raise ReceiptVerificationError("Provider receipt envelope shape is invalid.")
-    worker = worker_envelope["payload"]
-    provider = provider_envelope["payload"]
-    if not isinstance(worker, Mapping) or set(worker) != _WORKER_FIELDS:
+    # Snapshot all caller-controlled mappings before the first await. Otherwise
+    # another task could mutate a receipt after its signature is checked but
+    # before replay identities or the returned result are constructed.
+    try:
+        worker_envelope = dict(worker_envelope)
+        provider_envelope = dict(provider_envelope)
+        if not isinstance(worker_envelope["payload"], Mapping) or not isinstance(provider_envelope["payload"], Mapping):
+            raise ReceiptVerificationError("Receipt payload must be an object.")
+        worker = dict(worker_envelope["payload"])
+        provider = dict(provider_envelope["payload"])
+        worker_signature = worker_envelope["signature"]
+        provider_signature = provider_envelope["signature"]
+    except (KeyError, TypeError, ValueError) as error:
+        raise ReceiptVerificationError("Receipt envelope shape is invalid.") from error
+    if set(worker) != _WORKER_FIELDS:
         raise ReceiptVerificationError("Worker receipt fields are missing or unsupported.")
-    if not isinstance(provider, Mapping) or set(provider) != _PROVIDER_FIELDS:
+    if set(provider) != _PROVIDER_FIELDS:
         raise ReceiptVerificationError("Provider cleanup receipt fields are missing or unsupported.")
 
     current = int(time.time()) if now is None else now
@@ -319,9 +331,9 @@ async def verify_worker_and_cleanup_receipts(
     ):
         raise ReceiptVerificationError("PASSED requires successful checks and health verification.")
 
-    await _verify_signature(worker, worker_envelope["signature"], assignment.worker_id,
+    await _verify_signature(worker, worker_signature, assignment.worker_id,
                             worker["key_id"], "worker-result", key_registry)
-    await _verify_signature(provider, provider_envelope["signature"], provider["issuer"],
+    await _verify_signature(provider, provider_signature, provider["issuer"],
                             provider["key_id"], "provider-cleanup", key_registry)
 
     entries = (
