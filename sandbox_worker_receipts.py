@@ -344,7 +344,7 @@ async def verify_worker_and_cleanup_receipts(
     )
     try:
         consumed = await replay_store.consume_many(
-            entries, expires_at=min(worker["expires_at"], provider["expires_at"]), now=current
+            entries, expires_at=max(worker["expires_at"], provider["expires_at"]), now=current
         )
     except Exception as error:
         raise ReceiptTrustUnavailable("Durable receipt replay store is unavailable.") from error
