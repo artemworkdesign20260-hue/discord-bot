@@ -225,7 +225,7 @@ class NeonRuntimeRoleProvisionerTests(IsolatedAsyncioTestCase):
         callbacks["get_connection_uri"].assert_awaited_once()
         callbacks["verify_connection"].assert_not_awaited()
         callbacks["deliver_connection_uri"].assert_not_awaited()
-        self.assertEqual(checks, 11)
+        self.assertEqual(checks, 12)
 
     async def test_lost_lease_prevents_login_and_secret_delivery(self):
         callbacks = self.make_callbacks()
