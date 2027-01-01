@@ -176,6 +176,35 @@ class SandboxWorkerReceiptTests(unittest.IsolatedAsyncioTestCase):
             await self.verify(provider=provider)
         self.assertEqual(self.replay.calls, [])
 
+    async def test_receipt_payload_is_snapshotted_before_async_key_lookup(self):
+        worker = dict(self.worker)
+        provider = dict(self.provider)
+        worker_envelope, provider_envelope = self.envelopes(worker=worker, provider=provider)
+
+        class MutatingRegistry(FakeKeyRegistry):
+            async def lookup_public_key(inner_self, issuer, key_id, purpose):
+                if purpose == "provider-cleanup":
+                    # This runs after the Worker signature has been checked.
+                    worker["receipt_id"] = "attackerChosenNonce_123456"
+                    worker["status"] = "FAILED"
+                return await super(MutatingRegistry, inner_self).lookup_public_key(
+                    issuer, key_id, purpose
+                )
+
+        result = await verify_worker_and_cleanup_receipts(
+            self.assignment,
+            worker_envelope,
+            provider_envelope,
+            key_registry=MutatingRegistry(self.registry.keys),
+            replay_store=self.replay,
+            expected_provider_issuer="cloud-provider",
+            now=self.now,
+        )
+        self.assertEqual(result.status, "PASSED")
+        self.assertEqual(
+            self.replay.calls[0][0][0][3], "workerReceiptNonce_123456"
+        )
+
     async def test_provider_cleanup_must_follow_worker_execution(self):
         provider = dict(self.provider, issued_at=self.now - 30)
         with self.assertRaisesRegex(ReceiptVerificationError, "execution window"):
