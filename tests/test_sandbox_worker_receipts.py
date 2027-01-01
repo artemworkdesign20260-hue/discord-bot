@@ -134,6 +134,23 @@ class SandboxWorkerReceiptTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.status, "PASSED")
         self.assertEqual(result.provider_resource_id, "container-resource-123")
         self.assertEqual(result.cleanup_observed_at, self.now - 5)
+        worker_envelope, provider_envelope = self.envelopes()
+        self.assertEqual(
+            result.worker_payload_canonical_json,
+            canonical_receipt_bytes(self.worker),
+        )
+        self.assertEqual(
+            result.worker_signature_bytes,
+            base64.urlsafe_b64decode(worker_envelope["signature"] + "=="),
+        )
+        self.assertEqual(
+            result.provider_payload_canonical_json,
+            canonical_receipt_bytes(self.provider),
+        )
+        self.assertEqual(
+            result.provider_signature_bytes,
+            base64.urlsafe_b64decode(provider_envelope["signature"] + "=="),
+        )
         self.assertEqual(len(self.replay.calls), 1)
         self.assertEqual(len(self.replay.calls[0][0]), 2)
 
