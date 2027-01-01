@@ -13,6 +13,11 @@ import hashlib
 import unicodedata
 from collections.abc import Mapping
 
+MAX_ARTIFACT_FILES = 500
+MAX_ARTIFACT_PATH_BYTES = 1024
+MAX_ARTIFACT_FILE_BYTES = 1024 * 1024
+MAX_ARTIFACT_TOTAL_BYTES = 8 * 1024 * 1024
+
 from sandbox_broker_protocol import QATerminalResult
 
 
@@ -28,10 +33,13 @@ def artifact_sha256(files: dict[str, str]) -> str:
     # a controlled validation error, not an incidental TypeError from Python's
     # ordering implementation.
     entries = list(files.items())
+    if len(entries) > MAX_ARTIFACT_FILES:
+        raise ValueError("Generated project artifact contains too many files.")
     if any(not isinstance(path, str) for path, _ in entries):
         raise ValueError("Generated project artifact contains an invalid path or file.")
     digest = hashlib.sha256()
     seen_paths: set[str] = set()
+    total_bytes = 0
     for path, content in sorted(entries, key=lambda item: item[0]):
         if (
             not isinstance(path, str)
@@ -50,7 +58,10 @@ def artifact_sha256(files: dict[str, str]) -> str:
                 }
                 for part in path.split("/")
             )
-            or any(ord(character) < 32 or ord(character) == 127 for character in path)
+            or any(
+                unicodedata.category(character) in {"Cc", "Cf"}
+                for character in path
+            )
             or not isinstance(content, str)
         ):
             raise ValueError("Generated project artifact contains an invalid path or file.")
@@ -75,6 +86,13 @@ def artifact_sha256(files: dict[str, str]) -> str:
             raise ValueError(
                 "Generated project artifact contains invalid Unicode text."
             ) from error
+        if len(path_bytes) > MAX_ARTIFACT_PATH_BYTES:
+            raise ValueError("Generated project artifact contains an overlong path.")
+        if len(content_bytes) > MAX_ARTIFACT_FILE_BYTES:
+            raise ValueError("Generated project artifact contains an oversized file.")
+        total_bytes += len(path_bytes) + len(content_bytes)
+        if total_bytes > MAX_ARTIFACT_TOTAL_BYTES:
+            raise ValueError("Generated project artifact exceeds the total size limit.")
         digest.update(len(path_bytes).to_bytes(8, "big"))
         digest.update(path_bytes)
         digest.update(len(content_bytes).to_bytes(8, "big"))
