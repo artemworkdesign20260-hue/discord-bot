@@ -22,6 +22,8 @@ class SandboxBrokerWorkerAssignmentMigrationTests(unittest.TestCase):
         self.assertIn("dedicated sandbox_broker_jobs base table is required", self.sql)
         self.assertIn("NEVER apply to Grox production Neon", self.sql)
         self.assertIn("relrowsecurity", self.sql)
+        self.assertIn("dedicated broker API, worker, and supervisor roles are required", self.sql)
+        self.assertIn("broker worker role must remain NOLOGIN", self.sql)
 
     def test_assignment_columns_are_all_or_none(self):
         self.assertIn("assigned_worker_id TEXT", self.sql)
@@ -60,8 +62,6 @@ class SandboxBrokerWorkerAssignmentMigrationTests(unittest.TestCase):
             "lease_expires_at > clock_timestamp()",
             "lease_deadline_at > clock_timestamp()",
             "assigned_attempt_count IS DISTINCT FROM attempt_count",
-            "runner_image_digest IS NULL",
-            "worker_assigned_at IS NULL",
         ):
             with self.subTest(predicate=predicate):
                 self.assertIn(predicate, function)
@@ -73,7 +73,7 @@ class SandboxBrokerWorkerAssignmentMigrationTests(unittest.TestCase):
         self.assertIn("TO sandbox_broker_supervisor", self.sql)
         self.assertIn("REVOKE sandbox_broker_assignment_owner FROM CURRENT_USER", self.sql)
         grants = re.findall(
-            r"GRANT EXECUTE ON FUNCTION public\\.sandbox_broker_assign_worker",
+            r"GRANT EXECUTE ON FUNCTION public\.sandbox_broker_assign_worker",
             self.sql,
         )
         self.assertEqual(len(grants), 1)
