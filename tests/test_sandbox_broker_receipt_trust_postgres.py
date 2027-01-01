@@ -293,5 +293,47 @@ class SandboxBrokerReceiptTrustPostgresTests(unittest.IsolatedAsyncioTestCase):
         await self.connection.execute("RESET ROLE")
 
 
+    async def test_runtime_role_privileges_are_least_privilege(self):
+        for role in (
+            "sandbox_broker_api",
+            "sandbox_broker_worker",
+            "sandbox_broker_supervisor",
+        ):
+            for table in (
+                "public.sandbox_broker_receipt_keys",
+                "public.sandbox_broker_receipt_nonces",
+            ):
+                for privilege in ("SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER"):
+                    allowed = await self.connection.fetchval(
+                        "SELECT has_table_privilege($1, $2, $3)",
+                        role, table, privilege,
+                    )
+                    self.assertIs(
+                        allowed, False,
+                        f"{role} unexpectedly has {privilege} on {table}",
+                    )
+
+        for role in ("sandbox_broker_api", "sandbox_broker_worker"):
+            for function in (
+                "public.sandbox_broker_lookup_receipt_key(text,text,text)",
+                "public.sandbox_broker_consume_receipt_nonces(jsonb,timestamp with time zone)",
+            ):
+                allowed = await self.connection.fetchval(
+                    "SELECT has_function_privilege($1, $2, 'EXECUTE')",
+                    role, function,
+                )
+                self.assertIs(allowed, False, f"{role} unexpectedly executes {function}")
+
+        for function in (
+            "public.sandbox_broker_lookup_receipt_key(text,text,text)",
+            "public.sandbox_broker_consume_receipt_nonces(jsonb,timestamp with time zone)",
+        ):
+            allowed = await self.connection.fetchval(
+                "SELECT has_function_privilege('sandbox_broker_supervisor', $1, 'EXECUTE')",
+                function,
+            )
+            self.assertIs(allowed, True, f"Supervisor cannot execute {function}")
+
+
 if __name__ == "__main__":
     unittest.main()
