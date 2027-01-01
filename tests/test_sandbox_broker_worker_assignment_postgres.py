@@ -399,6 +399,64 @@ class SandboxBrokerWorkerAssignmentPostgresTests(unittest.IsolatedAsyncioTestCas
             await self.connection.execute("RESET ROLE")
 
 
+
+    async def test_previous_attempt_assignment_cannot_authorize_or_replace_new_attempt(self):
+        job_id = await self.create_job()
+        first_worker = "worker-" + secrets.token_hex(8)
+        second_worker = "worker-" + secrets.token_hex(8)
+        self.assertIs(await self.assign(job_id, first_worker), True)
+
+        # Simulate the broker's next fenced attempt while preserving the old
+        # assignment columns, as the claim path does not erase immutable history.
+        await self.connection.execute(
+            """
+            UPDATE public.sandbox_broker_jobs
+            SET attempt_count = 2, revision = 8
+            WHERE job_id = $1
+            """,
+            job_id,
+        )
+        self.assertIs(
+            await self.connection.fetchval(
+                """
+                SELECT public.sandbox_broker_worker_launch_is_authorized(
+                    $1, $2, $3, $4, $5, $6, $7, $8, $9
+                )
+                """,
+                job_id, self.supervisor_id, self.token_hash, 8, 2,
+                self.tenant_id, self.artifact_sha256, first_worker, self.image_digest,
+            ),
+            False,
+        )
+
+        self.assertIs(
+            await self.assign(job_id, second_worker, revision=8, attempt=2),
+            True,
+        )
+        current = await self.connection.fetchrow(
+            """
+            SELECT assigned_worker_id, assigned_attempt_count
+            FROM public.sandbox_broker_jobs
+            WHERE job_id = $1
+            """,
+            job_id,
+        )
+        self.assertEqual(current["assigned_worker_id"], second_worker)
+        self.assertEqual(current["assigned_attempt_count"], 2)
+        history = await self.connection.fetch(
+            """
+            SELECT attempt_count, worker_id
+            FROM public.sandbox_broker_worker_assignments
+            WHERE job_id = $1
+            ORDER BY attempt_count
+            """,
+            job_id,
+        )
+        self.assertEqual(
+            [(row["attempt_count"], row["worker_id"]) for row in history],
+            [(1, first_worker), (2, second_worker)],
+        )
+
     async def test_launch_authorization_rejects_stale_or_substituted_execution_identity(self):
         job_id = await self.create_job()
         worker_id = "worker-" + secrets.token_hex(8)
