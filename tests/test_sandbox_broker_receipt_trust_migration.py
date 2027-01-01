@@ -71,6 +71,14 @@ class SandboxBrokerReceiptTrustMigrationTests(unittest.TestCase):
         self.assertIn("GET DIAGNOSTICS locked_key_count = ROW_COUNT", body)
         self.assertIn("IF locked_key_count <> 2 THEN", body)
 
+    def test_runtime_role_isolation_is_revalidated_at_migration_time(self):
+        preflight = self.sql.split("DO $preflight$", 1)[1].split("$preflight$;", 1)[0]
+        self.assertIn("rolname = 'sandbox_broker_worker' AND rolcanlogin", preflight)
+        self.assertIn("broker worker role must be NOLOGIN", preflight)
+        self.assertIn("pg_catalog.pg_auth_members", preflight)
+        self.assertIn("member_role.oid IN (membership.roleid, membership.member)", preflight)
+        self.assertIn("broker runtime roles must not participate in role memberships", preflight)
+
     def test_runtime_roles_cannot_read_or_mutate_registry_tables(self):
         self.assertIn(
             "FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker, sandbox_broker_supervisor CASCADE",
