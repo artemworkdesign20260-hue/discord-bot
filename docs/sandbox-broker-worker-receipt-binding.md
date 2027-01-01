@@ -42,7 +42,7 @@ identity, not proof that the image is safe or isolated. The Supervisor adapter
 now exposes a launch-authorization gate that rechecks the exact assignment,
 live lease, and current revocation state immediately before a future Worker
 may start. This is still only an authorization check; no runtime launcher is
-wired to invoke it yet.
+wired to invoke it yet. The check is a point-in-time database decision, not a reservation spanning an external provider call: an operator can revoke the image after the check returns and before a provider actually starts the Worker. A future launcher must define and test this time-of-check/time-of-use boundary (for example, with a short-lived launch-intent state and provider-side start fencing); it must not treat a prior `true` result as a durable permit. No such launch-intent or provider-side fencing exists yet.
 
 The legacy terminal result still carries only job ID, status, artifact digest,
 profile, and boolean claims. It is not accepted as authenticated evidence.
