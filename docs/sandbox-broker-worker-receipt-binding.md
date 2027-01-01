@@ -355,18 +355,19 @@ mutating the job; signed Worker receipt persistence is still not implemented.
    `20270101q_sandbox_broker_receipt_key_immutability.sql` makes key identity
    and public-key bytes append-only, blocks row deletion and `TRUNCATE`,
    and permits only a one-way revocation transition. Rotation must add a new
-   `key_id` and revoke
-   the old identity; replacing key bytes under an existing identity is
-   rejected. The migration preflights that it runs as a database superuser, as the dedicated
-   receipt-owner role itself, or with effective (`USAGE`) privileges inherited
-   from that role. Mere membership that only permits `SET ROLE` is not enough,
-   because this migration does not switch roles; the earlier registry
-   migration intentionally removes its temporary owner-role membership from
-   the ordinary migration executor. The migration also independently requires
-   `CREATE` on the `public` schema (to create the trigger function) and
-   `TRIGGER` on the receipt key table (to install the guard). The owner role
-   deliberately has no schema `CREATE` grant, so inheriting owner-role
-   privileges alone is insufficient. Still required: operator key
+   `key_id` and revoke the old identity; replacing key bytes under an existing
+   identity is rejected. The guard trigger function is transferred to the
+   dedicated `sandbox_broker_receipt_owner` role rather than being left owned
+   by the migration executor. The migration preflights effective (`USAGE`)
+   privileges inherited from that owner role (or execution by the owner role
+   itself / a database superuser); mere membership that only permits `SET ROLE`
+   is insufficient because the migration does not switch roles. It also
+   independently requires `CREATE` on the `public` schema and `TRIGGER` on
+   the receipt key table. Since the earlier registry migration revokes the
+   owner's `CREATE` grant on `public`, the ordinary supported migration path
+   is a database superuser; an owner-role/member executor would need those
+   additional DDL privileges explicitly granted by an administrator. Runtime
+   roles must never receive them. Still required: operator key
    provisioning/rotation procedures and independent review of the database
    migration. Never trust a key embedded in a receipt.
 4. Persist the complete verified receipt and its exact assignment binding
