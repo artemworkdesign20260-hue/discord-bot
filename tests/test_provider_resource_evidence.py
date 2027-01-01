@@ -4,7 +4,7 @@ import unittest
 from provider_resource_evidence import (
     ProviderDestroyReceipt,
     ProviderResourceIdentity,
-    receipt_confirms_absence,
+    receipt_claims_absence,
 )
 
 
@@ -32,7 +32,7 @@ class ProviderResourceEvidenceTests(unittest.TestCase):
     def test_exact_identity_and_absence_receipt_round_trip(self):
         parsed = ProviderDestroyReceipt.from_mapping(self.receipt, expected=self.identity)
         self.assertEqual(parsed.to_mapping(), self.receipt)
-        self.assertTrue(receipt_confirms_absence(parsed))
+        self.assertTrue(receipt_claims_absence(parsed))
 
     def test_rejects_cross_tenant_or_cross_job_receipt(self):
         for field, value in (("tenant_id", "other-tenant"), ("job_id", "other-job")):
@@ -70,7 +70,7 @@ class ProviderResourceEvidenceTests(unittest.TestCase):
         for state in ("PRESENT", "DELETING", "UNKNOWN"):
             item = dict(self.receipt, observed_state=state)
             parsed = ProviderDestroyReceipt.from_mapping(item, expected=self.identity)
-            self.assertFalse(receipt_confirms_absence(parsed))
+            self.assertFalse(receipt_claims_absence(parsed))
         item = dict(self.receipt, observed_state="GONE")
         with self.assertRaisesRegex(ValueError, "observed state"):
             ProviderDestroyReceipt.from_mapping(item, expected=self.identity)
@@ -111,7 +111,7 @@ class ProviderResourceEvidenceTests(unittest.TestCase):
             observed_at="2026-12-31T12:00:00+00:00",
             adapter_verification_id="verify-123",
         )
-        self.assertFalse(receipt_confirms_absence(invalid))
+        self.assertFalse(receipt_claims_absence(invalid))
 
         malformed = ProviderDestroyReceipt(
             provider="render",
@@ -128,8 +128,8 @@ class ProviderResourceEvidenceTests(unittest.TestCase):
             observed_at="2026-12-31T12:00:00+00:00",
             adapter_verification_id="verify-123",
         )
-        self.assertFalse(receipt_confirms_absence(malformed))
-        self.assertFalse(receipt_confirms_absence({"observed_state": "ABSENT"}))
+        self.assertFalse(receipt_claims_absence(malformed))
+        self.assertFalse(receipt_claims_absence({"observed_state": "ABSENT"}))
 
     def test_destroy_operation_must_not_reuse_create_operation_id(self):
         item = dict(
