@@ -146,6 +146,8 @@ LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = pg_catalog
 AS $consume_nonce$
+DECLARE
+    locked_credential_count INTEGER;
 BEGIN
     IF COALESCE(p_key_id, '') !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{2,127}$'
        OR COALESCE(p_nonce, '') !~ '^[A-Za-z0-9_-]{22,128}$'
@@ -154,6 +156,20 @@ BEGIN
        OR p_expires_at > clock_timestamp() + INTERVAL '15 minutes' THEN
         RAISE EXCEPTION 'broker nonce arguments are invalid'
             USING ERRCODE = '22023';
+    END IF;
+
+    -- Serialize nonce acceptance with credential revocation. A revocation
+    -- committed first makes this request fail; otherwise revocation waits until
+    -- the accepted nonce transaction commits.
+    PERFORM credential.key_id
+    FROM public.sandbox_broker_credentials AS credential
+    WHERE credential.key_id = p_key_id
+      AND credential.revoked_at IS NULL
+    FOR SHARE OF credential;
+
+    GET DIAGNOSTICS locked_credential_count = ROW_COUNT;
+    IF locked_credential_count <> 1 THEN
+        RETURN FALSE;
     END IF;
 
     -- Bound opportunistic cleanup so one authenticated request cannot trigger
