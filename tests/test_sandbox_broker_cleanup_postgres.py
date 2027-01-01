@@ -300,21 +300,41 @@ class SandboxBrokerCleanupPostgresTests(unittest.IsolatedAsyncioTestCase):
             """,
             job_id,
         )
+        alternate_image_digest = "f" * 64
+        await self.connection.execute(
+            """
+            INSERT INTO public.sandbox_broker_runner_image_allowlist (
+                platform, qa_profile, image_digest
+            ) VALUES ('Discord', 'discord-offline-v1', $1)
+            """,
+            alternate_image_digest,
+        )
         changed_values = {
             "tenant_id": "tenant-other-99",
             "artifact_sha256": "f" * 64,
             "assigned_worker_id": "worker-other-0003",
-            "runner_image_digest": "f" * 64,
+            "runner_image_digest": alternate_image_digest,
             "lease_deadline_at": original["lease_deadline_at"] - timedelta(seconds=1),
             "worker_assigned_at": original["worker_assigned_at"] + timedelta(seconds=1),
         }
         for column, changed_value in changed_values.items():
             with self.subTest(column=column):
-                await self.connection.execute(
-                    f"UPDATE public.sandbox_broker_jobs SET {column} = $2 WHERE job_id = $1",
-                    job_id,
-                    changed_value,
-                )
+                if column == "artifact_sha256":
+                    await self.connection.execute(
+                        """
+                        UPDATE public.sandbox_broker_jobs
+                        SET artifact_sha256 = $2, artifact_ref = 'sha256:' || $2
+                        WHERE job_id = $1
+                        """,
+                        job_id,
+                        changed_value,
+                    )
+                else:
+                    await self.connection.execute(
+                        f"UPDATE public.sandbox_broker_jobs SET {column} = $2 WHERE job_id = $1",
+                        job_id,
+                        changed_value,
+                    )
                 accepted = await self.record_outcome(
                     self.connection, job_id, artifact_sha256, token
                 )
@@ -325,11 +345,22 @@ class SandboxBrokerCleanupPostgresTests(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertEqual(row["state"], "RUNNING")
                 self.assertIsNone(row["outcome_candidate"])
-                await self.connection.execute(
-                    f"UPDATE public.sandbox_broker_jobs SET {column} = $2 WHERE job_id = $1",
-                    job_id,
-                    original[column],
-                )
+                if column == "artifact_sha256":
+                    await self.connection.execute(
+                        """
+                        UPDATE public.sandbox_broker_jobs
+                        SET artifact_sha256 = $2, artifact_ref = 'sha256:' || $2
+                        WHERE job_id = $1
+                        """,
+                        job_id,
+                        original[column],
+                    )
+                else:
+                    await self.connection.execute(
+                        f"UPDATE public.sandbox_broker_jobs SET {column} = $2 WHERE job_id = $1",
+                        job_id,
+                        original[column],
+                    )
 
     async def test_previous_attempt_assignment_cannot_record_current_outcome(self):
         job_id, artifact_sha256, token = await self.create_running_execution_job()
