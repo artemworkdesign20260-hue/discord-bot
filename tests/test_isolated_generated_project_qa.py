@@ -31,6 +31,17 @@ class IsolatedGeneratedProjectQATests(unittest.IsolatedAsyncioTestCase):
         reordered = dict(reversed(list(self.files.items())))
         self.assertEqual(artifact_sha256(self.files), artifact_sha256(reordered))
 
+    def test_rejects_case_collisions_and_file_directory_conflicts(self):
+        for files in (
+            {"Readme.md": "one", "README.md": "two"},
+            {"config.py": "file", "config.py/settings.json": "{}"},
+            {"config.py/settings.json": "{}", "config.py": "file"},
+            {"Config.py": "file", "config.py/settings.json": "{}"},
+        ):
+            with self.subTest(files=files):
+                with self.assertRaises(ValueError):
+                    artifact_sha256(files)
+
     def test_artifact_digest_changes_when_any_file_changes(self):
         changed = dict(self.files)
         changed["main.py"] += "# changed\n"
