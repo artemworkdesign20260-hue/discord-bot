@@ -20,9 +20,11 @@ from isolated_generated_project_qa import (
 _MAGIC = b"GROXQA1\x00"
 _COUNT = struct.Struct(">I")
 _LENGTHS = struct.Struct(">II")
+# The canonical content+path budget is 8 MiB; framing adds 8 bytes per file.
 MAX_MANIFEST_BYTES = (
     len(_MAGIC) + _COUNT.size
-    + MAX_ARTIFACT_FILES * (_LENGTHS.size + MAX_ARTIFACT_PATH_BYTES + MAX_ARTIFACT_FILE_BYTES)
+    + MAX_ARTIFACT_TOTAL_BYTES
+    + MAX_ARTIFACT_FILES * _LENGTHS.size
 )
 
 
@@ -56,7 +58,11 @@ def decode_artifact_manifest(payload: bytes, expected_sha256: str) -> dict[str, 
         raise ValueError("Artifact manifest payload must be bytes.")
     if len(payload) > MAX_MANIFEST_BYTES or len(payload) < len(_MAGIC) + _COUNT.size:
         raise ValueError("Artifact manifest size is invalid.")
-    if not isinstance(expected_sha256, str) or len(expected_sha256) != 64:
+    if (
+        not isinstance(expected_sha256, str)
+        or len(expected_sha256) != 64
+        or any(character not in "0123456789abcdef" for character in expected_sha256)
+    ):
         raise ValueError("Expected artifact digest is invalid.")
     offset = 0
     if payload[:len(_MAGIC)] != _MAGIC:
