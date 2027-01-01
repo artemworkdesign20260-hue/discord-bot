@@ -144,6 +144,27 @@ class ProviderResourceEvidenceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "timezone"):
             ProviderDestroyReceipt.from_mapping(item, expected=self.identity)
 
+    def test_timestamp_must_use_bounded_rfc3339_shape(self):
+        for observed_at in (
+            "2026-12-31 12:00:00+00:00",
+            "2026-12-31x12:00:00+00:00",
+            "2026-12-31T12:00:00." + ("1" * 100) + "+00:00",
+        ):
+            with self.subTest(observed_at=observed_at):
+                item = dict(self.receipt, observed_at=observed_at)
+                with self.assertRaisesRegex(ValueError, "observation time"):
+                    ProviderDestroyReceipt.from_mapping(item, expected=self.identity)
+
+    def test_timestamp_accepts_bounded_fraction_and_utc_z(self):
+        for observed_at in (
+            "2026-12-31T12:00:00.123456+00:00",
+            "2026-12-31T12:00:00Z",
+        ):
+            with self.subTest(observed_at=observed_at):
+                item = dict(self.receipt, observed_at=observed_at)
+                parsed = ProviderDestroyReceipt.from_mapping(item, expected=self.identity)
+                self.assertEqual(parsed.observed_at, observed_at)
+
     def test_identity_rejects_boolean_attempt_and_non_digest(self):
         value = self.identity.to_mapping()
         value["attempt_number"] = True
