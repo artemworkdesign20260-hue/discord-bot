@@ -75,7 +75,7 @@ class SandboxBrokerAuthRegistryMigrationTests(unittest.TestCase):
         ).read_text(encoding="utf-8")
         self.assertIn("has not been applied or configured anywhere", docs)
         self.assertIn("No HTTP routes, KMS-backed credential lifecycle", docs)
-        self.assertIn("not a deployable API", docs)
+        self.assertIn("not a public or production-ready API", docs)
     def test_auth_owner_is_nologin_and_migration_membership_is_revoked(self):
         self.assertIn("CREATE ROLE sandbox_broker_auth_owner NOLOGIN", self.sql)
         self.assertIn("ALTER ROLE sandbox_broker_auth_owner", self.sql)
