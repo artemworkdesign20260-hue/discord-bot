@@ -290,6 +290,47 @@ class SandboxBrokerCleanupPostgresTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(row["lease_token_hash"].strip(), token)
         self.assertIsNone(row["assigned_worker_id"])
 
+    async def test_outcome_rejects_each_mutated_current_assignment_identity_field(self):
+        job_id, artifact_sha256, token = await self.create_running_execution_job()
+        original = await self.connection.fetchrow(
+            """
+            SELECT tenant_id, artifact_sha256, assigned_worker_id,
+                   runner_image_digest, lease_deadline_at, worker_assigned_at
+            FROM public.sandbox_broker_jobs WHERE job_id = $1
+            """,
+            job_id,
+        )
+        changed_values = {
+            "tenant_id": "tenant-other-99",
+            "artifact_sha256": "f" * 64,
+            "assigned_worker_id": "worker-other-0003",
+            "runner_image_digest": "f" * 64,
+            "lease_deadline_at": original["lease_deadline_at"] - timedelta(seconds=1),
+            "worker_assigned_at": original["worker_assigned_at"] + timedelta(seconds=1),
+        }
+        for column, changed_value in changed_values.items():
+            with self.subTest(column=column):
+                await self.connection.execute(
+                    f"UPDATE public.sandbox_broker_jobs SET {column} = $2 WHERE job_id = $1",
+                    job_id,
+                    changed_value,
+                )
+                accepted = await self.record_outcome(
+                    self.connection, job_id, artifact_sha256, token
+                )
+                self.assertFalse(accepted)
+                row = await self.connection.fetchrow(
+                    "SELECT state, outcome_candidate FROM public.sandbox_broker_jobs WHERE job_id = $1",
+                    job_id,
+                )
+                self.assertEqual(row["state"], "RUNNING")
+                self.assertIsNone(row["outcome_candidate"])
+                await self.connection.execute(
+                    f"UPDATE public.sandbox_broker_jobs SET {column} = $2 WHERE job_id = $1",
+                    job_id,
+                    original[column],
+                )
+
     async def test_previous_attempt_assignment_cannot_record_current_outcome(self):
         job_id, artifact_sha256, token = await self.create_running_execution_job()
         await self.connection.execute(
