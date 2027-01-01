@@ -357,10 +357,12 @@ mutating the job; signed Worker receipt persistence is still not implemented.
    and permits only a one-way revocation transition. Rotation must add a new
    `key_id` and revoke
    the old identity; replacing key bytes under an existing identity is
-   rejected. The migration preflights that it runs as a database
-   superuser or a member of the dedicated receipt-owner role, because the
-   earlier registry migration intentionally removes its temporary owner-role
-   membership from the ordinary migration executor. Still required: operator
+   rejected. The migration preflights that it runs as a database superuser, as the dedicated
+   receipt-owner role itself, or with effective (`USAGE`) privileges inherited
+   from that role. Mere membership that only permits `SET ROLE` is not enough,
+   because this migration does not switch roles; the earlier registry
+   migration intentionally removes its temporary owner-role membership from
+   the ordinary migration executor. Still required: operator
    key provisioning/rotation procedures and independent review of the database
    migration. Never trust a key
    embedded in a receipt.
