@@ -105,7 +105,7 @@ class GitHubAtomicPublishTests(unittest.TestCase):
             build_github_tree_entries(".", {"main.py": "bad"})
 
     def test_rejects_root_format_controls_surrogates_and_oversized_paths(self):
-        for root in ("generated\\u202e/order_1_x", "generated/" + ("x" * 1024), "generated/\\ud800"):
+        for root in ("generated\u202e/order_1_x", "generated/" + ("x" * 1024), "generated/\ud800"):
             with self.subTest(root=repr(root)):
                 with self.assertRaises(ValueError):
                     build_github_tree_entries(root, {"main.py": "bad"})
