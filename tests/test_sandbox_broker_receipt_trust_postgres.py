@@ -1,3 +1,4 @@
+import asyncio
 import json
 import os
 import unittest
@@ -69,12 +70,15 @@ class SandboxBrokerReceiptTrustPostgresTests(unittest.IsolatedAsyncioTestCase):
             },
         ]
 
-    async def consume(self, entries):
-        return await self.connection.fetchval(
+    async def consume_on(self, connection, entries):
+        return await connection.fetchval(
             "SELECT public.sandbox_broker_consume_receipt_nonces($1::jsonb, $2::timestamptz)",
             json.dumps(entries, sort_keys=True, separators=(",", ":")),
             datetime.now(timezone.utc) + timedelta(minutes=5),
         )
+
+    async def consume(self, entries):
+        return await self.consume_on(self.connection, entries)
 
     async def test_migration_creates_active_key_lookup(self):
         key = await self.connection.fetchval(
@@ -83,7 +87,7 @@ class SandboxBrokerReceiptTrustPostgresTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(key, b"w" * 32)
 
-    async def test_revoked_and_not_yet_valid_keys_are_not_returned(self):
+    async def test_revoked_keys_are_not_returned(self):
         await self.connection.execute(
             """
             UPDATE public.sandbox_broker_receipt_keys
@@ -97,10 +101,40 @@ class SandboxBrokerReceiptTrustPostgresTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIsNone(key)
 
+    async def test_not_yet_valid_keys_are_not_returned(self):
+        await self.connection.execute(
+            """
+            UPDATE public.sandbox_broker_receipt_keys
+            SET not_before = clock_timestamp() + INTERVAL '1 hour'
+            WHERE purpose = 'worker-result'
+            """
+        )
+        key = await self.connection.fetchval(
+            "SELECT public.sandbox_broker_lookup_receipt_key($1, $2, $3)",
+            "worker-result", "worker-attempt-0002", "worker-key-01",
+        )
+        self.assertIsNone(key)
+
     async def test_two_receipts_are_consumed_once(self):
         entries = self.entries()
         self.assertIs(await self.consume(entries), True)
         self.assertIs(await self.consume(entries), False)
+        count = await self.connection.fetchval(
+            "SELECT count(*) FROM public.sandbox_broker_receipt_nonces"
+        )
+        self.assertEqual(count, 2)
+
+    async def test_concurrent_replay_attempts_allow_exactly_one_consumer(self):
+        other = await asyncpg.connect(DSN)
+        try:
+            entries = self.entries()
+            results = await asyncio.gather(
+                self.consume_on(self.connection, entries),
+                self.consume_on(other, entries),
+            )
+        finally:
+            await other.close()
+        self.assertEqual(sorted(results), [False, True])
         count = await self.connection.fetchval(
             "SELECT count(*) FROM public.sandbox_broker_receipt_nonces"
         )
