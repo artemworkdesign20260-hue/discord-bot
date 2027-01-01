@@ -75,6 +75,28 @@ class GitHubAtomicPublishTests(unittest.TestCase):
 
 
 
+    def test_rejects_case_collisions_and_casefolded_parent_conflicts(self):
+        for files in (
+            {"Readme.md": "one", "README.md": "two"},
+            {"Config.py": "file", "config.py/settings.json": "{}"},
+            {"config.py/settings.json": "{}", "CONFIG.PY": "file"},
+        ):
+            with self.subTest(files=files):
+                with self.assertRaises(ValueError):
+                    build_github_tree_entries("generated/order_1_x", files)
+
+    def test_rejects_unsafe_project_root_segments(self):
+        for root in (
+            "generated/CON",
+            "generated/trailing.",
+            "generated/trailing ",
+            "generated/stream:name",
+            "generated/cafe\u0301",
+        ):
+            with self.subTest(root=root):
+                with self.assertRaises(ValueError):
+                    build_github_tree_entries(root, {"main.py": "pass"})
+
     def test_rejects_file_directory_path_conflict(self):
         with self.assertRaisesRegex(ValueError, "Конфлікт файлу й каталогу"):
             build_github_tree_entries(
