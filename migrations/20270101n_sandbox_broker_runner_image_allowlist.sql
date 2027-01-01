@@ -32,7 +32,44 @@ BEGIN
 END;
 $preflight$;
 
+DO $allowlist_owner$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_catalog.pg_roles
+        WHERE rolname = 'sandbox_broker_runner_image_owner'
+    ) THEN
+        CREATE ROLE sandbox_broker_runner_image_owner NOLOGIN;
+    END IF;
+END;
+$allowlist_owner$;
+
+DO $allowlist_owner_preflight$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM pg_catalog.pg_roles
+        WHERE rolname = 'sandbox_broker_runner_image_owner'
+          AND (rolcanlogin OR rolsuper OR rolcreatedb OR rolcreaterole
+               OR rolbypassrls OR rolreplication)
+    ) THEN
+        RAISE EXCEPTION 'runner image allowlist owner role has unsafe attributes';
+    END IF;
+    IF EXISTS (
+        SELECT 1 FROM pg_catalog.pg_auth_members membership
+        WHERE membership.roleid = (
+            SELECT oid FROM pg_catalog.pg_roles
+            WHERE rolname = 'sandbox_broker_runner_image_owner'
+        ) OR membership.member = (
+            SELECT oid FROM pg_catalog.pg_roles
+            WHERE rolname = 'sandbox_broker_runner_image_owner'
+        )
+    ) THEN
+        RAISE EXCEPTION 'sandbox_broker_runner_image_owner must not participate in role memberships';
+    END IF;
+END;
+$allowlist_owner_preflight$;
+
 GRANT sandbox_broker_assignment_owner TO CURRENT_USER;
+GRANT sandbox_broker_runner_image_owner TO CURRENT_USER;
 
 CREATE TABLE IF NOT EXISTS public.sandbox_broker_runner_image_allowlist (
     platform TEXT NOT NULL CHECK (platform = 'Discord'),
@@ -45,7 +82,9 @@ CREATE TABLE IF NOT EXISTS public.sandbox_broker_runner_image_allowlist (
 );
 
 ALTER TABLE public.sandbox_broker_runner_image_allowlist
-    OWNER TO sandbox_broker_assignment_owner;
+    OWNER TO sandbox_broker_runner_image_owner;
+GRANT SELECT ON public.sandbox_broker_runner_image_allowlist
+    TO sandbox_broker_assignment_owner;
 
 COMMENT ON TABLE public.sandbox_broker_runner_image_allowlist IS
     'Operator-managed runner image admission list. A digest identifies bytes but does not prove isolation.';
@@ -57,8 +96,13 @@ SECURITY DEFINER
 SET search_path = pg_catalog
 AS $enforce_runner_image$
 BEGIN
-    IF NEW.assigned_worker_id IS DISTINCT FROM OLD.assigned_worker_id
-       AND NEW.assigned_worker_id IS NOT NULL THEN
+    IF NEW.assigned_worker_id IS NOT NULL
+       AND (
+           NEW.assigned_worker_id IS DISTINCT FROM OLD.assigned_worker_id
+           OR NEW.runner_image_digest IS DISTINCT FROM OLD.runner_image_digest
+           OR NEW.platform IS DISTINCT FROM OLD.platform
+           OR NEW.qa_profile IS DISTINCT FROM OLD.qa_profile
+       ) THEN
         IF NOT EXISTS (
             SELECT 1
             FROM public.sandbox_broker_runner_image_allowlist AS approved
@@ -87,10 +131,11 @@ REVOKE ALL ON FUNCTION public.sandbox_broker_enforce_runner_image_allowlist()
 DROP TRIGGER IF EXISTS sandbox_broker_runner_image_allowlist_guard
     ON public.sandbox_broker_jobs;
 CREATE TRIGGER sandbox_broker_runner_image_allowlist_guard
-BEFORE UPDATE OF assigned_worker_id, runner_image_digest
+BEFORE UPDATE
 ON public.sandbox_broker_jobs
 FOR EACH ROW
 EXECUTE FUNCTION public.sandbox_broker_enforce_runner_image_allowlist();
 
 REVOKE sandbox_broker_assignment_owner FROM CURRENT_USER;
+REVOKE sandbox_broker_runner_image_owner FROM CURRENT_USER;
 COMMIT;
