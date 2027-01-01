@@ -326,6 +326,36 @@ class SandboxBrokerCleanupPostgresTests(unittest.IsolatedAsyncioTestCase):
         finally:
             await other.close()
 
+    async def test_cleanup_finalization_rechecks_lease_expiry_after_row_lock_wait(self):
+        job_id, revision, token = await self.create_claimed_outcome_job()
+        other = await asyncpg.connect(DSN, database=self.database)
+        try:
+            async with self.connection.transaction():
+                await self.connection.execute(
+                    """
+                    UPDATE public.sandbox_broker_jobs
+                    SET cleanup_lease_expires_at = clock_timestamp() - interval '1 second'
+                    WHERE job_id = $1
+                    """,
+                    job_id,
+                )
+                finalize = asyncio.create_task(
+                    self.finish_cleanup(other, job_id, revision, token)
+                )
+                await self.wait_until_connection_is_lock_blocked(other)
+            self.assertFalse(await asyncio.wait_for(finalize, timeout=5))
+            state, manual_review = await self.connection.fetchrow(
+                """
+                SELECT state, cleanup_manual_review_required
+                FROM public.sandbox_broker_jobs WHERE job_id = $1
+                """,
+                job_id,
+            )
+            self.assertEqual(state, "CLEANUP_PENDING")
+            self.assertFalse(manual_review)
+        finally:
+            await other.close()
+
     async def test_duplicate_concurrent_cleanup_finalization_only_commits_once(self):
         job_id, revision, token = await self.create_claimed_outcome_job()
         other = await asyncpg.connect(DSN, database=self.database)
