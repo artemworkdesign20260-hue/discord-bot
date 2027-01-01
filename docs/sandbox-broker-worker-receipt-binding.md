@@ -7,12 +7,21 @@ are implemented and independently tested.
 
 ## Audit finding
 
-The current broker job schema and claim API carry a job ID, tenant ID, artifact
-digest, QA profile, attempt count, lease revision, and lease times. They do not
-assign or return a distinct worker identity. The current terminal result carries
-only job ID, status, artifact digest, profile, and boolean claims. It omits
-tenant, attempt, worker identity, lease revision, runner image identity, and
-receipt freshness/replay identity.
+The original broker job schema and claim API carry a job ID, tenant ID, artifact
+digest, QA profile, attempt count, lease revision, and lease times. The worker
+assignment slice adds `assigned_worker_id`, `assigned_attempt_count`,
+`runner_image_digest`, and `worker_assigned_at`, plus a supervisor-only
+`sandbox_broker_assign_worker` operation fenced by the live lease. The
+`PostgresBrokerSupervisor.assign_worker` adapter validates the assignment
+inputs and calls that operation. This is a separate post-claim step: claiming a
+job does not itself assign or launch a worker, and the caller must not launch
+anything unless the assignment call returns true. The assignment columns record
+the current attempt, not a durable history of every past attempt.
+
+The current terminal result still carries only job ID, status, artifact digest,
+profile, and boolean claims. It omits tenant, attempt, worker identity, lease
+revision, runner image identity, and receipt freshness/replay identity; the
+result envelope is not yet cryptographically bound to the persisted assignment.
 
 Consequently, a structurally valid result is not proof that the assigned worker
 ran the exact attempt. A boolean such as `worker_isolation_confirmed` or
@@ -102,9 +111,11 @@ fail-closed SQL behavior until this evidence path is implemented end-to-end.
 
 ## Implementation gates
 
-1. Add worker assignment identity to the dedicated broker schema and claim
-   contract; update the claim adapter and tests. Do not apply migrations to
-   Grox production Neon.
+1. The first worker-assignment slice is implemented by
+   `20270101k_sandbox_broker_worker_assignment.sql` and the fenced
+   `assign_worker` adapter. Before launch integration, add durable assignment
+   history and wire the supervisor lifecycle to call this operation; do not
+   apply migrations to Grox production Neon.
 2. Define the canonical receipt schema and bounded parser with adversarial
    tests for cross-tenant, cross-attempt, stale revision, wrong worker, wrong
    image, replay, duplicate JSON keys, malformed timestamps, and oversized input.
