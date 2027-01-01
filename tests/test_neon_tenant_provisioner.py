@@ -370,6 +370,65 @@ class NeonTenantProjectProvisionerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sleeps, [0.1])
         self.assertTrue(all(call[0] == "GET" for call in api.calls))
 
+    async def test_wait_for_operations_renews_lease_before_each_poll_round(self):
+        operation_id = "12345678-1234-4234-8234-123456789abc"
+        class OperationAPI:
+            def __init__(self):
+                self.statuses = ["running", "finished"]
+                self.calls = 0
+            async def __call__(self, method, url, *, headers, params, payload):
+                self.calls += 1
+                return 200, {"operation": {"id": operation_id, "status": self.statuses.pop(0)}}
+
+        api = OperationAPI()
+        lease_checks = []
+        async def live_lease():
+            lease_checks.append(True)
+            return True
+        async def fake_sleep(_seconds):
+            return None
+        result = await provisioner(api).wait_for_operations(
+            project_id="project-701",
+            operation_ids=[operation_id],
+            poll_interval_seconds=0.1,
+            sleep=fake_sleep,
+            ensure_live_lease=live_lease,
+        )
+        self.assertEqual(result, ("finished",))
+        self.assertEqual(api.calls, 2)
+        self.assertEqual(len(lease_checks), 2)
+
+    async def test_wait_for_operations_stops_before_poll_when_lease_is_lost(self):
+        operation_id = "12345678-1234-4234-8234-123456789abc"
+        fake = FakeNeonAPI()
+        async def lost_lease():
+            return False
+        with self.assertRaisesRegex(
+            NeonProvisioningReconciliationRequired, "lease was lost"
+        ):
+            await provisioner(fake).wait_for_operations(
+                project_id="project-701",
+                operation_ids=[operation_id],
+                ensure_live_lease=lost_lease,
+            )
+        self.assertEqual(fake.calls, [])
+
+    async def test_wait_for_operations_reconciles_if_lease_check_fails(self):
+        operation_id = "12345678-1234-4234-8234-123456789abc"
+        fake = FakeNeonAPI()
+        async def broken_lease_check():
+            raise RuntimeError("private database detail")
+        with self.assertRaisesRegex(
+            NeonProvisioningReconciliationRequired, "could not be verified"
+        ) as raised:
+            await provisioner(fake).wait_for_operations(
+                project_id="project-701",
+                operation_ids=[operation_id],
+                ensure_live_lease=broken_lease_check,
+            )
+        self.assertNotIn("private database detail", str(raised.exception))
+        self.assertEqual(fake.calls, [])
+
     async def test_wait_for_operations_rejects_failed_and_unknown_statuses(self):
         operation_id = "12345678-1234-4234-8234-123456789abc"
         for status in ("failed", "mystery"):
