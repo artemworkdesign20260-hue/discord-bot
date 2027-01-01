@@ -273,5 +273,99 @@ GRANT EXECUTE ON FUNCTION public.sandbox_broker_finish_cleanup(
     TEXT, TEXT, TEXT, BIGINT, BOOLEAN, TEXT
 ) TO sandbox_broker_supervisor;
 
+-- CREATE OR REPLACE preserves pre-existing function ACLs. Strip legacy
+-- grantees and grant options so only the dedicated supervisor can execute.
+DO $acl_hardening$
+DECLARE
+    function_record RECORD;
+    grantee_record RECORD;
+BEGIN
+    IF (
+        SELECT count(*)
+        FROM pg_catalog.pg_proc procedure
+        JOIN pg_catalog.pg_namespace namespace
+          ON namespace.oid = procedure.pronamespace
+        WHERE namespace.nspname = 'public'
+          AND (
+              (procedure.proname = 'sandbox_broker_record_outcome'
+               AND pg_catalog.oidvectortypes(procedure.proargtypes)
+                   = 'text, text, text, bigint, text, text, boolean, boolean, boolean')
+              OR
+              (procedure.proname = 'sandbox_broker_finish_cleanup'
+               AND pg_catalog.oidvectortypes(procedure.proargtypes)
+                   = 'text, text, text, bigint, boolean, text')
+          )
+    ) <> 2 THEN
+        RAISE EXCEPTION
+            'expected exactly two dedicated broker outcome functions before ACL hardening';
+    END IF;
+
+    FOR function_record IN
+        SELECT
+            procedure.oid,
+            procedure.proname,
+            pg_catalog.oidvectortypes(procedure.proargtypes) AS identity_arguments,
+            procedure.proowner,
+            supervisor.oid AS supervisor_oid
+        FROM pg_catalog.pg_proc procedure
+        JOIN pg_catalog.pg_namespace namespace
+          ON namespace.oid = procedure.pronamespace
+        JOIN pg_catalog.pg_roles supervisor
+          ON supervisor.rolname = 'sandbox_broker_supervisor'
+        WHERE namespace.nspname = 'public'
+          AND (
+              (procedure.proname = 'sandbox_broker_record_outcome'
+               AND pg_catalog.oidvectortypes(procedure.proargtypes)
+                   = 'text, text, text, bigint, text, text, boolean, boolean, boolean')
+              OR
+              (procedure.proname = 'sandbox_broker_finish_cleanup'
+               AND pg_catalog.oidvectortypes(procedure.proargtypes)
+                   = 'text, text, text, bigint, boolean, text')
+          )
+    LOOP
+        EXECUTE pg_catalog.format(
+            'REVOKE ALL ON FUNCTION public.%I(%s) FROM PUBLIC',
+            function_record.proname,
+            function_record.identity_arguments
+        );
+
+        FOR grantee_record IN
+            SELECT DISTINCT role.rolname
+            FROM pg_catalog.pg_proc procedure
+            CROSS JOIN LATERAL pg_catalog.aclexplode(
+                COALESCE(
+                    procedure.proacl,
+                    pg_catalog.acldefault('f', procedure.proowner)
+                )
+            ) privilege
+            JOIN pg_catalog.pg_roles role ON role.oid = privilege.grantee
+            WHERE procedure.oid = function_record.oid
+              AND privilege.grantee NOT IN (
+                  function_record.proowner,
+                  function_record.supervisor_oid
+              )
+        LOOP
+            EXECUTE pg_catalog.format(
+                'REVOKE ALL ON FUNCTION public.%I(%s) FROM %I',
+                function_record.proname,
+                function_record.identity_arguments,
+                grantee_record.rolname
+            );
+        END LOOP;
+
+        EXECUTE pg_catalog.format(
+            'REVOKE GRANT OPTION FOR EXECUTE ON FUNCTION public.%I(%s) FROM sandbox_broker_supervisor CASCADE',
+            function_record.proname,
+            function_record.identity_arguments
+        );
+        EXECUTE pg_catalog.format(
+            'GRANT EXECUTE ON FUNCTION public.%I(%s) TO sandbox_broker_supervisor',
+            function_record.proname,
+            function_record.identity_arguments
+        );
+    END LOOP;
+END;
+$acl_hardening$;
+
 REVOKE sandbox_broker_cleanup_owner FROM CURRENT_USER;
 COMMIT;
