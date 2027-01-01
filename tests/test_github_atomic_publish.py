@@ -113,7 +113,7 @@ class GitHubAtomicPublishTests(unittest.TestCase):
     def test_enforces_full_path_length_including_project_root(self):
         root = "generated/" + ("x" * 500)
         with self.assertRaisesRegex(ValueError, "Шлях файлу"):
-            build_github_tree_entries(root, {"y" * 510 + ".py": "ok"})
+            build_github_tree_entries(root, {"y" * 511 + ".py": "ok"})
 
     def test_rejects_windows_separator_in_project_root(self):
         with self.assertRaises(ValueError):
