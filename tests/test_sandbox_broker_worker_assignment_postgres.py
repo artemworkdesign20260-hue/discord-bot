@@ -236,17 +236,25 @@ class SandboxBrokerWorkerAssignmentPostgresTests(unittest.IsolatedAsyncioTestCas
             job_id, self.supervisor_id, self.token_hash, 7, 1,
             self.tenant_id, self.artifact_sha256, worker_id, self.image_digest,
         )
-        self.assertIs(
-            await self.connection.fetchval(
-                """
-                SELECT public.sandbox_broker_worker_launch_is_authorized(
-                    $1, $2, $3, $4, $5, $6, $7, $8, $9
+        await self.connection.execute("SET ROLE sandbox_broker_supervisor")
+        try:
+            self.assertIs(
+                await self.connection.fetchval(
+                    """
+                    SELECT public.sandbox_broker_worker_launch_is_authorized(
+                        $1, $2, $3, $4, $5, $6, $7, $8, $9
+                    )
+                    """,
+                    *args,
+                ),
+                True,
+            )
+            with self.assertRaises(asyncpg.InsufficientPrivilegeError):
+                await self.connection.fetch(
+                    "SELECT * FROM public.sandbox_broker_runner_image_allowlist"
                 )
-                """,
-                *args,
-            ),
-            True,
-        )
+        finally:
+            await self.connection.execute("RESET ROLE")
         await self.connection.execute(
             """
             UPDATE public.sandbox_broker_runner_image_allowlist
@@ -257,17 +265,21 @@ class SandboxBrokerWorkerAssignmentPostgresTests(unittest.IsolatedAsyncioTestCas
             """,
             self.image_digest,
         )
-        self.assertIs(
-            await self.connection.fetchval(
-                """
-                SELECT public.sandbox_broker_worker_launch_is_authorized(
-                    $1, $2, $3, $4, $5, $6, $7, $8, $9
-                )
-                """,
-                *args,
-            ),
-            False,
-        )
+        await self.connection.execute("SET ROLE sandbox_broker_supervisor")
+        try:
+            self.assertIs(
+                await self.connection.fetchval(
+                    """
+                    SELECT public.sandbox_broker_worker_launch_is_authorized(
+                        $1, $2, $3, $4, $5, $6, $7, $8, $9
+                    )
+                    """,
+                    *args,
+                ),
+                False,
+            )
+        finally:
+            await self.connection.execute("RESET ROLE")
 
     async def test_worker_identity_cannot_be_reused_across_jobs(self):
         first_job = await self.create_job()
