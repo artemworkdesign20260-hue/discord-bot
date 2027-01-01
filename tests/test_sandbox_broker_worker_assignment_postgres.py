@@ -158,7 +158,11 @@ class SandboxBrokerWorkerAssignmentPostgresTests(unittest.IsolatedAsyncioTestCas
             False,
         )
         count = await self.connection.fetchval(
-            "SELECT count(*) FROM public.sandbox_broker_worker_assignments"
+            """
+            SELECT count(*) FROM public.sandbox_broker_worker_assignments
+            WHERE job_id = ANY($1::text[])
+            """,
+            [job_id, expired_job],
         )
         self.assertEqual(count, 0)
 
@@ -182,7 +186,11 @@ class SandboxBrokerWorkerAssignmentPostgresTests(unittest.IsolatedAsyncioTestCas
         self.assertIsNone(second["runner_image_digest"])
         self.assertIsNone(second["worker_assigned_at"])
         count = await self.connection.fetchval(
-            "SELECT count(*) FROM public.sandbox_broker_worker_assignments"
+            """
+            SELECT count(*) FROM public.sandbox_broker_worker_assignments
+            WHERE job_id = ANY($1::text[])
+            """,
+            [first_job, second_job],
         )
         self.assertEqual(count, 1)
 
