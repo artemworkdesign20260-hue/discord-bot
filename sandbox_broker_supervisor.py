@@ -10,7 +10,6 @@ import re
 import secrets
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from datetime import datetime
 from typing import Protocol
 
 _JOB_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{2,127}$")
@@ -26,6 +25,7 @@ class SupervisorDatabasePool(Protocol):
 
 @dataclass(frozen=True, slots=True)
 class BrokerLease:
+    supervisor_id: str
     job_id: str
     tenant_id: str
     artifact_ref: str
@@ -63,7 +63,11 @@ class PostgresBrokerSupervisor:
         token = self._token_factory(32)
         if not isinstance(token, str) or len(token) < 32:
             raise RuntimeError("Broker lease token generator returned invalid material.")
-        token_hash = hashlib.sha256(token.encode("ascii")).hexdigest()
+        try:
+            token_bytes = token.encode("ascii")
+        except UnicodeEncodeError as exc:
+            raise RuntimeError("Broker lease token generator returned invalid material.") from exc
+        token_hash = hashlib.sha256(token_bytes).hexdigest()
         row = await self._pool.fetchval(
             "SELECT public.sandbox_broker_claim_job($1, $2, $3)",
             self._supervisor_id,
@@ -96,6 +100,7 @@ class PostgresBrokerSupervisor:
         ):
             raise RuntimeError("Broker claim function returned an invalid record.")
         return BrokerLease(
+            supervisor_id=self._supervisor_id,
             job_id=row["job_id"],
             tenant_id=row["tenant_id"],
             artifact_ref=row["artifact_ref"],
@@ -112,9 +117,19 @@ class PostgresBrokerSupervisor:
     async def heartbeat(self, lease: BrokerLease) -> bool:
         if not isinstance(lease, BrokerLease):
             raise ValueError("Broker lease is invalid.")
-        if not _JOB_ID.fullmatch(lease.job_id):
+        if (
+            lease.supervisor_id != self._supervisor_id
+            or not isinstance(lease.job_id, str)
+            or not _JOB_ID.fullmatch(lease.job_id)
+            or not isinstance(lease._lease_token, str)
+            or len(lease._lease_token) < 32
+        ):
             raise ValueError("Broker lease identity is invalid.")
-        token_hash = hashlib.sha256(lease._lease_token.encode("ascii")).hexdigest()
+        try:
+            token_bytes = lease._lease_token.encode("ascii")
+        except UnicodeEncodeError as exc:
+            raise ValueError("Broker lease identity is invalid.") from exc
+        token_hash = hashlib.sha256(token_bytes).hexdigest()
         result = await self._pool.fetchval(
             "SELECT public.sandbox_broker_heartbeat_job($1, $2, $3, $4, $5)",
             lease.job_id,
