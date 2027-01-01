@@ -39,7 +39,7 @@ SECURITY INVOKER
 SET search_path = pg_catalog
 AS $guard_receipt_key$
 BEGIN
-    IF TG_OP = 'DELETE' THEN
+    IF TG_OP IN ('DELETE', 'TRUNCATE') THEN
         RAISE EXCEPTION 'trusted receipt key records are append-only'
             USING ERRCODE = '55000';
     END IF;
@@ -77,6 +77,11 @@ REVOKE ALL ON FUNCTION public.sandbox_broker_guard_receipt_key_mutation()
 CREATE TRIGGER sandbox_broker_receipt_keys_immutable
 BEFORE UPDATE OR DELETE ON public.sandbox_broker_receipt_keys
 FOR EACH ROW
+EXECUTE FUNCTION public.sandbox_broker_guard_receipt_key_mutation();
+
+CREATE TRIGGER sandbox_broker_receipt_keys_no_truncate
+BEFORE TRUNCATE ON public.sandbox_broker_receipt_keys
+FOR EACH STATEMENT
 EXECUTE FUNCTION public.sandbox_broker_guard_receipt_key_mutation();
 
 COMMIT;
