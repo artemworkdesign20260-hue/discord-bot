@@ -22,6 +22,12 @@ A dedicated-database migration, `20270101i_sandbox_broker_auth_registry.sql`, no
 
 These are authentication primitives and unit tests only. The new SQL migration defines a credential-registry and durable-nonce schema contract for a dedicated broker database, but it has not been applied or configured anywhere. No HTTP routes, KMS-backed credential lifecycle, provisioned broker database, or runtime service are implemented by this change. Do not expose the SQL functions or treat this module alone as a deployable API. Before deployment, add an HTTP adapter that verifies the raw body before parsing, enforces TLS and request limits, binds the canonical path consistently, uses durable atomic nonce consumption, and has cross-tenant, key-rotation, revocation, concurrency, and failure-injection integration tests.
 
+## PostgreSQL/KMS authentication adapters (implemented, not wired to live services)
+
+`sandbox_broker_postgres.py` now supplies the database/KMS callbacks expected by the HTTP app factory. Credential lookup calls only the SECURITY DEFINER registry function, validates the returned tenant/ciphertext/key reference/version, and decrypts through an injected KMS interface. The decrypt call includes an authenticated encryption context binding purpose, key ID, tenant ID, and credential version; the KMS implementation must cryptographically enforce that context. Durable nonce consumption calls the atomic SECURITY DEFINER function and requires a strict boolean result. Database and KMS errors propagate only to the authentication primitive, which maps dependency failures to a generic fail-closed response.
+
+Unit tests use fake database and KMS implementations. No live asyncpg pool, KMS key, encryption implementation, credential enrollment, rotation/revocation workflow, or broker deployment is configured. The adapter does not prove that a KMS provider enforces encryption context; that requires provider-specific integration tests and a reviewed key policy. The database pool must connect only to the separately provisioned broker database.
+
 ## Private HTTP adapter (implemented, not deployed)
 The adapter's enqueue callback follows the dedicated database function contract: `{job_id, state, artifact_sha256}`. A newly inserted job returns `state=QUEUED` with HTTP 202; an idempotency replay returns `state=EXISTING` with HTTP 200. Job IDs and artifact digests are validated before a response is emitted. Duplicate authentication headers and duplicate JSON object keys are rejected to avoid ambiguous request interpretation.
 
