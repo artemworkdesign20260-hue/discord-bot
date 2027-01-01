@@ -227,6 +227,48 @@ class SandboxBrokerWorkerAssignmentPostgresTests(unittest.IsolatedAsyncioTestCas
         )
         self.assertEqual([row["assigned_worker_id"] for row in rows], [None, None])
 
+    async def test_launch_authorization_rejects_image_revoked_after_assignment(self):
+        job_id = await self.create_job()
+        worker_id = "worker-" + secrets.token_hex(8)
+        self.assertIs(await self.assign(job_id, worker_id), True)
+
+        args = (
+            job_id, self.supervisor_id, self.token_hash, 7, 1,
+            self.tenant_id, self.artifact_sha256, worker_id, self.image_digest,
+        )
+        self.assertIs(
+            await self.connection.fetchval(
+                """
+                SELECT public.sandbox_broker_worker_launch_is_authorized(
+                    $1, $2, $3, $4, $5, $6, $7, $8, $9
+                )
+                """,
+                *args,
+            ),
+            True,
+        )
+        await self.connection.execute(
+            """
+            UPDATE public.sandbox_broker_runner_image_allowlist
+            SET revoked_at = clock_timestamp()
+            WHERE platform = 'Discord'
+              AND qa_profile = 'discord-offline-v1'
+              AND image_digest = $1
+            """,
+            self.image_digest,
+        )
+        self.assertIs(
+            await self.connection.fetchval(
+                """
+                SELECT public.sandbox_broker_worker_launch_is_authorized(
+                    $1, $2, $3, $4, $5, $6, $7, $8, $9
+                )
+                """,
+                *args,
+            ),
+            False,
+        )
+
     async def test_worker_identity_cannot_be_reused_across_jobs(self):
         first_job = await self.create_job()
         second_job = await self.create_job()
