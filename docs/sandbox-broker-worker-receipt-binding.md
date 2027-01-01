@@ -107,11 +107,19 @@ windows, and revocation, and `PostgresReceiptTrustAdapters` performs lookup
 through a SECURITY DEFINER function. The migration deliberately provides no
 runtime key-write path: provisioning and revocation are operator-controlled.
 The verifier never trusts a public key supplied by a receipt.
-A separate provider-signed receipt binds the same assignment and worker ID,
-asserts an isolation-attestation digest, and records `cleanup_status=DELETED`.
-The provider signature authenticates the provider's statement; it does not
-independently prove that a provider API was queried or that the attestation
-format is sound.
+A separate provider-signed receipt binds the job/tenant/attempt/lease,
+artifact/profile/image fields and worker ID, asserts an isolation-attestation
+digest, and records `cleanup_status=DELETED`. Its current schema contains a
+provider issuer and resource ID, but it does not bind an expected provider
+identity, provider account scope, resource type, or provider create-operation
+ID from a persisted assignment. The persisted Worker assignment schema also
+does not yet carry those provider lifecycle fields. Consequently, the current
+receipt verifier cannot prove that the deleted resource is the exact resource
+created for this attempt; a valid signature from any active trusted
+`provider-cleanup` issuer is not sufficient to establish that missing
+assignment-to-resource relationship. The provider signature authenticates the
+provider's statement; it does not independently prove that a provider API was
+queried or that the attestation format is sound.
 
 Canonicalization is deterministic JSON: UTF-8, sorted keys, compact separators,
 no NaN/Infinity, exact field allowlists, and a 16 KiB parser limit. The bounded
@@ -153,11 +161,19 @@ request cleanup through a trusted provider adapter and verify authoritative
 read-after-write absence for the exact provider, account scope, resource ID,
 create operation, job, tenant, attempt, and artifact digest.
 
-Persist a separately authenticated provider cleanup receipt. A boolean from
-the worker, Supervisor, database caller, or an unauthenticated callback is not
-cleanup evidence. If provider state is unknown, the job remains quarantined /
-NEEDS_RECONCILIATION and cannot become PASSED. Preserve the existing
-fail-closed SQL behavior until this evidence path is implemented end-to-end.
+Persist a separately authenticated provider cleanup receipt. Before
+accepting it, bind the expected provider identity, account scope, resource type,
+exact resource ID, and create-operation ID to a durable per-attempt resource
+record. The provider receipt must repeat those exact identifiers, and the
+Supervisor must independently perform read-after-write absence checks against
+that same provider account and resource lifecycle. The current receipt payload
+and assignment record do not yet contain this complete binding, so the existing
+receipt verifier must not be used to authorize cleanup finalization or PASS.
+A boolean from the worker, Supervisor, database caller, or an unauthenticated
+callback is not cleanup evidence. If provider state is unknown, the job remains
+quarantined / NEEDS_RECONCILIATION and cannot become PASSED. Preserve the
+existing fail-closed SQL behavior until this evidence path is implemented
+end-to-end.
 
 ## Lifecycle concurrency test coverage and remaining gap
 
@@ -214,11 +230,15 @@ functions.
    atomically through narrowly scoped SECURITY DEFINER functions. The current
    nonce function stores replay identities only; it does not persist the signed
    payload or create a PASSED outcome.
-5. The verifier supports a separately provider-signed cleanup receipt bound
-   to the same assignment and Worker identity. Still required: bind the provider
-   account scope into the persisted assignment, implement the provider adapter,
-   independently query resource state, and persist cleanup evidence tied to
-   the exact account scope and resource lifecycle.
+5. The verifier supports a separately provider-signed cleanup receipt
+   bound to the job/tenant/attempt/lease, artifact/profile/image fields and
+   Worker identity. This is not yet sufficient to authorize cleanup: the
+   persisted assignment and receipt schema still need an expected provider
+   identity, provider account scope, resource type, exact resource ID, and
+   provider create-operation ID. Persist those fields in a per-attempt resource
+   lifecycle record, require exact equality in the provider receipt, implement
+   the provider adapter, independently query resource state in that account,
+   and persist the verified cleanup evidence.
 6. Wire a real isolated worker lifecycle with resource limits, network policy,
    process supervision, logs, cancellation, timeout enforcement, and verified
    destruction.
