@@ -78,19 +78,19 @@ class SandboxBrokerCleanupMigrationTests(unittest.TestCase):
 
     def test_expired_cleanup_quarantine_is_bounded_and_skips_locked_rows(self):
         claim = self.sql.split("AS $claim_cleanup$", 2)[1].split("$claim_cleanup$;", 2)[0]
-        quarantine = claim.split("SELECT job_id", 1)[0]
+        quarantine = claim.split("-- Jobs that exhausted attempts", 1)[0]
         self.assertIn("LIMIT 100", quarantine)
         self.assertIn("FOR UPDATE SKIP LOCKED", quarantine)
         self.assertIn("ORDER BY cleanup_lease_expires_at ASC, job_id ASC", quarantine)
 
     def test_expired_cleanup_lease_is_quarantined_not_reclaimed(self):
         claim = self.sql.split("AS $claim_cleanup$", 2)[1].split("$claim_cleanup$;", 2)[0]
-        quarantine = claim.split("SELECT job_id", 1)[0]
+        quarantine = claim.split("-- Jobs that exhausted attempts", 1)[0]
         self.assertIn("state = 'NEEDS_RECONCILIATION'", quarantine)
         self.assertIn("cleanup_lease_owner IS NOT NULL", quarantine)
         self.assertIn("cleanup_lease_expires_at <= clock_timestamp()", quarantine)
         self.assertIn("cleanup_manual_review_required = TRUE", quarantine)
-        selection = claim.split("SELECT job_id", 1)[1]
+        selection = claim.split("SELECT job_id\n    INTO selected_job", 1)[1]
         self.assertIn("cleanup_lease_owner IS NULL", selection)
         self.assertIn("cleanup_lease_expires_at IS NULL", selection)
         self.assertNotIn("cleanup_lease_expires_at <= clock_timestamp()", selection)
