@@ -310,6 +310,41 @@ class SandboxBrokerCleanupPostgresTests(unittest.IsolatedAsyncioTestCase):
             revision,
         )
 
+    async def test_concurrent_new_attempt_fences_stale_outcome_after_row_lock(self):
+        job_id, artifact_sha256, token = await self.create_running_execution_job()
+        other = await asyncpg.connect(DSN, database=self.database)
+        try:
+            async with self.connection.transaction():
+                await self.connection.execute(
+                    """
+                    UPDATE public.sandbox_broker_jobs
+                    SET attempt_count = 2, revision = 2
+                    WHERE job_id = $1
+                    """,
+                    job_id,
+                )
+                stale_outcome = asyncio.create_task(
+                    self.record_outcome(other, job_id, artifact_sha256, token)
+                )
+                await self.wait_until_connection_is_lock_blocked(other)
+
+            self.assertFalse(await asyncio.wait_for(stale_outcome, timeout=5))
+            row = await self.connection.fetchrow(
+                """
+                SELECT state, revision, attempt_count, assigned_attempt_count,
+                       outcome_candidate
+                FROM public.sandbox_broker_jobs WHERE job_id = $1
+                """,
+                job_id,
+            )
+            self.assertEqual(row["state"], "RUNNING")
+            self.assertEqual(row["revision"], 2)
+            self.assertEqual(row["attempt_count"], 2)
+            self.assertEqual(row["assigned_attempt_count"], 1)
+            self.assertIsNone(row["outcome_candidate"])
+        finally:
+            await other.close()
+
     async def test_expired_execution_lease_cannot_record_outcome(self):
         job_id, artifact_sha256, token = await self.create_running_execution_job()
         await self.connection.execute(
