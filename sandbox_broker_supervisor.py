@@ -117,14 +117,28 @@ class PostgresBrokerSupervisor:
     async def heartbeat(self, lease: BrokerLease) -> bool:
         if not isinstance(lease, BrokerLease):
             raise ValueError("Broker lease is invalid.")
+        digest = lease.artifact_sha256
         if (
             lease.supervisor_id != self._supervisor_id
             or not isinstance(lease.job_id, str)
             or not _JOB_ID.fullmatch(lease.job_id)
+            or not isinstance(lease.tenant_id, str)
+            or not _TENANT_ID.fullmatch(lease.tenant_id)
+            or not isinstance(digest, str)
+            or not _SHA256.fullmatch(digest)
+            or lease.artifact_ref != "sha256:" + digest
+            or lease.platform != "Discord"
+            or lease.qa_profile != "discord-offline-v1"
+            or type(lease.attempt_count) is not int
+            or lease.attempt_count < 1
+            or type(lease.revision) is not int
+            or lease.revision < 1
+            or lease.deadline_at is None
+            or lease.lease_expires_at is None
             or not isinstance(lease._lease_token, str)
             or len(lease._lease_token) < 32
         ):
-            raise ValueError("Broker lease identity is invalid.")
+            raise ValueError("Broker lease identity or shape is invalid.")
         try:
             token_bytes = lease._lease_token.encode("ascii")
         except UnicodeEncodeError as exc:
