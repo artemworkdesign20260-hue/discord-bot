@@ -117,9 +117,15 @@ does not yet carry those provider lifecycle fields. Consequently, the current
 receipt verifier cannot prove that the deleted resource is the exact resource
 created for this attempt; a valid signature from any active trusted
 `provider-cleanup` issuer is not sufficient to establish that missing
-assignment-to-resource relationship. The provider signature authenticates the
-provider's statement; it does not independently prove that a provider API was
-queried or that the attestation format is sound.
+assignment-to-resource relationship. The separate `provider_resource_evidence.py` structural validator models
+provider, account scope, normalized resource type, exact resource ID, create
+operation, job, tenant, attempt, and artifact digest, and requires exact equality
+between an expected identity and a destroy receipt. Resource types are
+normalized adapter-defined slugs (for example, `service`); adapters must map
+provider-native types to this stable vocabulary. This validator is not durable
+storage and does not authenticate a provider response or prove that a provider
+API was queried. The provider signature authenticates the provider's statement;
+it does not independently prove that the attestation format is sound.
 
 Canonicalization is deterministic JSON: UTF-8, sorted keys, compact separators,
 no NaN/Infinity, exact field allowlists, and a 16 KiB parser limit. The bounded
@@ -233,8 +239,8 @@ functions.
 5. The verifier supports a separately provider-signed cleanup receipt
    bound to the job/tenant/attempt/lease, artifact/profile/image fields and
    Worker identity. This is not yet sufficient to authorize cleanup: the
-   persisted assignment and receipt schema still need an expected provider
-   identity, provider account scope, resource type, exact resource ID, and
+   persisted assignment and signed receipt schema still need an expected provider
+   identity, provider account scope, normalized resource type, exact resource ID, and
    provider create-operation ID. Persist those fields in a per-attempt resource
    lifecycle record, require exact equality in the provider receipt, implement
    the provider adapter, independently query resource state in that account,
