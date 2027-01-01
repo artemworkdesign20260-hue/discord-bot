@@ -93,7 +93,14 @@ class WorkerAssignment:
 
 @dataclass(frozen=True, slots=True)
 class VerifiedWorkerReceipt:
-    """A verified result claim; not by itself authorization to publish."""
+    """A cryptographically verified claim pair; not authoritative cleanup or publish authorization.
+
+    ``status == "PASSED"`` reflects the Worker-signed test claim only. The
+    provider receipt is currently an authenticated provider statement, not a
+    verified read-after-delete observation bound to a persisted resource.
+    Callers must never treat this object as proof of resource absence or as a
+    final broker outcome.
+    """
 
     assignment: WorkerAssignment
     status: str
@@ -231,12 +238,15 @@ async def verify_worker_and_cleanup_receipts(
     replay_store: ReceiptReplayStore,
     now: int | None = None,
 ) -> VerifiedWorkerReceipt:
-    """Verify two independent signatures, exact assignment binding, and atomic replay.
+    """Verify signatures, assignment fields, and atomic replay for two claims.
 
-    Worker signs the execution result. The infrastructure provider separately
-    signs deletion of the exact resource. A Worker boolean cannot stand in for
-    provider cleanup evidence. Both receipt IDs are consumed atomically only
-    after every structural, binding, time, and signature check succeeds.
+    The Worker signs its execution result. The provider separately signs a
+    cleanup-status assertion. This function does not authenticate a provider
+    API read, bind the provider issuer/resource to a persisted per-attempt
+    resource record, or prove authoritative resource absence. Its returned
+    ``PASSED`` status is only the Worker claim, never a final broker outcome
+    or publication authorization. Both receipt IDs are consumed atomically
+    only after structural, assignment-field, time, and signature checks pass.
     """
     if not isinstance(assignment, WorkerAssignment):
         raise ReceiptVerificationError("Worker assignment is invalid.")
