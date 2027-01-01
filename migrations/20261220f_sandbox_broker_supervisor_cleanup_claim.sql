@@ -385,9 +385,9 @@ GRANT EXECUTE ON FUNCTION public.sandbox_broker_heartbeat_cleanup(
 ) TO sandbox_broker_supervisor;
 
 
--- Release a supervisor lease only when the caller proves ownership with the
--- one-time token and current cleanup revision. This schedules another attempt;
--- it does not mark the provider resource absent or release tenant quota.
+-- Retry scheduling is intentionally disabled until authenticated provider
+-- reconciliation evidence is bound to the exact resource and attempt. This
+-- function currently fails closed and never releases the lease or quota.
 CREATE OR REPLACE FUNCTION public.sandbox_broker_schedule_cleanup_retry(
     p_job_id TEXT,
     p_supervisor_id TEXT,
