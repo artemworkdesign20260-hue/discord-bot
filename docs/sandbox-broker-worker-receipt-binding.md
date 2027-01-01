@@ -25,18 +25,20 @@ function updates the current job row and inserts this history record in the
 same transaction. Its SECURITY DEFINER owner receives INSERT only on the
 history table, not UPDATE or DELETE. This is still metadata only: claiming a
 job does not itself assign or launch a worker, and no supervisor lifecycle
-currently launches a process from the recorded assignment. The follow-on runner-image admission migration adds an operator-managed
-allowlist scoped to platform, QA profile, and exact SHA-256 digest. A database
+currently launches a process from the recorded assignment. The follow-on
+runner-image admission migration adds an operator-managed allowlist scoped to
+platform, QA profile, and exact SHA-256 digest. A database
 trigger rejects assignment of unknown or revoked images and rejects changes to
 the assigned worker/image/platform/profile identity unless the new image is
 approved. The allowlist has a separate NOLOGIN owner role; API, Worker, and
 Supervisor runtime roles have no direct read or write access. Approval and
 revocation remain operator-controlled database administration operations; no
 runtime provisioning or image-pull path exists yet. The digest is an admission
-identity, not proof that the image is safe or isolated. A the Supervisor adapter now exposes a launch-authorization gate that rechecks
-the exact assignment, live lease, and current revocation state immediately
-before a future Worker may start. This is still only an authorization check;
-there is no runtime launcher wired to invoke it yet.
+identity, not proof that the image is safe or isolated. The Supervisor adapter
+now exposes a launch-authorization gate that rechecks the exact assignment,
+live lease, and current revocation state immediately before a future Worker
+may start. This is still only an authorization check; no runtime launcher is
+wired to invoke it yet.
 
 The legacy terminal result still carries only job ID, status, artifact digest,
 profile, and boolean claims. It is not accepted as authenticated evidence.
@@ -92,9 +94,10 @@ format and provider-side verification remain unimplemented.
 The verifier uses Ed25519 via the pinned `cryptography` dependency so the
 Supervisor can verify with a trusted public key without giving the worker a
 shared signing secret. The current key registry binds each key to a purpose,
-issuer, key ID, validity window, and revocation state; it does not yet encode
-an approved QA-profile or runner-image allowlist. That policy must be enforced
-by a separately reviewed supervisor/image admission layer. The dedicated-broker migration now defines
+issuer, key ID, validity window, and revocation state. It does not itself
+enforce QA-profile or runner-image admission; the dedicated-broker image
+allowlist and launch-authorization function enforce the current Discord QA
+image policy separately. The dedicated-broker migration now defines
 `sandbox_broker_receipt_keys` with purpose/issuer/key binding, validity
 windows, and revocation, and `PostgresReceiptTrustAdapters` performs lookup
 through a SECURITY DEFINER function. The migration deliberately provides no
@@ -119,8 +122,8 @@ A receipt is eligible to become an outcome candidate only if all checks pass:
 
 1. The signing key ID resolves through a trusted, active worker-key registry;
    the registry binds purpose, issuer, key ID, validity, and revocation. The
-   receipt issuer must equal the assigned worker ID. The registry does not yet
-   enforce a permitted QA-profile or runner-image allowlist.
+   receipt issuer must equal the assigned worker ID. The key registry does not
+   enforce image policy; the separate database allowlist and launch gate do.
 2. The signature verifies over the canonical receipt bytes.
 3. Job, tenant, attempt, worker, lease revision, artifact digest, QA profile,
    and runner image digest exactly match the persisted assignment.
@@ -162,10 +165,10 @@ fail-closed SQL behavior until this evidence path is implemented end-to-end.
    `PostgresBrokerSupervisor.assign_worker` adapter. PostgreSQL CI exercises
    assignment, history, unknown/revoked-image rejection, and runtime-role
    access boundaries. Still required: provision the separate broker database,
-   define and securely operate the approved image inventory, invoke the launch-authorization gate immediately before launch, and wire a
-   supervisor lifecycle that binds assignment, authorization, runtime start,
-   and cancellation into one fenced workflow. Never apply these migrations to Grox
-   production Neon.
+   define and securely operate the approved image inventory, and wire a
+   supervisor lifecycle that binds assignment, launch authorization, runtime
+   start, and cancellation into one fenced workflow. Never apply these
+   migrations to Grox production Neon.
 2. The v1 canonical Worker/provider receipt schema, bounded duplicate-safe JSON
    parser, Ed25519 signature checks, exact assignment binding, and atomic replay
    interface are implemented in `sandbox_worker_receipts.py`.
