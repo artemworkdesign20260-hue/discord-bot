@@ -83,6 +83,20 @@ class SandboxBrokerJobApiMigrationTests(unittest.TestCase):
         self.assertIn("EXECUTION_LEASE_EXPIRED_REQUIRES_RECONCILIATION", quarantine_block)
         self.assertNotIn("SET state = 'QUEUED'", quarantine_block)
 
+    def test_runner_docs_describe_expired_lease_quarantine_not_recovery(self):
+        docs = (
+            Path(__file__).resolve().parents[1]
+            / "docs"
+            / "isolated-generated-project-qa-runner.md"
+        ).read_text(encoding="utf-8")
+        self.assertIn("moves the job to `NEEDS_RECONCILIATION`", docs)
+        self.assertIn("It never requeues the expired execution", docs)
+        self.assertIn("does not stop or destroy the old process/container", docs)
+        self.assertNotIn(
+            "does not yet expose a fenced completion/failure/finalization operation",
+            docs,
+        )
+
     def test_heartbeat_is_fenced_and_bounded_by_absolute_deadline(self):
         heartbeat = self.sql.split("AS $heartbeat$", 1)[1].split("$heartbeat$;", 1)[0]
         self.assertIn("lease_owner = p_supervisor_id", heartbeat)
