@@ -2,6 +2,7 @@ import unittest
 
 from sandbox_broker_auth import (
     BrokerAuthHeaders,
+    BrokerAuthenticationUnavailable,
     authenticate_broker_request,
     canonical_request,
     sign_request,
@@ -114,12 +115,33 @@ class SandboxBrokerAuthTests(unittest.IsolatedAsyncioTestCase):
         async def unavailable(*_args):
             raise RuntimeError("nonce store unavailable")
 
-        with self.assertRaisesRegex(RuntimeError, "nonce store unavailable"):
+        with self.assertRaisesRegex(
+            BrokerAuthenticationUnavailable, "dependency is unavailable"
+        ) as raised:
             await authenticate_broker_request(
                 self.headers, method=self.method, path=self.path, body=self.body,
                 credential_lookup=lookup, consume_nonce=unavailable,
                 now=int(self.timestamp),
             )
+        self.assertIsNone(raised.exception.__cause__)
+
+    async def test_credential_lookup_failure_is_sanitized(self):
+        async def unavailable(_key_id):
+            raise RuntimeError("database password leaked in exception")
+
+        async def consume(*_args):
+            self.fail("Nonce must not be consumed if credential lookup fails.")
+
+        with self.assertRaisesRegex(
+            BrokerAuthenticationUnavailable, "dependency is unavailable"
+        ) as raised:
+            await authenticate_broker_request(
+                self.headers, method=self.method, path=self.path, body=self.body,
+                credential_lookup=unavailable, consume_nonce=consume,
+                now=int(self.timestamp),
+            )
+        self.assertNotIn("database password", str(raised.exception))
+        self.assertIsNone(raised.exception.__cause__)
 
     async def test_invalid_credential_record_never_consumes_nonce(self):
         async def malformed(_key_id):
