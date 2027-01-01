@@ -1,22 +1,31 @@
 # Worker receipt binding contract
 
-Status: design specification only. This document does not implement a Worker,
-signature verifier, key registry, broker migration, provider adapter, or runtime.
-The isolated QA entry point must remain fail-closed until all prerequisites below
-are implemented and independently tested.
+Status: design specification with partial assignment metadata implementation.
+The broker assignment migrations do not implement a Worker, signature verifier,
+trusted key registry, provider adapter, or runtime. The isolated QA entry point
+must remain fail-closed until all prerequisites below are implemented and
+independently tested.
 
 ## Audit finding
 
 The original broker job schema and claim API carry a job ID, tenant ID, artifact
-digest, QA profile, attempt count, lease revision, and lease times. The worker
+digest, QA profile, attempt count, lease revision, and lease times. The
 assignment slice adds `assigned_worker_id`, `assigned_attempt_count`,
 `runner_image_digest`, and `worker_assigned_at`, plus a supervisor-only
-`sandbox_broker_assign_worker` operation fenced by the live lease. The
-`PostgresBrokerSupervisor.assign_worker` adapter validates the assignment
-inputs and calls that operation. This is a separate post-claim step: claiming a
-job does not itself assign or launch a worker, and the caller must not launch
-anything unless the assignment call returns true. The assignment columns record
-the current attempt, not a durable history of every past attempt.
+`sandbox_broker_assign_worker` operation fenced by the live lease. The Python
+adapter passes the expected attempt, tenant, and artifact digest; the database
+independently compares them with the current job row along with supervisor,
+token hash, revision, platform, QA profile, and live lease times.
+
+The follow-on history slice adds `sandbox_broker_worker_assignments`, with one
+immutable row per job/attempt and a globally unique worker ID. The assignment
+function updates the current job row and inserts this history record in the
+same transaction. Its SECURITY DEFINER owner receives INSERT only on the
+history table, not UPDATE or DELETE. This is still metadata only: claiming a
+job does not itself assign or launch a worker, and no supervisor lifecycle
+currently launches a process from the recorded assignment. The runner image
+digest is recorded as an immutable identifier, not checked against an approved
+image allowlist and not proof of isolation.
 
 The current terminal result still carries only job ID, status, artifact digest,
 profile, and boolean claims. It omits tenant, attempt, worker identity, lease
@@ -111,11 +120,14 @@ fail-closed SQL behavior until this evidence path is implemented end-to-end.
 
 ## Implementation gates
 
-1. The first worker-assignment slice is implemented by
-   `20270101k_sandbox_broker_worker_assignment.sql` and the fenced
-   `assign_worker` adapter. Before launch integration, add durable assignment
-   history and wire the supervisor lifecycle to call this operation; do not
-   apply migrations to Grox production Neon.
+1. Assignment metadata and durable per-attempt history are implemented
+   by `20270101k_sandbox_broker_worker_assignment.sql`,
+   `20270101l_sandbox_broker_worker_assignment_history.sql`, and the fenced
+   `PostgresBrokerSupervisor.assign_worker` adapter. Still required: provision
+   the separate broker database, independently exercise the migrations against
+   PostgreSQL, add an approved runner-image policy, and wire a supervisor
+   lifecycle that invokes assignment before any worker launch. Never apply
+   these migrations to Grox production Neon.
 2. Define the canonical receipt schema and bounded parser with adversarial
    tests for cross-tenant, cross-attempt, stale revision, wrong worker, wrong
    image, replay, duplicate JSON keys, malformed timestamps, and oversized input.
