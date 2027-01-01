@@ -102,6 +102,14 @@ class SandboxBrokerWorkerAssignmentHistoryMigrationTests(unittest.TestCase):
             "worker assignment history is append-only",
             self.sql,
         )
+        self.assertIn(
+            "GRANT CREATE ON SCHEMA public TO sandbox_broker_assignment_owner",
+            self.sql,
+        )
+        self.assertIn(
+            "REVOKE CREATE ON SCHEMA public FROM sandbox_broker_assignment_owner",
+            self.sql,
+        )
 
     def test_assignment_function_owner_has_column_scoped_job_access(self):
         self.assertIn(
