@@ -82,6 +82,11 @@ class SandboxBrokerOutcomeFinalizeMigrationTests(unittest.TestCase):
     def test_only_successful_cleanup_can_finalize_pass(self):
         body = self.function_body("finish_cleanup")
         self.assertIn("IF p_cleanup_succeeded THEN", body)
+        self.assertIn("successful cleanup finalization requires authenticated provider evidence", body)
+        self.assertLess(
+            body.index("successful cleanup finalization requires authenticated provider evidence"),
+            body.index("SELECT outcome_candidate, artifact_sha256"),
+        )
         self.assertIn("SET state = candidate_status", body)
         self.assertIn("cleanup_succeeded = TRUE", body)
         self.assertIn("state = 'NEEDS_RECONCILIATION'", body)
