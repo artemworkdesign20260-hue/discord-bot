@@ -10,6 +10,22 @@ jobs:
   generated-project-tests:
     name: Tests on Python ${{ matrix.python-version }}
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: grox_broker_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d grox_broker_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      GROX_BROKER_TEST_DSN: postgresql://postgres:postgres@localhost:5432/grox_broker_test
     strategy:
       fail-fast: false
       matrix:
@@ -22,6 +38,6 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - name: Install runtime dependencies used by tests
-        run: pip install "google-genai==1.75.0" "aiohttp==3.14.5" "cryptography==46.0.3"
+        run: pip install "google-genai==1.75.0" "aiohttp==3.14.5" "cryptography==46.0.3" "asyncpg==0.32.0"
       - name: Run generated-project validation tests
         run: python -m unittest discover -s tests -v
