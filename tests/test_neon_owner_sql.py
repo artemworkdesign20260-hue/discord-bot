@@ -103,6 +103,8 @@ class NeonOwnerSqlAdapterTests(IsolatedAsyncioTestCase):
     async def test_rejects_wrong_endpoint_role_database_or_ssl_before_connect(self):
         invalid = (
             ("postgresql://neondb_owner:secret@attacker.example/neondb?sslmode=require", HOST, "neondb", "neondb_owner"),
+            (URI, "attacker.neon.tech", "neondb", "neondb_owner"),
+            (URI, "ep-other.us-east-2.azure.neon.tech", "neondb", "neondb_owner"),
             (URI, "other.neon.tech", "neondb", "neondb_owner"),
             (URI, HOST, "otherdb", "neondb_owner"),
             ("postgresql://wrong:secret@ep-example.us-east-2.aws.neon.tech/neondb?sslmode=require", HOST, "neondb", "neondb_owner"),
