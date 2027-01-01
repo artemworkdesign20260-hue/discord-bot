@@ -180,7 +180,7 @@ class SandboxBrokerReceiptTrustPostgresTests(unittest.IsolatedAsyncioTestCase):
 
         with self.assertRaises(asyncpg.ObjectNotInPrerequisiteStateError):
             await self.connection.execute(
-                "TRUNCATE TABLE public.sandbox_broker_receipt_keys"
+                "TRUNCATE TABLE public.sandbox_broker_receipt_nonces, public.sandbox_broker_receipt_keys"
             )
 
         # Rotation is represented by a new key identity, never by replacing
