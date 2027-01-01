@@ -451,6 +451,19 @@ class SandboxBrokerWorkerAssignmentPostgresTests(unittest.IsolatedAsyncioTestCas
             ),
             False,
         )
+ 
+        with self.assertRaises(asyncpg.CheckViolationError):
+            await self.connection.execute(
+                """
+                UPDATE public.sandbox_broker_jobs
+                SET assigned_worker_id = $2,
+                    assigned_attempt_count = 1,
+                    runner_image_digest = $3,
+                    worker_assigned_at = clock_timestamp()
+                WHERE job_id = $1
+                """,
+                job_id, second_worker, self.image_digest,
+            )
 
         self.assertIs(
             await self.assign(job_id, second_worker, revision=8, attempt=2),
