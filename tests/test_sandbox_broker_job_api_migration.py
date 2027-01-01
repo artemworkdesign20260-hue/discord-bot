@@ -46,6 +46,8 @@ class SandboxBrokerJobApiMigrationTests(unittest.TestCase):
         self.assertIn("p_deadline_seconds NOT BETWEEN 30 AND 900", enqueue)
         self.assertIn("p_attempt_limit NOT BETWEEN 1 AND 3", enqueue)
         self.assertIn("deadline_seconds <> p_deadline_seconds", enqueue)
+        self.assertIn("existing_job.platform <> 'Discord'", enqueue)
+        self.assertIn("existing_job.qa_profile <> 'discord-offline-v1'", enqueue)
         self.assertIn("deadline_seconds, deadline_at, attempt_limit", enqueue)
         self.assertIn("cannot add deadline_seconds while broker jobs already exist", self.sql)
         self.assertIn("ADD COLUMN IF NOT EXISTS deadline_seconds INTEGER NOT NULL DEFAULT 300", self.sql)
@@ -105,6 +107,18 @@ class SandboxBrokerJobApiMigrationTests(unittest.TestCase):
         self.assertIn("FROM PUBLIC, sandbox_broker_worker, sandbox_broker_supervisor", self.sql)
         self.assertIn("FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker", self.sql)
         self.assertIn("REVOKE CREATE ON SCHEMA public FROM sandbox_broker_job_api_owner", self.sql)
+
+    def test_existing_function_acl_is_restricted_to_each_intended_role(self):
+        self.assertIn("CREATE OR REPLACE preserves an existing function ACL", self.sql)
+        self.assertIn("DO $acl_hardening$", self.sql)
+        self.assertIn("pg_catalog.aclexplode", self.sql)
+        self.assertIn("privilege.grantee NOT IN", self.sql)
+        self.assertIn("function_record.proowner", self.sql)
+        self.assertIn("function_record.allowed_role_oid", self.sql)
+        self.assertIn("sandbox_broker_enqueue_job' THEN 'sandbox_broker_api'", self.sql)
+        self.assertIn("sandbox_broker_claim_job' THEN 'sandbox_broker_supervisor'", self.sql)
+        self.assertIn("sandbox_broker_heartbeat_job' THEN 'sandbox_broker_supervisor'", self.sql)
+        self.assertIn("expected exactly three dedicated broker job functions", self.sql)
 
     def test_rls_is_fail_closed_until_function_policy_is_reviewed(self):
         self.assertIn("relation.relrowsecurity", self.sql)
