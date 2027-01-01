@@ -38,6 +38,12 @@ The adapter's enqueue callback follows the dedicated database function contract:
 
 The HTTP adapter tests exercise authenticated enqueue, signature rejection, query-target rejection, caller-supplied tenant rejection, and sanitized enqueue failures. They are unit/in-process HTTP tests, not a substitute for deployment integration tests covering TLS termination, proxy path preservation, PostgreSQL concurrency, KMS rotation/revocation, rate limiting, and cross-tenant authorization.
 
+## PostgreSQL supervisor lease adapter (implemented, not deployed)
+
+`sandbox_broker_supervisor.py` now wraps the dedicated broker's SECURITY DEFINER claim and heartbeat functions. It creates a fresh high-entropy lease token per claim, sends only its SHA-256 hash to PostgreSQL, validates the exact claim response schema and immutable artifact identity, and retains the raw token only in a process-local lease object. The token is excluded from the dataclass representation. Heartbeats are fenced by job ID, supervisor identity, token hash, and the claim revision; a false heartbeat result means the lease is lost and the supervisor must stop acting on that job.
+
+The adapter does not poll continuously, download or verify artifacts, launch a container, supervise a worker process, enforce runtime limits, collect logs, destroy resources, or finalize a job. It also does not renew a lease in a background task; the caller must schedule heartbeats safely and treat any missed/false heartbeat as loss of authority. Unit tests use a fake PostgreSQL pool and do not establish SQL migration correctness or real concurrency behavior. The SQL claim function quarantines expired RUNNING leases rather than automatically requeueing them, because expiry alone cannot prove the previous worker stopped.
+
 ## Components
 
 1. **Grox orchestrator** — generates files, runs static validation and independent review, computes a SHA-256 manifest, then submits only the immutable artifact reference, digest, platform, and bounded QA profile to the broker. It never submits Discord tokens, GitHub credentials, Render credentials, Groq/Gemini keys, or production database URLs.
