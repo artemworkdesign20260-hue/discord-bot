@@ -236,6 +236,19 @@ DECLARE
     supervisor_oid OID;
     grantee_record RECORD;
 BEGIN
+    IF (
+        SELECT count(*)
+        FROM pg_catalog.pg_proc procedure
+        JOIN pg_catalog.pg_namespace namespace
+          ON namespace.oid = procedure.pronamespace
+        WHERE namespace.nspname = 'public'
+          AND procedure.proname = 'sandbox_broker_assign_worker'
+          AND pg_catalog.oidvectortypes(procedure.proargtypes)
+              = 'text, text, text, bigint, integer, text, text, text, text'
+    ) <> 1 THEN
+        RAISE EXCEPTION 'expected exactly one broker worker assignment function';
+    END IF;
+
     SELECT procedure.oid, procedure.proowner, supervisor.oid
     INTO assignment_oid, owner_oid, supervisor_oid
     FROM pg_catalog.pg_proc procedure
