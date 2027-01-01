@@ -222,6 +222,27 @@ class SandboxBrokerCleanupPostgresTests(unittest.IsolatedAsyncioTestCase):
             revision,
         )
 
+    async def test_expired_execution_lease_cannot_record_outcome(self):
+        job_id, artifact_sha256, token = await self.create_running_execution_job()
+        await self.connection.execute(
+            """
+            UPDATE public.sandbox_broker_jobs
+            SET lease_expires_at = clock_timestamp() - interval '1 second'
+            WHERE job_id = $1
+            """,
+            job_id,
+        )
+        accepted = await self.record_outcome(
+            self.connection, job_id, artifact_sha256, token
+        )
+        self.assertFalse(accepted)
+        state, revision = await self.connection.fetchrow(
+            "SELECT state, revision FROM public.sandbox_broker_jobs WHERE job_id = $1",
+            job_id,
+        )
+        self.assertEqual(state, "RUNNING")
+        self.assertEqual(revision, 1)
+
     async def test_duplicate_concurrent_execution_outcome_only_transitions_once(self):
         job_id, artifact_sha256, token = await self.create_running_execution_job()
         other = await asyncpg.connect(DSN, database=self.database)
