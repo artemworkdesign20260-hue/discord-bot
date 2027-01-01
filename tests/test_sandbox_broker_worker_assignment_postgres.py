@@ -715,6 +715,44 @@ class SandboxBrokerWorkerAssignmentPostgresTests(unittest.IsolatedAsyncioTestCas
         self.assertIs(function_acl["api_can_execute"], False)
         self.assertIs(function_acl["worker_can_execute"], False)
 
+        # The SECURITY DEFINER owner can touch only assignment columns and
+        # read the exact lease/identity columns used by the guarded UPDATE.
+        job_acl = await self.connection.fetchrow(
+            """
+            SELECT
+                has_table_privilege(
+                    'sandbox_broker_assignment_owner',
+                    'public.sandbox_broker_jobs', 'SELECT'
+                ) AS table_select,
+                has_table_privilege(
+                    'sandbox_broker_assignment_owner',
+                    'public.sandbox_broker_jobs', 'UPDATE'
+                ) AS table_update,
+                has_column_privilege(
+                    'sandbox_broker_assignment_owner',
+                    'public.sandbox_broker_jobs', 'lease_token_hash', 'SELECT'
+                ) AS can_read_lease_token_hash,
+                has_column_privilege(
+                    'sandbox_broker_assignment_owner',
+                    'public.sandbox_broker_jobs', 'outcome_candidate', 'SELECT'
+                ) AS can_read_outcome_candidate,
+                has_column_privilege(
+                    'sandbox_broker_assignment_owner',
+                    'public.sandbox_broker_jobs', 'assigned_worker_id', 'UPDATE'
+                ) AS can_update_assignment,
+                has_column_privilege(
+                    'sandbox_broker_assignment_owner',
+                    'public.sandbox_broker_jobs', 'state', 'UPDATE'
+                ) AS can_update_state
+            """
+        )
+        self.assertIs(job_acl["table_select"], False)
+        self.assertIs(job_acl["table_update"], False)
+        self.assertIs(job_acl["can_read_lease_token_hash"], True)
+        self.assertIs(job_acl["can_read_outcome_candidate"], False)
+        self.assertIs(job_acl["can_update_assignment"], True)
+        self.assertIs(job_acl["can_update_state"], False)
+
 
 if __name__ == "__main__":
     unittest.main()
