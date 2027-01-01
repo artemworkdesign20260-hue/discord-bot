@@ -121,6 +121,11 @@ BEGIN
            OR NEW.platform IS DISTINCT FROM OLD.platform
            OR NEW.qa_profile IS DISTINCT FROM OLD.qa_profile
        ) THEN
+        IF NEW.assigned_attempt_count IS DISTINCT FROM NEW.attempt_count THEN
+            RAISE EXCEPTION 'worker assignment must bind the current job attempt'
+                USING ERRCODE = '23514';
+        END IF;
+
         -- Serialize assignment against operator revocation. A concurrent
         -- revoke either commits first (and this check fails) or waits until
         -- this assignment transaction commits; it cannot slip between the
