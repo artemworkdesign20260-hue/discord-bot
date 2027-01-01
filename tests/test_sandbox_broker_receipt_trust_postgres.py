@@ -61,10 +61,12 @@ class SandboxBrokerReceiptTrustPostgresTests(unittest.IsolatedAsyncioTestCase):
         if not guard_exists:
             await self.connection.execute(KEY_GUARD_MIGRATION.read_text(encoding="utf-8"))
 
-        await self.connection.execute("DELETE FROM public.sandbox_broker_receipt_nonces")
         # Test fixture reset runs with the ephemeral database owner; the
         # runtime trigger still rejects ordinary row-level DELETE operations.
-        await self.connection.execute("TRUNCATE TABLE public.sandbox_broker_receipt_keys")
+        await self.connection.execute(
+            "TRUNCATE TABLE public.sandbox_broker_receipt_nonces, "
+            "public.sandbox_broker_receipt_keys"
+        )
         now = datetime.now(timezone.utc)
         self.valid_until = now + timedelta(minutes=10)
         await self.connection.executemany(
