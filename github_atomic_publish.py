@@ -8,6 +8,11 @@ from urllib.parse import quote
 import re
 import unicodedata
 
+MAX_PROJECT_FILES = 500
+MAX_PROJECT_PATH_BYTES = 1024
+MAX_PROJECT_FILE_BYTES = 1024 * 1024
+MAX_PROJECT_TOTAL_BYTES = 8 * 1024 * 1024
+
 
 def build_github_tree_entries(root_dir: str, files: dict[str, str]) -> list[dict[str, str]]:
     """Validate generated paths and produce Git tree entries under root_dir."""
@@ -38,11 +43,17 @@ def build_github_tree_entries(root_dir: str, files: dict[str, str]) -> list[dict
 
     if not isinstance(files, dict) or not files:
         raise ValueError("Немає файлів для публікації в GitHub.")
+    file_items = list(files.items())
+    if len(file_items) > MAX_PROJECT_FILES:
+        raise ValueError("Проєкт містить забагато файлів.")
+    if any(not isinstance(filename, str) for filename, _ in file_items):
+        raise ValueError("Назва файлу проєкту порожня або некоректна.")
 
     entries = []
     seen = set()
     canonical_seen = set()
-    for filename, content in sorted(files.items()):
+    total_bytes = 0
+    for filename, content in sorted(file_items, key=lambda item: item[0]):
         if not isinstance(filename, str) or not filename.strip():
             raise ValueError("Назва файлу проєкту порожня або некоректна.")
         raw_parts = filename.split("/")
@@ -65,9 +76,10 @@ def build_github_tree_entries(root_dir: str, files: dict[str, str]) -> list[dict
                 for part in raw_parts
             )
             or any(
-                ord(character) < 32 or ord(character) == 127
+                unicodedata.category(character) in {"Cc", "Cf"}
                 for character in filename
             )
+            or len(filename.encode("utf-8", errors="strict")) > MAX_PROJECT_PATH_BYTES
         ):
             raise ValueError(f"Некоректний шлях файлу проєкту: {filename!r}.")
         full_path = str(root / relative)
@@ -86,6 +98,17 @@ def build_github_tree_entries(root_dir: str, files: dict[str, str]) -> list[dict
             )
         if not isinstance(content, str):
             raise ValueError(f"Вміст файлу {filename!r} має бути текстом.")
+        if len(content) > MAX_PROJECT_FILE_BYTES:
+            raise ValueError(f"Файл {filename!r} перевищує допустимий розмір.")
+        try:
+            content_bytes = content.encode("utf-8", errors="strict")
+        except UnicodeEncodeError as error:
+            raise ValueError(f"Файл {filename!r} містить некоректний Unicode.") from error
+        if len(content_bytes) > MAX_PROJECT_FILE_BYTES:
+            raise ValueError(f"Файл {filename!r} перевищує допустимий розмір.")
+        total_bytes += len(filename.encode("utf-8")) + len(content_bytes)
+        if total_bytes > MAX_PROJECT_TOTAL_BYTES:
+            raise ValueError("Загальний розмір проєкту перевищує допустиму межу.")
         seen.add(full_path)
         canonical_seen.add(canonical_path)
         entries.append({
