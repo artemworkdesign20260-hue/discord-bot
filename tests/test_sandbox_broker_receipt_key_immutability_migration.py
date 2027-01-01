@@ -31,6 +31,9 @@ class SandboxBrokerReceiptKeyImmutabilityMigrationTests(unittest.TestCase):
         self.assertIn("'sandbox_broker_receipt_owner', 'USAGE'", preflight)
         self.assertIn("rolname = 'sandbox_broker_receipt_owner'", preflight)
         self.assertIn("requires effective owner-role privileges or a database superuser", preflight)
+        self.assertIn("pg_catalog.has_schema_privilege(CURRENT_USER, 'public', 'CREATE')", preflight)
+        self.assertIn("'public.sandbox_broker_receipt_keys', 'TRIGGER'", preflight)
+        self.assertIn("requires CREATE on public and TRIGGER on the receipt key table", preflight)
 
     def test_key_identity_and_material_are_immutable(self):
         body = self.sql.split("AS $guard_receipt_key$", 1)[1].split("$guard_receipt_key$;", 1)[0]
