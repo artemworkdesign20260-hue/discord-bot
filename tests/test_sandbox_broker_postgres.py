@@ -44,7 +44,7 @@ class PostgresBrokerAuthAdaptersTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_credential_lookup_decrypts_with_bound_context(self):
         result = await self.adapters.credential_lookup("broker-key-001")
-        self.assertEqual(result, (self.kms.secret, "tenant-alpha-01"))
+        self.assertEqual(result, (self.kms.secret, "tenant-alpha-01", 1))
         query, args = self.pool.calls[-1]
         self.assertIn("sandbox_broker_get_credential", query)
         self.assertEqual(args, ("broker-key-001",))
@@ -76,29 +76,29 @@ class PostgresBrokerAuthAdaptersTests(unittest.IsolatedAsyncioTestCase):
     async def test_nonce_consumption_uses_atomic_database_function(self):
         self.pool.scalar = True
         accepted = await self.adapters.consume_nonce(
-            "broker-key-001", "abcdefghijklmnopqrstuv", int(time.time()) + 600
+            "broker-key-001", "abcdefghijklmnopqrstuv", 1, int(time.time()) + 600
         )
         self.assertTrue(accepted)
         query, args = self.pool.calls[-1]
         self.assertIn("sandbox_broker_consume_nonce", query)
-        self.assertEqual(args[0:2], ("broker-key-001", "abcdefghijklmnopqrstuv"))
+        self.assertEqual(args[0:3], ("broker-key-001", "abcdefghijklmnopqrstuv", 1))
 
     async def test_replayed_nonce_returns_false(self):
         self.pool.scalar = False
         self.assertFalse(await self.adapters.consume_nonce(
-            "broker-key-001", "abcdefghijklmnopqrstuv", 1893456000
+            "broker-key-001", "abcdefghijklmnopqrstuv", 1, 1893456000
         ))
 
     async def test_invalid_nonce_rejected_before_database(self):
         with self.assertRaises(ValueError):
-            await self.adapters.consume_nonce("broker-key-001", "short", 1893456000)
+            await self.adapters.consume_nonce("broker-key-001", "short", 1, 1893456000)
         self.assertEqual(self.pool.calls, [])
 
     async def test_invalid_database_nonce_result_fails_closed(self):
         self.pool.scalar = 1
         with self.assertRaises(RuntimeError):
             await self.adapters.consume_nonce(
-                "broker-key-001", "abcdefghijklmnopqrstuv", 1893456000
+                "broker-key-001", "abcdefghijklmnopqrstuv", 1, 1893456000
             )
 
 
