@@ -54,7 +54,7 @@ class TenantArtifactStoreTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_caller_cannot_choose_arbitrary_object_key(self):
         receipt = await self.store.put("tenant-alpha", self.files)
-        with self.assertRaises(ArtifactNotFound):
+        with self.assertRaises(ValueError):
             await self.store.get("tenant-alpha", "https://attacker.invalid/object", receipt.artifact_sha256)
 
     async def test_idempotent_put_preserves_existing_bytes(self):
