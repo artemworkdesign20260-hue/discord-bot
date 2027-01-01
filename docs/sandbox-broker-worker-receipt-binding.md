@@ -33,9 +33,10 @@ approved. The allowlist has a separate NOLOGIN owner role; API, Worker, and
 Supervisor runtime roles have no direct read or write access. Approval and
 revocation remain operator-controlled database administration operations; no
 runtime provisioning or image-pull path exists yet. The digest is an admission
-identity, not proof that the image is safe or isolated. A launch-time check
-against current revocation state is still required before a future Worker may
-start.
+identity, not proof that the image is safe or isolated. A the Supervisor adapter now exposes a launch-authorization gate that rechecks
+the exact assignment, live lease, and current revocation state immediately
+before a future Worker may start. This is still only an authorization check;
+there is no runtime launcher wired to invoke it yet.
 
 The legacy terminal result still carries only job ID, status, artifact digest,
 profile, and boolean claims. It is not accepted as authenticated evidence.
@@ -161,9 +162,9 @@ fail-closed SQL behavior until this evidence path is implemented end-to-end.
    `PostgresBrokerSupervisor.assign_worker` adapter. PostgreSQL CI exercises
    assignment, history, unknown/revoked-image rejection, and runtime-role
    access boundaries. Still required: provision the separate broker database,
-   define and securely operate the approved image inventory, re-check current
-   revocation state at launch, and wire a supervisor lifecycle that invokes
-   assignment before any worker launch. Never apply these migrations to Grox
+   define and securely operate the approved image inventory, invoke the launch-authorization gate immediately before launch, and wire a
+   supervisor lifecycle that binds assignment, authorization, runtime start,
+   and cancellation into one fenced workflow. Never apply these migrations to Grox
    production Neon.
 2. The v1 canonical Worker/provider receipt schema, bounded duplicate-safe JSON
    parser, Ed25519 signature checks, exact assignment binding, and atomic replay
