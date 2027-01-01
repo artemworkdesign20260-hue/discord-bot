@@ -23,6 +23,10 @@ _MAX_CLOCK_SKEW_SECONDS = 300
 _NONCE_TTL_SECONDS = 600
 
 
+class BrokerAuthenticationUnavailable(RuntimeError):
+    """A trusted credential or replay store failed; callers must fail closed."""
+
+
 @dataclass(frozen=True, slots=True)
 class BrokerPrincipal:
     """Identity resolved exclusively from a trusted server-side credential."""
@@ -128,7 +132,13 @@ async def authenticate_broker_request(
     message = canonical_request(
         method, path, headers.timestamp, headers.nonce, body
     )
-    credential = await credential_lookup(headers.key_id)
+    try:
+        credential = await credential_lookup(headers.key_id)
+    except Exception as exc:
+        # Do not leak database/KMS exception details to an HTTP caller.
+        raise BrokerAuthenticationUnavailable(
+            "Broker authentication dependency is unavailable."
+        ) from None
     if credential is None:
         raise ValueError("Broker credentials are invalid.")
     if (
@@ -149,9 +159,15 @@ async def authenticate_broker_request(
     if not hmac.compare_digest(signature_match.group(1), expected):
         raise ValueError("Broker signature verification failed.")
 
-    accepted = await consume_nonce(
-        headers.key_id, headers.nonce, request_time + _NONCE_TTL_SECONDS
-    )
+    try:
+        accepted = await consume_nonce(
+            headers.key_id, headers.nonce, request_time + _NONCE_TTL_SECONDS
+        )
+    except Exception:
+        # A replay-store outage is never permission to accept the request.
+        raise BrokerAuthenticationUnavailable(
+            "Broker authentication dependency is unavailable."
+        ) from None
     if accepted is not True:
         raise ValueError("Broker request nonce was already used or could not be stored.")
 
