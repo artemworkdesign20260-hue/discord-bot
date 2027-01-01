@@ -107,7 +107,13 @@ class ProviderDestroyReceipt:
                 "job_id", "tenant_id", "attempt_number", "artifact_sha256",
             )
         })
-        if identity != expected:
+        # Dataclass constructors are public, so re-validate the expected
+        # identity instead of trusting that it came through from_mapping().
+        try:
+            expected_identity = ProviderResourceIdentity.from_mapping(expected.to_mapping())
+        except (AttributeError, TypeError, ValueError) as exc:
+            raise ValueError("expected provider resource identity is invalid") from exc
+        if identity != expected_identity:
             raise ValueError("provider destroy receipt does not match the exact job resource identity")
         if not isinstance(value["destroy_operation_id"], str) or not _SAFE.fullmatch(value["destroy_operation_id"]):
             raise ValueError("provider destroy operation id is invalid")
