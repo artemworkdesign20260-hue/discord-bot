@@ -170,12 +170,15 @@ not a deployed schema or runtime.
 
 A durable resource record must be created before the external create request
 and be uniquely associated with one `(job_id, attempt_count)`. It must bind
-the tenant, current lease revision, artifact digest, provider identifier,
-provider account scope, normalized resource type, and a unique create-request
-identity. Once the provider returns a resource, persist the exact provider
-resource ID and provider create-operation ID. The identity fields must be
-immutable for that attempt. A retry or new attempt must not silently adopt a
-resource created for an earlier attempt.
+the complete immutable execution assignment: tenant, worker ID, lease revision,
+artifact digest, QA profile, runner image digest, provider identifier, provider
+account scope, normalized resource type, and a unique create-request identity.
+Once the provider returns a resource, persist the exact provider resource ID and
+provider create-operation ID. The identity fields must be immutable for that
+attempt. A retry or new attempt must not silently adopt a resource created for
+an earlier attempt. Keep the database's `attempt_count` terminology canonical;
+map it explicitly to the helper's `attempt_number` field at a typed adapter
+boundary rather than allowing ambiguous aliases in stored records.
 
 The lifecycle should be monotonic and fail closed:
 
@@ -201,14 +204,19 @@ provider cannot establish the exact resource state, retain
 The provider adapter contract must authenticate to a configured provider
 account without exposing credentials to the Worker, map provider-native
 resource types to the normalized slug, and return a bounded secret-free
-evidence object. For deletion, it must verify the provider's documented
-authoritative absence semantics in the same account and region/project scope;
-a timeout, generic error, or unverified `404` must not be translated to
-`ABSENT`. Persist the signed cleanup receipt and the exact resource-record
-revision it verifies. Finalization must atomically require that the resource
-record is `ABSENT`, the receipt matches its immutable identity and revision,
-the execution assignment still matches the same attempt, and the cleanup
-lease/fencing token is current. Otherwise quarantine.
+evidence object. Its signed provider receipt must bind the full immutable
+execution assignment and resource identity, including provider/account/type,
+resource ID, create-request and create-operation IDs, worker ID, lease revision,
+attempt, artifact digest, and the resource lifecycle revision being finalized.
+The receipt must also carry a distinct destroy-operation ID and a bounded,
+timezone-aware observation timestamp. For deletion, the adapter must verify
+the provider's documented authoritative absence semantics in the same account
+and region/project scope; a timeout, generic error, or unverified `404` must
+not be translated to `ABSENT`. Persist the signed cleanup receipt and the
+exact resource-record revision it verifies. Finalization must atomically require
+that the resource record is `ABSENT`, the receipt matches its immutable
+identity and revision, the execution assignment still matches the same attempt,
+and the cleanup lease/fencing token is current. Otherwise quarantine.
 
 No provider-specific adapter, durable resource table, lifecycle transition
 function, or end-to-end cleanup finalizer is implemented by this PR. Do not
