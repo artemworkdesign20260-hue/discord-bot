@@ -170,6 +170,8 @@ BEGIN
 
     IF NOT FOUND OR existing_job.tenant_id <> p_tenant_id
        OR existing_job.artifact_sha256 <> p_artifact_sha256
+       OR existing_job.platform <> 'Discord'
+       OR existing_job.qa_profile <> 'discord-offline-v1'
        OR existing_job.deadline_seconds <> p_deadline_seconds
        OR existing_job.attempt_limit <> p_attempt_limit THEN
         RAISE EXCEPTION 'idempotency key raced with a conflicting QA submission'
@@ -321,6 +323,111 @@ REVOKE ALL ON FUNCTION public.sandbox_broker_heartbeat_job(TEXT, TEXT, TEXT, BIG
     FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker;
 GRANT EXECUTE ON FUNCTION public.sandbox_broker_heartbeat_job(TEXT, TEXT, TEXT, BIGINT, INTEGER)
     TO sandbox_broker_supervisor;
+
+
+-- CREATE OR REPLACE preserves an existing function ACL. Remove all legacy
+-- grantees except each function's dedicated service role and its NOLOGIN owner.
+-- This prevents a pre-existing grant to an unrelated role from surviving reruns.
+DO $acl_hardening$
+DECLARE
+    function_record RECORD;
+    grantee_record RECORD;
+BEGIN
+    IF (
+        SELECT count(*)
+        FROM pg_catalog.pg_proc procedure
+        JOIN pg_catalog.pg_namespace namespace
+          ON namespace.oid = procedure.pronamespace
+        WHERE namespace.nspname = 'public'
+          AND (
+              (procedure.proname = 'sandbox_broker_enqueue_job'
+               AND pg_catalog.oidvectortypes(procedure.proargtypes)
+                   = 'text, text, text, integer, integer')
+              OR
+              (procedure.proname = 'sandbox_broker_claim_job'
+               AND pg_catalog.oidvectortypes(procedure.proargtypes)
+                   = 'text, text, integer')
+              OR
+              (procedure.proname = 'sandbox_broker_heartbeat_job'
+               AND pg_catalog.oidvectortypes(procedure.proargtypes)
+                   = 'text, text, text, bigint, integer')
+          )
+    ) <> 3 THEN
+        RAISE EXCEPTION
+            'expected exactly three dedicated broker job functions before ACL hardening';
+    END IF;
+
+    FOR function_record IN
+        SELECT
+            procedure.oid,
+            procedure.proname,
+            pg_catalog.oidvectortypes(procedure.proargtypes) AS identity_arguments,
+            procedure.proowner,
+            allowed_role.oid AS allowed_role_oid,
+            allowed_role.rolname AS allowed_role_name
+        FROM pg_catalog.pg_proc procedure
+        JOIN pg_catalog.pg_namespace namespace
+          ON namespace.oid = procedure.pronamespace
+        JOIN pg_catalog.pg_roles allowed_role
+          ON allowed_role.rolname = CASE procedure.proname
+              WHEN 'sandbox_broker_enqueue_job' THEN 'sandbox_broker_api'
+              WHEN 'sandbox_broker_claim_job' THEN 'sandbox_broker_supervisor'
+              WHEN 'sandbox_broker_heartbeat_job' THEN 'sandbox_broker_supervisor'
+          END
+        WHERE namespace.nspname = 'public'
+          AND (
+              (procedure.proname = 'sandbox_broker_enqueue_job'
+               AND pg_catalog.oidvectortypes(procedure.proargtypes)
+                   = 'text, text, text, integer, integer')
+              OR
+              (procedure.proname = 'sandbox_broker_claim_job'
+               AND pg_catalog.oidvectortypes(procedure.proargtypes)
+                   = 'text, text, integer')
+              OR
+              (procedure.proname = 'sandbox_broker_heartbeat_job'
+               AND pg_catalog.oidvectortypes(procedure.proargtypes)
+                   = 'text, text, text, bigint, integer')
+          )
+    LOOP
+        EXECUTE pg_catalog.format(
+            'REVOKE ALL ON FUNCTION public.%I(%s) FROM PUBLIC',
+            function_record.proname,
+            function_record.identity_arguments
+        );
+
+        FOR grantee_record IN
+            SELECT DISTINCT role.rolname
+            FROM pg_catalog.pg_proc procedure
+            CROSS JOIN LATERAL pg_catalog.aclexplode(
+                COALESCE(
+                    procedure.proacl,
+                    pg_catalog.acldefault('f', procedure.proowner)
+                )
+            ) privilege
+            JOIN pg_catalog.pg_roles role ON role.oid = privilege.grantee
+            WHERE procedure.oid = function_record.oid
+              AND privilege.grantee NOT IN (
+                  function_record.proowner,
+                  function_record.allowed_role_oid
+              )
+        LOOP
+            EXECUTE pg_catalog.format(
+                'REVOKE ALL ON FUNCTION public.%I(%s) FROM %I',
+                function_record.proname,
+                function_record.identity_arguments,
+                grantee_record.rolname
+            );
+        END LOOP;
+
+        EXECUTE pg_catalog.format(
+            'GRANT EXECUTE ON FUNCTION public.%I(%s) TO %I',
+            function_record.proname,
+            function_record.identity_arguments,
+            function_record.allowed_role_name
+        );
+    END LOOP;
+END;
+$acl_hardening$;
 
 REVOKE sandbox_broker_job_api_owner FROM CURRENT_USER;
 COMMIT;
