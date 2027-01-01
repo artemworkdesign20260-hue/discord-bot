@@ -1,3 +1,4 @@
+import time
 import unittest
 
 from sandbox_broker_postgres import PostgresBrokerAuthAdapters
@@ -74,7 +75,7 @@ class PostgresBrokerAuthAdaptersTests(unittest.IsolatedAsyncioTestCase):
     async def test_nonce_consumption_uses_atomic_database_function(self):
         self.pool.scalar = True
         accepted = await self.adapters.consume_nonce(
-            "broker-key-001", "abcdefghijklmnopqrstuv", 1893456000
+            "broker-key-001", "abcdefghijklmnopqrstuv", int(time.time()) + 600
         )
         self.assertTrue(accepted)
         query, args = self.pool.calls[-1]
