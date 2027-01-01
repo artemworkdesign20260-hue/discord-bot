@@ -90,6 +90,49 @@ class SandboxBrokerCleanupPostgresTests(unittest.IsolatedAsyncioTestCase):
             "c" * 64,
         )
 
+    async def create_running_execution_job(self):
+        job_id = "running-" + secrets.token_hex(8)
+        artifact_sha256 = "d" * 64
+        execution_token = "e" * 64
+        now = datetime.now(timezone.utc)
+        await self.connection.execute(
+            """
+            INSERT INTO public.sandbox_broker_jobs (
+                job_id, idempotency_key, tenant_id, artifact_ref,
+                artifact_sha256, platform, qa_profile, state,
+                attempt_count, deadline_at, lease_owner, lease_token_hash,
+                lease_expires_at, lease_deadline_at, revision, started_at
+            ) VALUES (
+                $1, $2, 'tenant-outcome-test', 'sha256:' || $3,
+                $3, 'Discord', 'discord-offline-v1', 'RUNNING',
+                1, $4, 'supervisor-outcome-test', $5,
+                $6, $7, 1, $8
+            )
+            """,
+            job_id,
+            "idem-" + secrets.token_hex(12),
+            artifact_sha256,
+            now + timedelta(hours=1),
+            execution_token,
+            now + timedelta(minutes=5),
+            now + timedelta(minutes=10),
+            now,
+        )
+        return job_id, artifact_sha256, execution_token
+
+    async def record_outcome(self, connection, job_id, artifact_sha256, token):
+        return await connection.fetchval(
+            """
+            SELECT public.sandbox_broker_record_outcome(
+                $1, 'supervisor-outcome-test', $2, 1, $3,
+                'FAILED', FALSE, FALSE, FALSE
+            )
+            """,
+            job_id,
+            token,
+            artifact_sha256,
+        )
+
     async def create_claimed_outcome_job(self):
         job_id = "outcome-" + secrets.token_hex(8)
         artifact_sha256 = "d" * 64
@@ -178,6 +221,29 @@ class SandboxBrokerCleanupPostgresTests(unittest.IsolatedAsyncioTestCase):
             token,
             revision,
         )
+
+    async def test_duplicate_concurrent_execution_outcome_only_transitions_once(self):
+        job_id, artifact_sha256, token = await self.create_running_execution_job()
+        other = await asyncpg.connect(DSN, database=self.database)
+        try:
+            async with self.connection.transaction():
+                first = await self.record_outcome(
+                    self.connection, job_id, artifact_sha256, token
+                )
+                self.assertTrue(first)
+                duplicate = asyncio.create_task(
+                    self.record_outcome(other, job_id, artifact_sha256, token)
+                )
+                await self.wait_until_connection_is_lock_blocked(other)
+            self.assertFalse(await asyncio.wait_for(duplicate, timeout=5))
+            state, revision = await self.connection.fetchrow(
+                "SELECT state, revision FROM public.sandbox_broker_jobs WHERE job_id = $1",
+                job_id,
+            )
+            self.assertEqual(state, "CLEANUP_PENDING")
+            self.assertEqual(revision, 2)
+        finally:
+            await other.close()
 
     async def test_cleanup_finalization_serializes_before_concurrent_heartbeat(self):
         job_id, revision, token = await self.create_claimed_outcome_job()
