@@ -1,0 +1,164 @@
+import json
+import os
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import asyncpg
+
+
+DSN = os.environ.get("GROX_BROKER_TEST_DSN")
+MIGRATION = (
+    Path(__file__).resolve().parents[1]
+    / "migrations"
+    / "20270101m_sandbox_broker_receipt_trust_registry.sql"
+)
+
+
+@unittest.skipUnless(DSN, "dedicated ephemeral PostgreSQL test service is not configured")
+class SandboxBrokerReceiptTrustPostgresTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.connection = await asyncpg.connect(DSN)
+        exists = await self.connection.fetchval(
+            "SELECT to_regclass('public.sandbox_broker_receipt_keys') IS NOT NULL"
+        )
+        if not exists:
+            await self.connection.execute("CREATE ROLE sandbox_broker_api NOLOGIN")
+            await self.connection.execute("CREATE ROLE sandbox_broker_worker NOLOGIN")
+            await self.connection.execute("CREATE ROLE sandbox_broker_supervisor NOLOGIN")
+            await self.connection.execute(
+                "CREATE TABLE public.sandbox_broker_jobs (job_id TEXT PRIMARY KEY)"
+            )
+            await self.connection.execute(MIGRATION.read_text(encoding="utf-8"))
+
+        await self.connection.execute("DELETE FROM public.sandbox_broker_receipt_nonces")
+        await self.connection.execute("DELETE FROM public.sandbox_broker_receipt_keys")
+        now = datetime.now(timezone.utc)
+        self.valid_until = now + timedelta(minutes=10)
+        await self.connection.executemany(
+            """
+            INSERT INTO public.sandbox_broker_receipt_keys
+                (purpose, issuer, key_id, public_key, not_before, not_after)
+            VALUES ($1, $2, $3, $4, $5, $6)
+            """,
+            [
+                ("worker-result", "worker-attempt-0002", "worker-key-01", b"w" * 32,
+                 now - timedelta(minutes=1), self.valid_until),
+                ("provider-cleanup", "cloud-provider", "provider-key-01", b"p" * 32,
+                 now - timedelta(minutes=1), self.valid_until),
+            ],
+        )
+
+    async def asyncTearDown(self):
+        await self.connection.close()
+
+    def entries(self, worker_receipt="workerReceiptNonce_123456",
+                provider_receipt="providerCleanupNonce_123456"):
+        return [
+            {
+                "purpose": "worker-result",
+                "issuer": "worker-attempt-0002",
+                "key_id": "worker-key-01",
+                "receipt_id": worker_receipt,
+            },
+            {
+                "purpose": "provider-cleanup",
+                "issuer": "cloud-provider",
+                "key_id": "provider-key-01",
+                "receipt_id": provider_receipt,
+            },
+        ]
+
+    async def consume(self, entries):
+        return await self.connection.fetchval(
+            "SELECT public.sandbox_broker_consume_receipt_nonces($1::jsonb, $2::timestamptz)",
+            json.dumps(entries, sort_keys=True, separators=(",", ":")),
+            datetime.now(timezone.utc) + timedelta(minutes=5),
+        )
+
+    async def test_migration_creates_active_key_lookup(self):
+        key = await self.connection.fetchval(
+            "SELECT public.sandbox_broker_lookup_receipt_key($1, $2, $3)",
+            "worker-result", "worker-attempt-0002", "worker-key-01",
+        )
+        self.assertEqual(key, b"w" * 32)
+
+    async def test_revoked_and_not_yet_valid_keys_are_not_returned(self):
+        await self.connection.execute(
+            """
+            UPDATE public.sandbox_broker_receipt_keys
+            SET revoked_at = clock_timestamp()
+            WHERE purpose = 'worker-result'
+            """
+        )
+        key = await self.connection.fetchval(
+            "SELECT public.sandbox_broker_lookup_receipt_key($1, $2, $3)",
+            "worker-result", "worker-attempt-0002", "worker-key-01",
+        )
+        self.assertIsNone(key)
+
+    async def test_two_receipts_are_consumed_once(self):
+        entries = self.entries()
+        self.assertIs(await self.consume(entries), True)
+        self.assertIs(await self.consume(entries), False)
+        count = await self.connection.fetchval(
+            "SELECT count(*) FROM public.sandbox_broker_receipt_nonces"
+        )
+        self.assertEqual(count, 2)
+
+    async def test_replay_conflict_rolls_back_the_other_new_nonce(self):
+        provider = self.entries()[1]
+        await self.connection.execute(
+            """
+            INSERT INTO public.sandbox_broker_receipt_nonces
+                (purpose, issuer, key_id, receipt_id, expires_at)
+            VALUES ($1, $2, $3, $4, $5)
+            """,
+            provider["purpose"], provider["issuer"], provider["key_id"],
+            provider["receipt_id"], datetime.now(timezone.utc) + timedelta(minutes=5),
+        )
+        self.assertIs(await self.consume(self.entries()), False)
+        worker_count = await self.connection.fetchval(
+            """
+            SELECT count(*) FROM public.sandbox_broker_receipt_nonces
+            WHERE purpose = 'worker-result'
+            """
+        )
+        self.assertEqual(worker_count, 0)
+
+    async def test_revoked_provider_key_prevents_partial_consumption(self):
+        await self.connection.execute(
+            """
+            UPDATE public.sandbox_broker_receipt_keys
+            SET revoked_at = clock_timestamp()
+            WHERE purpose = 'provider-cleanup'
+            """
+        )
+        self.assertIs(await self.consume(self.entries()), False)
+        count = await self.connection.fetchval(
+            "SELECT count(*) FROM public.sandbox_broker_receipt_nonces"
+        )
+        self.assertEqual(count, 0)
+
+    async def test_duplicate_entries_are_rejected(self):
+        entries = self.entries()
+        entries[1] = dict(entries[0])
+        with self.assertRaises(asyncpg.InvalidParameterValueError):
+            await self.consume(entries)
+
+    async def test_supervisor_can_call_functions_but_cannot_read_tables(self):
+        await self.connection.execute("SET ROLE sandbox_broker_supervisor")
+        key = await self.connection.fetchval(
+            "SELECT public.sandbox_broker_lookup_receipt_key($1, $2, $3)",
+            "worker-result", "worker-attempt-0002", "worker-key-01",
+        )
+        self.assertEqual(key, b"w" * 32)
+        with self.assertRaises(asyncpg.InsufficientPrivilegeError):
+            await self.connection.fetch(
+                "SELECT * FROM public.sandbox_broker_receipt_keys"
+            )
+        await self.connection.execute("RESET ROLE")
+
+
+if __name__ == "__main__":
+    unittest.main()
