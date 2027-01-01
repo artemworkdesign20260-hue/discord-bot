@@ -415,6 +415,14 @@ BEGIN
             USING ERRCODE = '22023';
     END IF;
 
+    -- Deliberately disable automatic retry until the exact provider resource,
+    -- destroy operation, and authenticated reconciliation receipt are durably
+    -- bound to this job and attempt. A database lease cannot prove that an
+    -- in-flight provider delete has stopped or succeeded.
+    RAISE EXCEPTION
+        'automated cleanup retry is disabled until authenticated provider reconciliation evidence is required'
+        USING ERRCODE = '55000';
+
     UPDATE public.sandbox_broker_jobs
     SET cleanup_next_attempt_at = p_retry_at,
         cleanup_manual_review_required =
