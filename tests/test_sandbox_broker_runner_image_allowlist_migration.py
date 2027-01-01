@@ -65,6 +65,10 @@ class SandboxBrokerRunnerImageAllowlistMigrationTests(unittest.TestCase):
         self.assertIn("SET search_path = pg_catalog", header)
         body = self.sql.split("AS $enforce_runner_image$", 1)[1].split("$enforce_runner_image$;", 1)[0]
         for predicate in (
+            "OLD.assigned_worker_id IS NOT NULL",
+            "NEW.assigned_worker_id IS NULL",
+            "NEW.assigned_attempt_count IS DISTINCT FROM OLD.assigned_attempt_count",
+            "NEW.assigned_worker_id IS NOT DISTINCT FROM OLD.assigned_worker_id",
             "NEW.assigned_worker_id IS NOT NULL",
             "NEW.assigned_worker_id IS DISTINCT FROM OLD.assigned_worker_id",
             "NEW.runner_image_digest IS DISTINCT FROM OLD.runner_image_digest",
