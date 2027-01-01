@@ -158,6 +158,20 @@ class SandboxBrokerAuthTests(unittest.IsolatedAsyncioTestCase):
                 now=int(self.timestamp),
             )
 
+    async def test_invalid_credential_version_never_consumes_nonce(self):
+        async def malformed(_key_id):
+            return self.secret, self.tenant_id, True
+
+        async def consume(*_args):
+            self.fail("Nonce must not be consumed for an invalid credential version.")
+
+        with self.assertRaisesRegex(ValueError, "credential record is invalid"):
+            await authenticate_broker_request(
+                self.headers, method=self.method, path=self.path, body=self.body,
+                credential_lookup=malformed, consume_nonce=consume,
+                now=int(self.timestamp),
+            )
+
     async def test_nonce_replay_is_rejected(self):
         used = set()
 
