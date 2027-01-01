@@ -82,7 +82,7 @@ class SandboxBrokerAuthRegistryMigrationTests(unittest.TestCase):
             / "isolated-generated-project-qa-runner.md"
         ).read_text(encoding="utf-8")
         self.assertIn("has not been applied or configured anywhere", docs)
-        self.assertIn("No HTTP routes, KMS-backed credential lifecycle", docs)
+        self.assertIn("No live HTTP service, KMS-backed credential lifecycle", docs)
         self.assertIn("not a public or production-ready API", docs)
 
     def test_auth_owner_is_nologin_and_migration_membership_is_revoked(self):
