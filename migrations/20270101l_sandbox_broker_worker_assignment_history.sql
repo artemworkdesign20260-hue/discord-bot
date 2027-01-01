@@ -221,6 +221,11 @@ BEGIN
 END;
 $assign_worker$;
 
+-- Temporary membership lets the migration role transfer function ownership.
+-- It is revoked before commit; runtime roles are never members of this owner role.
+GRANT sandbox_broker_assignment_owner TO CURRENT_USER;
+GRANT USAGE ON SCHEMA public TO sandbox_broker_assignment_owner;
+
 ALTER FUNCTION public.sandbox_broker_assign_worker(
     TEXT, TEXT, TEXT, BIGINT, INTEGER, TEXT, TEXT, TEXT, TEXT
 ) OWNER TO sandbox_broker_assignment_owner;
@@ -292,4 +297,5 @@ BEGIN
 END;
 $function_acl$;
 
+REVOKE sandbox_broker_assignment_owner FROM CURRENT_USER;
 COMMIT;
