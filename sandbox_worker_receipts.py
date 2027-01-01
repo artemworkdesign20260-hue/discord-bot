@@ -251,9 +251,9 @@ async def verify_worker_and_cleanup_receipts(
     """
     if not isinstance(assignment, WorkerAssignment):
         raise ReceiptVerificationError("Worker assignment is invalid.")
-    if not isinstance(worker_envelope, Mapping) or set(worker_envelope) != {"payload", "signature"}:
+    if not isinstance(worker_envelope, Mapping):
         raise ReceiptVerificationError("Worker receipt envelope shape is invalid.")
-    if not isinstance(provider_envelope, Mapping) or set(provider_envelope) != {"payload", "signature"}:
+    if not isinstance(provider_envelope, Mapping):
         raise ReceiptVerificationError("Provider receipt envelope shape is invalid.")
     # Snapshot all caller-controlled mappings before the first await. Otherwise
     # another task could mutate a receipt after its signature is checked but
@@ -261,6 +261,8 @@ async def verify_worker_and_cleanup_receipts(
     try:
         worker_envelope = dict(worker_envelope)
         provider_envelope = dict(provider_envelope)
+        if set(worker_envelope) != {"payload", "signature"} or set(provider_envelope) != {"payload", "signature"}:
+            raise ReceiptVerificationError("Receipt envelope shape is invalid.")
         if not isinstance(worker_envelope["payload"], Mapping) or not isinstance(provider_envelope["payload"], Mapping):
             raise ReceiptVerificationError("Receipt payload must be an object.")
         worker = dict(worker_envelope["payload"])
