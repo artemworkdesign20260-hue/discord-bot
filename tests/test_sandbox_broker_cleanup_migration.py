@@ -68,7 +68,9 @@ class SandboxBrokerCleanupMigrationTests(unittest.TestCase):
 
     def test_cleanup_claim_uses_one_atomic_skip_locked_claim(self):
         claim = self.sql.split("AS $claim_cleanup$", 2)[1].split("$claim_cleanup$;", 2)[0]
-        self.assertEqual(claim.count("FOR UPDATE SKIP LOCKED"), 1)
+        # One bounded quarantine batch and one due-job claim each use
+        # row locks with SKIP LOCKED, avoiding unbounded waits between workers.
+        self.assertEqual(claim.count("FOR UPDATE SKIP LOCKED"), 2)
         self.assertIn("cleanup_attempt_count < cleanup_attempt_limit", claim)
         self.assertIn("cleanup_lease_owner IS NOT NULL", claim)
         self.assertIn("cleanup_lease_expires_at <= clock_timestamp()", claim)
