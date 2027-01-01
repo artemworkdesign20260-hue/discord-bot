@@ -140,8 +140,20 @@ def generated_project_branch(root_dir: str, prefix: str = "generated-projects") 
     if (
         not root.parts
         or root.is_absolute()
-        or any(part in {"", ".", ".."} for part in root_parts)
         or "\\" in root_dir
+        or ":" in root_dir
+        or unicodedata.normalize("NFC", root_dir) != root_dir
+        or any(
+            part in {"", ".", ".."}
+            or part.endswith((".", " "))
+            or part.split(".", 1)[0].upper() in {
+                "CON", "PRN", "AUX", "NUL",
+                *(f"COM{index}" for index in range(1, 10)),
+                *(f"LPT{index}" for index in range(1, 10)),
+            }
+            or any(ord(character) < 32 or ord(character) == 127 for character in part)
+            for part in root_parts
+        )
     ):
         raise ValueError("Некоректний кореневий каталог проєкту.")
 
