@@ -2,6 +2,7 @@ import time
 import unittest
 
 from sandbox_broker_postgres import PostgresBrokerAuthAdapters
+from sandbox_broker_protocol import QAJobSubmission
 
 
 class FakePool:
@@ -99,6 +100,58 @@ class PostgresBrokerAuthAdaptersTests(unittest.IsolatedAsyncioTestCase):
             await self.adapters.consume_nonce(
                 "broker-key-001", "abcdefghijklmnopqrstuv", 1893456000
             )
+
+
+    async def test_enqueue_binds_authenticated_tenant_and_submission_fields(self):
+        submission = QAJobSubmission(
+            idempotency_key="idempotency-key-0001",
+            artifact_ref="sha256:" + "a" * 64,
+            artifact_sha256="a" * 64,
+            platform="Discord",
+            qa_profile="discord-offline-v1",
+            deadline_seconds=300,
+            max_attempts=2,
+        )
+        self.pool.scalar = {
+            "job_id": "job-broker-001",
+            "state": "QUEUED",
+            "artifact_sha256": "a" * 64,
+        }
+        result = await self.adapters.enqueue_job("tenant-alpha-01", submission)
+        self.assertEqual(result["state"], "QUEUED")
+        query, args = self.pool.calls[-1]
+        self.assertIn("sandbox_broker_enqueue_job", query)
+        self.assertEqual(args, (
+            "idempotency-key-0001", "tenant-alpha-01", "a" * 64, 300, 2
+        ))
+
+    async def test_enqueue_rejects_mismatched_digest_result(self):
+        submission = QAJobSubmission(
+            idempotency_key="idempotency-key-0001",
+            artifact_ref="sha256:" + "a" * 64,
+            artifact_sha256="a" * 64,
+            platform="Discord",
+            qa_profile="discord-offline-v1",
+        )
+        self.pool.scalar = {
+            "job_id": "job-broker-001",
+            "state": "QUEUED",
+            "artifact_sha256": "b" * 64,
+        }
+        with self.assertRaises(RuntimeError):
+            await self.adapters.enqueue_job("tenant-alpha-01", submission)
+
+    async def test_enqueue_rejects_invalid_tenant_before_database(self):
+        submission = QAJobSubmission(
+            idempotency_key="idempotency-key-0001",
+            artifact_ref="sha256:" + "a" * 64,
+            artifact_sha256="a" * 64,
+            platform="Discord",
+            qa_profile="discord-offline-v1",
+        )
+        with self.assertRaises(ValueError):
+            await self.adapters.enqueue_job("../tenant", submission)
+        self.assertEqual(self.pool.calls, [])
 
 
 if __name__ == "__main__":
