@@ -46,7 +46,7 @@ class SandboxBrokerReceiptKeyImmutabilityMigrationTests(unittest.TestCase):
 
     def test_revocation_is_irreversible_and_delete_is_blocked(self):
         body = self.sql.split("AS $guard_receipt_key$", 1)[1].split("$guard_receipt_key$;", 1)[0]
-        self.assertIn("IF TG_OP = 'DELETE' THEN", body)
+        self.assertIn("IF TG_OP IN ('DELETE', 'TRUNCATE') THEN", body)
         self.assertIn("OLD.revoked_at IS NOT NULL", body)
         self.assertIn("NEW.revoked_at IS DISTINCT FROM OLD.revoked_at", body)
         self.assertIn("BEFORE UPDATE OR DELETE", self.sql)
