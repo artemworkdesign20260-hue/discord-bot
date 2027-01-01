@@ -37,7 +37,7 @@ _WORKER_FIELDS = frozenset({
 _PROVIDER_FIELDS = frozenset({
     "version", "issuer", "key_id", "job_id", "tenant_id", "attempt_count",
     "lease_revision", "artifact_sha256", "qa_profile", "runner_image_digest",
-    "receipt_id", "issued_at", "expires_at", "worker_id", "resource_id", "isolation_attestation_sha256", "cleanup_status",
+    "receipt_id", "issued_at", "expires_at", "worker_id", "resource_id", "isolation_status", "isolation_attestation_sha256", "cleanup_status",
 })
 
 
@@ -176,6 +176,51 @@ def _check_common_binding(payload: Mapping, assignment: WorkerAssignment) -> Non
             raise ReceiptVerificationError(f"Receipt does not match assigned {field}.")
 
 
+
+def _reject_duplicate_pairs(pairs: list[tuple[str, object]]) -> dict:
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ReceiptVerificationError("Receipt JSON contains a duplicate object key.")
+        result[key] = value
+    return result
+
+
+def _reject_json_constant(value: str):
+    raise ReceiptVerificationError("Receipt JSON contains a non-finite number.")
+
+
+def parse_receipt_envelope(raw: bytes | str) -> Mapping:
+    """Parse bounded UTF-8 JSON while rejecting duplicate keys and NaN/Infinity."""
+    if isinstance(raw, bytes):
+        if len(raw) > 16 * 1024:
+            raise ReceiptVerificationError("Receipt envelope is too large.")
+        try:
+            raw = raw.decode("utf-8", errors="strict")
+        except UnicodeDecodeError as error:
+            raise ReceiptVerificationError("Receipt envelope is not valid UTF-8.") from error
+    elif isinstance(raw, str):
+        try:
+            if len(raw.encode("utf-8")) > 16 * 1024:
+                raise ReceiptVerificationError("Receipt envelope is too large.")
+        except UnicodeEncodeError as error:
+            raise ReceiptVerificationError("Receipt envelope is not valid UTF-8.") from error
+    else:
+        raise ReceiptVerificationError("Receipt envelope must be UTF-8 JSON.")
+    try:
+        value = json.loads(
+            raw, object_pairs_hook=_reject_duplicate_pairs,
+            parse_constant=_reject_json_constant,
+        )
+    except ReceiptVerificationError:
+        raise
+    except (json.JSONDecodeError, TypeError, ValueError) as error:
+        raise ReceiptVerificationError("Receipt envelope JSON is invalid.") from error
+    if not isinstance(value, Mapping):
+        raise ReceiptVerificationError("Receipt envelope must be a JSON object.")
+    return value
+
+
 def verify_worker_and_cleanup_receipts(
     assignment: WorkerAssignment,
     worker_envelope: Mapping,
@@ -240,6 +285,8 @@ def verify_worker_and_cleanup_receipts(
         raise ReceiptVerificationError("Provider receipt worker identity does not match the assignment.")
     if not isinstance(provider["resource_id"], str) or not _ID.fullmatch(provider["resource_id"]):
         raise ReceiptVerificationError("Provider resource identity is invalid.")
+    if provider["isolation_status"] != "ISOLATED":
+        raise ReceiptVerificationError("Provider has not attested an isolated execution boundary.")
     if (
         not isinstance(provider["isolation_attestation_sha256"], str)
         or not _SHA256.fullmatch(provider["isolation_attestation_sha256"])
