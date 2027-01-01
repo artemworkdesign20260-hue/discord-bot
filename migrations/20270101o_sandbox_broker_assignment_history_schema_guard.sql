@@ -136,8 +136,8 @@ BEGIN
           AND constraint_row.convalidated;
 
         IF actual_definition IS DISTINCT FROM required_check.expected_expression THEN
-            RAISE EXCEPTION 'worker assignment history constraint is missing, unvalidated, or has unexpected definition: %',
-                required_check.constraint_name;
+            RAISE EXCEPTION 'worker assignment history constraint has unexpected definition: %, actual=%, expected=%',
+                required_check.constraint_name, actual_definition, required_check.expected_expression;
         END IF;
     END LOOP;
 
