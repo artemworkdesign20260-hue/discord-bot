@@ -366,7 +366,7 @@ ALTER FUNCTION public.sandbox_broker_claim_cleanup(TEXT, TEXT, INTEGER)
 REVOKE CREATE ON SCHEMA public FROM sandbox_broker_cleanup_owner;
 
 REVOKE ALL ON FUNCTION public.sandbox_broker_claim_cleanup(TEXT, TEXT, INTEGER)
-    FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker;
+    FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker CASCADE;
 GRANT EXECUTE ON FUNCTION public.sandbox_broker_claim_cleanup(TEXT, TEXT, INTEGER)
     TO sandbox_broker_supervisor;
 
@@ -423,7 +423,7 @@ REVOKE CREATE ON SCHEMA public FROM sandbox_broker_cleanup_owner;
 
 REVOKE ALL ON FUNCTION public.sandbox_broker_heartbeat_cleanup(
     TEXT, TEXT, TEXT, BIGINT, INTEGER
-) FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker;
+) FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker CASCADE;
 GRANT EXECUTE ON FUNCTION public.sandbox_broker_heartbeat_cleanup(
     TEXT, TEXT, TEXT, BIGINT, INTEGER
 ) TO sandbox_broker_supervisor;
@@ -477,7 +477,7 @@ REVOKE CREATE ON SCHEMA public FROM sandbox_broker_cleanup_owner;
 
 REVOKE ALL ON FUNCTION public.sandbox_broker_schedule_cleanup_retry(
     TEXT, TEXT, TEXT, BIGINT, TIMESTAMPTZ, TEXT
-) FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker;
+) FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker CASCADE;
 GRANT EXECUTE ON FUNCTION public.sandbox_broker_schedule_cleanup_retry(
     TEXT, TEXT, TEXT, BIGINT, TIMESTAMPTZ, TEXT
 ) TO sandbox_broker_supervisor;
@@ -542,10 +542,10 @@ BEGIN
           )
     LOOP
         EXECUTE pg_catalog.format(
-            'REVOKE ALL ON FUNCTION public.%I(%s) FROM PUBLIC',
+            'REVOKE ALL ON FUNCTION public.%I(%s) FROM PUBLIC CASCADE',
             function_record.proname,
             function_record.identity_arguments
-        );
+        ) CASCADE;
 
         FOR grantee_record IN
             SELECT DISTINCT role.rolname
@@ -564,11 +564,11 @@ BEGIN
               )
         LOOP
             EXECUTE pg_catalog.format(
-                'REVOKE ALL ON FUNCTION public.%I(%s) FROM %I',
+                'REVOKE ALL ON FUNCTION public.%I(%s) FROM %I CASCADE',
                 function_record.proname,
                 function_record.identity_arguments,
                 grantee_record.rolname
-            );
+            ) CASCADE;
         END LOOP;
 
         -- The supervisor may execute these functions but must never delegate
