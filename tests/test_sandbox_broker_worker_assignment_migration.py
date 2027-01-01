@@ -77,6 +77,7 @@ class SandboxBrokerWorkerAssignmentMigrationTests(unittest.TestCase):
         self.assertIn("REVOKE sandbox_broker_assignment_owner FROM CURRENT_USER", self.sql)
         self.assertIn("DO $function_acl_hardening$", self.sql)
         self.assertIn("pg_catalog.aclexplode", self.sql)
+        self.assertIn("expected exactly one broker worker assignment function", self.sql)
         self.assertIn("privilege.grantee NOT IN (owner_oid, supervisor_oid)", self.sql)
         self.assertIn("REVOKE GRANT OPTION FOR EXECUTE ON FUNCTION", self.sql)
         grants = re.findall(
