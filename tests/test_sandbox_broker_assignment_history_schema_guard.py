@@ -50,6 +50,19 @@ class SandboxBrokerAssignmentHistorySchemaGuardTests(unittest.TestCase):
         self.assertIn("constraint_row.contype = 'c'", self.sql)
         self.assertIn("< 9", self.sql)
         self.assertIn("RAISE EXCEPTION", self.sql)
+        for constraint_name in (
+            "sandbox_broker_worker_assignments_tenant_id_check",
+            "sandbox_broker_worker_assignments_attempt_count_check",
+            "sandbox_broker_worker_assignments_worker_id_check",
+            "sandbox_broker_worker_assignments_lease_revision_check",
+            "sandbox_broker_worker_assignments_artifact_sha256_check",
+            "sandbox_broker_worker_assignments_platform_check",
+            "sandbox_broker_worker_assignments_qa_profile_check",
+            "sandbox_broker_worker_assignments_runner_image_digest_check",
+            "sandbox_broker_worker_assignments_check",
+        ):
+            with self.subTest(constraint_name=constraint_name):
+                self.assertIn(constraint_name, self.sql)
 
 
 if __name__ == "__main__":
