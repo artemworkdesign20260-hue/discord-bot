@@ -125,7 +125,10 @@ BEGIN
        OR COALESCE(p_lease_token_hash, '') !~ '^[0-9a-f]{64}$'
        OR p_expected_revision IS NULL OR p_expected_revision < 1
        OR p_expected_attempt_count IS NULL OR p_expected_attempt_count < 1
-       OR COALESCE(p_expected_tenant_id, '') !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}
+       OR COALESCE(p_expected_tenant_id, '') !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
+       OR COALESCE(p_expected_artifact_sha256, '') !~ '^[0-9a-f]{64}$'
+       OR COALESCE(p_worker_id, '') !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$'
+       OR COALESCE(p_runner_image_digest, '') !~ '^[0-9a-f]{64}$' THEN
         RAISE EXCEPTION 'broker worker assignment arguments are invalid'
             USING ERRCODE = '22023';
     END IF;
@@ -184,7 +187,7 @@ BEGIN
         WHERE namespace.nspname = 'public'
           AND procedure.proname = 'sandbox_broker_assign_worker'
           AND pg_catalog.oidvectortypes(procedure.proargtypes)
-              = 'text, text, text, bigint, text, text'
+              = 'text, text, text, bigint, integer, text, text, text, text'
     ) <> 1 THEN
         RAISE EXCEPTION 'expected exactly one broker worker assignment function';
     END IF;
@@ -199,7 +202,7 @@ BEGIN
     WHERE namespace.nspname = 'public'
       AND procedure.proname = 'sandbox_broker_assign_worker'
       AND pg_catalog.oidvectortypes(procedure.proargtypes)
-          = 'text, text, text, bigint, text, text';
+          = 'text, text, text, bigint, integer, text, text, text, text';
 
     IF assignment_oid IS NULL THEN
         RAISE EXCEPTION 'expected broker worker assignment function is missing';
@@ -287,7 +290,7 @@ BEGIN
         WHERE namespace.nspname = 'public'
           AND procedure.proname = 'sandbox_broker_assign_worker'
           AND pg_catalog.oidvectortypes(procedure.proargtypes)
-              = 'text, text, text, bigint, text, text'
+              = 'text, text, text, bigint, integer, text, text, text, text'
     ) <> 1 THEN
         RAISE EXCEPTION 'expected exactly one broker worker assignment function';
     END IF;
@@ -302,7 +305,7 @@ BEGIN
     WHERE namespace.nspname = 'public'
       AND procedure.proname = 'sandbox_broker_assign_worker'
       AND pg_catalog.oidvectortypes(procedure.proargtypes)
-          = 'text, text, text, bigint, text, text';
+          = 'text, text, text, bigint, integer, text, text, text, text';
 
     IF assignment_oid IS NULL THEN
         RAISE EXCEPTION 'expected broker worker assignment function is missing';
@@ -390,7 +393,7 @@ BEGIN
         WHERE namespace.nspname = 'public'
           AND procedure.proname = 'sandbox_broker_assign_worker'
           AND pg_catalog.oidvectortypes(procedure.proargtypes)
-              = 'text, text, text, bigint, text, text'
+              = 'text, text, text, bigint, integer, text, text, text, text'
     ) <> 1 THEN
         RAISE EXCEPTION 'expected exactly one broker worker assignment function';
     END IF;
@@ -405,7 +408,7 @@ BEGIN
     WHERE namespace.nspname = 'public'
       AND procedure.proname = 'sandbox_broker_assign_worker'
       AND pg_catalog.oidvectortypes(procedure.proargtypes)
-          = 'text, text, text, bigint, text, text';
+          = 'text, text, text, bigint, integer, text, text, text, text';
 
     IF assignment_oid IS NULL THEN
         RAISE EXCEPTION 'expected broker worker assignment function is missing';
@@ -497,7 +500,7 @@ BEGIN
         WHERE namespace.nspname = 'public'
           AND procedure.proname = 'sandbox_broker_assign_worker'
           AND pg_catalog.oidvectortypes(procedure.proargtypes)
-              = 'text, text, text, bigint, text, text'
+              = 'text, text, text, bigint, integer, text, text, text, text'
     ) <> 1 THEN
         RAISE EXCEPTION 'expected exactly one broker worker assignment function';
     END IF;
@@ -512,7 +515,7 @@ BEGIN
     WHERE namespace.nspname = 'public'
       AND procedure.proname = 'sandbox_broker_assign_worker'
       AND pg_catalog.oidvectortypes(procedure.proargtypes)
-          = 'text, text, text, bigint, text, text';
+          = 'text, text, text, bigint, integer, text, text, text, text';
 
     IF assignment_oid IS NULL THEN
         RAISE EXCEPTION 'expected broker worker assignment function is missing';
@@ -600,7 +603,7 @@ BEGIN
         WHERE namespace.nspname = 'public'
           AND procedure.proname = 'sandbox_broker_assign_worker'
           AND pg_catalog.oidvectortypes(procedure.proargtypes)
-              = 'text, text, text, bigint, text, text'
+              = 'text, text, text, bigint, integer, text, text, text, text'
     ) <> 1 THEN
         RAISE EXCEPTION 'expected exactly one broker worker assignment function';
     END IF;
@@ -615,7 +618,7 @@ BEGIN
     WHERE namespace.nspname = 'public'
       AND procedure.proname = 'sandbox_broker_assign_worker'
       AND pg_catalog.oidvectortypes(procedure.proargtypes)
-          = 'text, text, text, bigint, text, text';
+          = 'text, text, text, bigint, integer, text, text, text, text';
 
     IF assignment_oid IS NULL THEN
         RAISE EXCEPTION 'expected broker worker assignment function is missing';
@@ -703,7 +706,7 @@ BEGIN
         WHERE namespace.nspname = 'public'
           AND procedure.proname = 'sandbox_broker_assign_worker'
           AND pg_catalog.oidvectortypes(procedure.proargtypes)
-              = 'text, text, text, bigint, text, text'
+              = 'text, text, text, bigint, integer, text, text, text, text'
     ) <> 1 THEN
         RAISE EXCEPTION 'expected exactly one broker worker assignment function';
     END IF;
@@ -718,7 +721,7 @@ BEGIN
     WHERE namespace.nspname = 'public'
       AND procedure.proname = 'sandbox_broker_assign_worker'
       AND pg_catalog.oidvectortypes(procedure.proargtypes)
-          = 'text, text, text, bigint, text, text';
+          = 'text, text, text, bigint, integer, text, text, text, text';
 
     IF assignment_oid IS NULL THEN
         RAISE EXCEPTION 'expected broker worker assignment function is missing';
@@ -810,7 +813,7 @@ BEGIN
         WHERE namespace.nspname = 'public'
           AND procedure.proname = 'sandbox_broker_assign_worker'
           AND pg_catalog.oidvectortypes(procedure.proargtypes)
-              = 'text, text, text, bigint, text, text'
+              = 'text, text, text, bigint, integer, text, text, text, text'
     ) <> 1 THEN
         RAISE EXCEPTION 'expected exactly one broker worker assignment function';
     END IF;
@@ -825,7 +828,7 @@ BEGIN
     WHERE namespace.nspname = 'public'
       AND procedure.proname = 'sandbox_broker_assign_worker'
       AND pg_catalog.oidvectortypes(procedure.proargtypes)
-          = 'text, text, text, bigint, text, text';
+          = 'text, text, text, bigint, integer, text, text, text, text';
 
     IF assignment_oid IS NULL THEN
         RAISE EXCEPTION 'expected broker worker assignment function is missing';
@@ -913,7 +916,7 @@ BEGIN
         WHERE namespace.nspname = 'public'
           AND procedure.proname = 'sandbox_broker_assign_worker'
           AND pg_catalog.oidvectortypes(procedure.proargtypes)
-              = 'text, text, text, bigint, text, text'
+              = 'text, text, text, bigint, integer, text, text, text, text'
     ) <> 1 THEN
         RAISE EXCEPTION 'expected exactly one broker worker assignment function';
     END IF;
@@ -928,7 +931,7 @@ BEGIN
     WHERE namespace.nspname = 'public'
       AND procedure.proname = 'sandbox_broker_assign_worker'
       AND pg_catalog.oidvectortypes(procedure.proargtypes)
-          = 'text, text, text, bigint, text, text';
+          = 'text, text, text, bigint, integer, text, text, text, text';
 
     IF assignment_oid IS NULL THEN
         RAISE EXCEPTION 'expected broker worker assignment function is missing';
@@ -1016,7 +1019,7 @@ BEGIN
         WHERE namespace.nspname = 'public'
           AND procedure.proname = 'sandbox_broker_assign_worker'
           AND pg_catalog.oidvectortypes(procedure.proargtypes)
-              = 'text, text, text, bigint, text, text'
+              = 'text, text, text, bigint, integer, text, text, text, text'
     ) <> 1 THEN
         RAISE EXCEPTION 'expected exactly one broker worker assignment function';
     END IF;
@@ -1031,7 +1034,7 @@ BEGIN
     WHERE namespace.nspname = 'public'
       AND procedure.proname = 'sandbox_broker_assign_worker'
       AND pg_catalog.oidvectortypes(procedure.proargtypes)
-          = 'text, text, text, bigint, text, text';
+          = 'text, text, text, bigint, integer, text, text, text, text';
 
     IF assignment_oid IS NULL THEN
         RAISE EXCEPTION 'expected broker worker assignment function is missing';
@@ -1123,7 +1126,7 @@ BEGIN
         WHERE namespace.nspname = 'public'
           AND procedure.proname = 'sandbox_broker_assign_worker'
           AND pg_catalog.oidvectortypes(procedure.proargtypes)
-              = 'text, text, text, bigint, text, text'
+              = 'text, text, text, bigint, integer, text, text, text, text'
     ) <> 1 THEN
         RAISE EXCEPTION 'expected exactly one broker worker assignment function';
     END IF;
@@ -1138,7 +1141,7 @@ BEGIN
     WHERE namespace.nspname = 'public'
       AND procedure.proname = 'sandbox_broker_assign_worker'
       AND pg_catalog.oidvectortypes(procedure.proargtypes)
-          = 'text, text, text, bigint, text, text';
+          = 'text, text, text, bigint, integer, text, text, text, text';
 
     IF assignment_oid IS NULL THEN
         RAISE EXCEPTION 'expected broker worker assignment function is missing';
@@ -1226,7 +1229,7 @@ BEGIN
         WHERE namespace.nspname = 'public'
           AND procedure.proname = 'sandbox_broker_assign_worker'
           AND pg_catalog.oidvectortypes(procedure.proargtypes)
-              = 'text, text, text, bigint, text, text'
+              = 'text, text, text, bigint, integer, text, text, text, text'
     ) <> 1 THEN
         RAISE EXCEPTION 'expected exactly one broker worker assignment function';
     END IF;
@@ -1241,7 +1244,7 @@ BEGIN
     WHERE namespace.nspname = 'public'
       AND procedure.proname = 'sandbox_broker_assign_worker'
       AND pg_catalog.oidvectortypes(procedure.proargtypes)
-          = 'text, text, text, bigint, text, text';
+          = 'text, text, text, bigint, integer, text, text, text, text';
 
     IF assignment_oid IS NULL THEN
         RAISE EXCEPTION 'expected broker worker assignment function is missing';
@@ -1329,7 +1332,7 @@ BEGIN
         WHERE namespace.nspname = 'public'
           AND procedure.proname = 'sandbox_broker_assign_worker'
           AND pg_catalog.oidvectortypes(procedure.proargtypes)
-              = 'text, text, text, bigint, text, text'
+              = 'text, text, text, bigint, integer, text, text, text, text'
     ) <> 1 THEN
         RAISE EXCEPTION 'expected exactly one broker worker assignment function';
     END IF;
@@ -1344,7 +1347,7 @@ BEGIN
     WHERE namespace.nspname = 'public'
       AND procedure.proname = 'sandbox_broker_assign_worker'
       AND pg_catalog.oidvectortypes(procedure.proargtypes)
-          = 'text, text, text, bigint, text, text';
+          = 'text, text, text, bigint, integer, text, text, text, text';
 
     IF assignment_oid IS NULL THEN
         RAISE EXCEPTION 'expected broker worker assignment function is missing';
@@ -1435,7 +1438,7 @@ BEGIN
         WHERE namespace.nspname = 'public'
           AND procedure.proname = 'sandbox_broker_assign_worker'
           AND pg_catalog.oidvectortypes(procedure.proargtypes)
-              = 'text, text, text, bigint, text, text'
+              = 'text, text, text, bigint, integer, text, text, text, text'
     ) <> 1 THEN
         RAISE EXCEPTION 'expected exactly one broker worker assignment function';
     END IF;
@@ -1450,7 +1453,7 @@ BEGIN
     WHERE namespace.nspname = 'public'
       AND procedure.proname = 'sandbox_broker_assign_worker'
       AND pg_catalog.oidvectortypes(procedure.proargtypes)
-          = 'text, text, text, bigint, text, text';
+          = 'text, text, text, bigint, integer, text, text, text, text';
 
     IF assignment_oid IS NULL THEN
         RAISE EXCEPTION 'expected broker worker assignment function is missing';
@@ -1538,7 +1541,7 @@ BEGIN
         WHERE namespace.nspname = 'public'
           AND procedure.proname = 'sandbox_broker_assign_worker'
           AND pg_catalog.oidvectortypes(procedure.proargtypes)
-              = 'text, text, text, bigint, text, text'
+              = 'text, text, text, bigint, integer, text, text, text, text'
     ) <> 1 THEN
         RAISE EXCEPTION 'expected exactly one broker worker assignment function';
     END IF;
@@ -1553,7 +1556,7 @@ BEGIN
     WHERE namespace.nspname = 'public'
       AND procedure.proname = 'sandbox_broker_assign_worker'
       AND pg_catalog.oidvectortypes(procedure.proargtypes)
-          = 'text, text, text, bigint, text, text';
+          = 'text, text, text, bigint, integer, text, text, text, text';
 
     IF assignment_oid IS NULL THEN
         RAISE EXCEPTION 'expected broker worker assignment function is missing';
@@ -1641,7 +1644,7 @@ BEGIN
         WHERE namespace.nspname = 'public'
           AND procedure.proname = 'sandbox_broker_assign_worker'
           AND pg_catalog.oidvectortypes(procedure.proargtypes)
-              = 'text, text, text, bigint, text, text'
+              = 'text, text, text, bigint, integer, text, text, text, text'
     ) <> 1 THEN
         RAISE EXCEPTION 'expected exactly one broker worker assignment function';
     END IF;
@@ -1656,7 +1659,7 @@ BEGIN
     WHERE namespace.nspname = 'public'
       AND procedure.proname = 'sandbox_broker_assign_worker'
       AND pg_catalog.oidvectortypes(procedure.proargtypes)
-          = 'text, text, text, bigint, text, text';
+          = 'text, text, text, bigint, integer, text, text, text, text';
 
     IF assignment_oid IS NULL THEN
         RAISE EXCEPTION 'expected broker worker assignment function is missing';
