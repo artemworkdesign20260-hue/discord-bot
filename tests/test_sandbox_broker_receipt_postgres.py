@@ -74,6 +74,23 @@ class PostgresReceiptTrustAdapterTests(unittest.IsolatedAsyncioTestCase):
             await adapter.consume_many((("unknown", "issuer", "key-id", "receiptId_123456789012"), self.entries[1]), expires_at=2_000_000_100, now=2_000_000_000)
         self.assertEqual(pool.calls, [])
 
+    async def test_consume_requires_one_worker_and_one_provider_receipt(self):
+        pool = FakeReceiptPool()
+        adapter = PostgresReceiptTrustAdapters(pool=pool)
+        worker_only = (
+            self.entries[0],
+            ("worker-result", "worker-attempt-0003", "worker-key-02", "workerReceiptNonce_abcdef"),
+        )
+        provider_only = (
+            self.entries[1],
+            ("provider-cleanup", "cloud-provider-2", "provider-key-02", "providerCleanupNonce_abcdef"),
+        )
+        with self.assertRaisesRegex(ValueError, "one Worker and one provider"):
+            await adapter.consume_many(worker_only, expires_at=2_000_000_100, now=2_000_000_000)
+        with self.assertRaisesRegex(ValueError, "one Worker and one provider"):
+            await adapter.consume_many(provider_only, expires_at=2_000_000_100, now=2_000_000_000)
+        self.assertEqual(pool.calls, [])
+
     async def test_unhashable_purpose_is_rejected_without_database_call(self):
         pool = FakeReceiptPool()
         adapter = PostgresReceiptTrustAdapters(pool=pool)
