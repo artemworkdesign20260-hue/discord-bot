@@ -265,6 +265,68 @@ class RenderCreateRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("payload->>'render_service_id' = $3", sql)
         self.assertIn("status = 'INTERRUPTED'", sql)
 
+    async def test_recovery_visits_every_page_even_when_all_early_rows_are_unresolvable(self):
+        source_path = Path(__file__).resolve().parents[1] / "main.py"
+        tree = ast.parse(source_path.read_text(encoding="utf-8"))
+        function = next(
+            node for node in tree.body
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "recover_unlinked_render_services"
+        )
+        fetch_calls = []
+
+        class FakeConnection:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, exc_type, exc, tb):
+                return False
+
+            async def fetchval(self, query):
+                self_outer.assertIn("SELECT MAX(order_id)", query)
+                return 205
+
+            async def fetch(self, query, after_id, upper_id):
+                fetch_calls.append((after_id, upper_id))
+                self_outer.assertIn("ORDER BY order_id ASC", query)
+                return [
+                    {"order_id": order_id, "payload": {}}
+                    for order_id in range(after_id + 1, upper_id + 1)
+                ][:100]
+
+        class FakePool:
+            def acquire(self):
+                return FakeConnection()
+
+        self_outer = self
+        session = FakeSession(FakeResponse(status=200, body=[{"id": "owner_expected"}]))
+        namespace = {
+            "aiohttp": FakeAiohttp(session),
+            "asyncio": asyncio,
+            "json": json,
+            "db_pool": FakePool(),
+            "RENDER_API_KEY": "test-render-key",
+            "GITHUB_REPO": "owner/projects",
+            "validate_github_repo": lambda value: value,
+            "render_owner_id_from_response": lambda data: data[0]["id"],
+            "render_recovery_identity_from_order": lambda payload: None,
+        }
+        module = ast.Module(
+            body=[
+                ast.ImportFrom(
+                    module="__future__",
+                    names=[ast.alias(name="annotations")],
+                    level=0,
+                ),
+                function,
+            ],
+            type_ignores=[],
+        )
+        exec(compile(ast.fix_missing_locations(module), str(source_path), "exec"), namespace)
+        await namespace["recover_unlinked_render_services"]()
+
+        self.assertEqual(fetch_calls, [(0, 205), (100, 205), (200, 205)])
+
     def test_recovery_keyset_paginates_past_permanently_unresolved_rows(self):
         source_path = Path(__file__).resolve().parents[1] / "main.py"
         tree = ast.parse(source_path.read_text(encoding="utf-8"))
