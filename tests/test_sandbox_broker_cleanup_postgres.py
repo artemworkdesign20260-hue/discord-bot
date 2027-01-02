@@ -1093,6 +1093,40 @@ class SandboxBrokerCleanupPostgresTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(row["cleanup_lease_owner"], "supervisor-cleanup-test")
         self.assertEqual(row["cleanup_lease_token_hash"].strip(), token)
 
+    async def test_unconfirmed_cleanup_quarantines_and_preserves_outcome_candidate(self):
+        job_id, revision, token = await self.create_claimed_outcome_job()
+        finalized = await self.finish_cleanup(
+            self.connection, job_id, revision, token
+        )
+        self.assertTrue(finalized)
+        row = await self.connection.fetchrow(
+            """
+            SELECT state, cleanup_succeeded, cleanup_manual_review_required,
+                   cleanup_revision, cleanup_lease_owner,
+                   cleanup_lease_token_hash, cleanup_lease_expires_at,
+                   cleanup_lease_deadline_at, cleanup_last_error_code,
+                   outcome_candidate
+            FROM public.sandbox_broker_jobs WHERE job_id = $1
+            """,
+            job_id,
+        )
+        self.assertEqual(row["state"], "NEEDS_RECONCILIATION")
+        self.assertFalse(row["cleanup_succeeded"])
+        self.assertTrue(row["cleanup_manual_review_required"])
+        self.assertEqual(row["cleanup_revision"], revision + 1)
+        self.assertIsNone(row["cleanup_lease_owner"])
+        self.assertIsNone(row["cleanup_lease_token_hash"])
+        self.assertIsNone(row["cleanup_lease_expires_at"])
+        self.assertIsNone(row["cleanup_lease_deadline_at"])
+        self.assertEqual(row["cleanup_last_error_code"], "CLEANUP_UNCONFIRMED")
+        self.assertIsNotNone(row["outcome_candidate"])
+        candidate = (
+            json.loads(row["outcome_candidate"])
+            if isinstance(row["outcome_candidate"], str)
+            else row["outcome_candidate"]
+        )
+        self.assertEqual(candidate["status"], "FAILED")
+
     async def test_cleanup_finalization_serializes_before_concurrent_heartbeat(self):
         job_id, revision, token = await self.create_claimed_outcome_job()
         other = await asyncpg.connect(DSN, database=self.database)
