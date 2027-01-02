@@ -12,7 +12,7 @@ class ProviderResourceEvidenceTests(unittest.TestCase):
     def setUp(self):
         self.identity = ProviderResourceIdentity.from_mapping({
             "provider": "render",
-            "account_scope": "account-prod-us",
+            "account_scope": "qa-workspace-123",
             "resource_type": "service",
             "resource_id": "srv-abc123",
             "create_operation_id": "create-op-123",
@@ -83,7 +83,7 @@ class ProviderResourceEvidenceTests(unittest.TestCase):
     def test_expected_identity_is_revalidated_even_if_directly_constructed(self):
         invalid_expected = ProviderResourceIdentity(
             provider="render",
-            account_scope="account-prod-us",
+            account_scope="qa-workspace-123",
             resource_type="service",
             resource_id="srv-abc123",
             create_operation_id="create-op-123",
@@ -98,7 +98,7 @@ class ProviderResourceEvidenceTests(unittest.TestCase):
     def test_directly_constructed_invalid_receipt_cannot_confirm_absence(self):
         invalid = ProviderDestroyReceipt(
             provider="render",
-            account_scope="account-prod-us",
+            account_scope="qa-workspace-123",
             resource_type="service",
             resource_id="srv-abc123",
             create_operation_id="create-op-123",
@@ -115,7 +115,7 @@ class ProviderResourceEvidenceTests(unittest.TestCase):
 
         malformed = ProviderDestroyReceipt(
             provider="render",
-            account_scope="account-prod-us",
+            account_scope="qa-workspace-123",
             resource_type="service",
             resource_id="srv-abc123",
             create_operation_id="create-op-123",
