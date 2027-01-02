@@ -672,6 +672,7 @@ class RenderResourceObservationTests(unittest.TestCase):
                 "root_dir": "generated_projects/qa-run",
             },
             "credential_workspace_id": "workspace-qa-123",
+            "authenticated": True,
         }
 
     def observe(self, status, service=None, **overrides):
@@ -688,6 +689,12 @@ class RenderResourceObservationTests(unittest.TestCase):
         self.assertEqual(self.observe(404, previously_verified_identity=None), "UNKNOWN")
         self.assertEqual(self.observe(404, credential_workspace_id="workspace-other"), "UNKNOWN")
         self.assertEqual(self.observe(404, credential_workspace_id=""), "UNKNOWN")
+
+    def test_404_requires_explicit_authenticated_read(self):
+        self.assertEqual(self.observe(404, authenticated=False), "UNKNOWN")
+        self.assertEqual(self.observe(404, authenticated=None), "UNKNOWN")
+        self.assertEqual(self.observe(404, authenticated=1), "UNKNOWN")
+        self.assertEqual(self.observe(404, authenticated=True), "ABSENT")
 
     def test_persisted_identity_mismatch_or_legacy_boolean_fails_closed(self):
         for field, value in (
