@@ -518,28 +518,46 @@ def render_service_observation(
     repo: str,
     branch: str,
     root_dir: str,
-    previously_verified: bool,
-    expected_workspace_id: str,
+    previously_verified_identity: dict | None,
     credential_workspace_id: str,
 ) -> str:
     """Classify an authenticated Render GET without turning access failures into absence.
 
-    ABSENT is only meaningful after this exact service identity was previously
-    verified and the credential workspace ID exactly matches the persisted
-    workspace ID for that resource. A caller-provided boolean is insufficient:
-    callers must supply the actual configured credential scope and persisted
-    resource scope separately.
+    ABSENT is only meaningful after the exact resource identity was
+    previously persisted and verified. A boolean assertion is insufficient:
+    callers must pass the complete persisted identity record. The authenticated
+    credential workspace must exactly match the workspace ID in that record.
     """
     if type(status) is not int or not _valid_render_service_id(service_id):
         return "UNKNOWN"
-    if previously_verified is not True:
+    identity_fields = {
+        "workspace_id", "service_id", "service_name", "owner_id",
+        "repo", "branch", "root_dir",
+    }
+    if (
+        not isinstance(previously_verified_identity, dict)
+        or set(previously_verified_identity) != identity_fields
+        or any(
+            not isinstance(value, str) or not value.strip()
+            for value in previously_verified_identity.values()
+        )
+    ):
+        return "UNKNOWN"
+    expected_identity = {
+        "workspace_id": previously_verified_identity["workspace_id"],
+        "service_id": service_id,
+        "service_name": service_name,
+        "owner_id": owner_id,
+        "repo": repo,
+        "branch": branch,
+        "root_dir": root_dir,
+    }
+    if previously_verified_identity != expected_identity:
         return "UNKNOWN"
     if (
-        not isinstance(expected_workspace_id, str)
-        or not expected_workspace_id.strip()
-        or not isinstance(credential_workspace_id, str)
+        not isinstance(credential_workspace_id, str)
         or not credential_workspace_id.strip()
-        or expected_workspace_id != credential_workspace_id
+        or previously_verified_identity["workspace_id"] != credential_workspace_id
     ):
         return "UNKNOWN"
     expected_fields = (service_name, owner_id, repo, branch, root_dir)
