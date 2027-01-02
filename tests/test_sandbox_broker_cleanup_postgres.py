@@ -520,10 +520,14 @@ class SandboxBrokerCleanupPostgresTests(unittest.IsolatedAsyncioTestCase):
                 job_id,
             ), 1)
         finally:
-            if not persist_task.done():
-                persist_task.cancel()
-            if 'revoke_task' in locals() and not revoke_task.done():
-                revoke_task.cancel()
+            pending = [
+                task for task in (persist_task, locals().get("revoke_task"))
+                if task is not None and not task.done()
+            ]
+            for task in pending:
+                task.cancel()
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
             await writer.close()
             await revoker.close()
 
