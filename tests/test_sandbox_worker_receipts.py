@@ -1,5 +1,7 @@
 import base64
 import unittest
+from dataclasses import replace
+from datetime import datetime, timezone
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -33,6 +35,25 @@ class FakeReplayStore:
             return False
         self.consumed.update(entries)
         return True
+
+
+
+class FakeAtomicEvidenceStore:
+    requires_atomic_evidence_persistence = True
+
+    def __init__(self, *, result=True, missing_method=False):
+        self.result = result
+        self.calls = []
+        self.missing_method = missing_method
+
+    async def persist_verified_pair(self, receipt, *, expires_at, now):
+        if self.missing_method:
+            raise AssertionError("This method must not be called.")
+        self.calls.append((receipt, expires_at, now))
+        return self.result
+
+    async def consume_many(self, *args, **kwargs):
+        raise AssertionError("Atomic production adapter must never use nonce-only fallback.")
 
 
 class SandboxWorkerReceiptTests(unittest.IsolatedAsyncioTestCase):
@@ -133,9 +154,105 @@ class SandboxWorkerReceiptTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.assignment, self.assignment)
         self.assertEqual(result.status, "PASSED")
         self.assertEqual(result.provider_resource_id, "container-resource-123")
-        self.assertEqual(result.cleanup_observed_at, self.now - 5)
+        self.assertEqual(result.provider_receipt_issued_at, self.now - 5)
+        self.assertFalse(hasattr(result, "cleanup_observed_at"))
+        worker_envelope, provider_envelope = self.envelopes()
+        self.assertEqual(
+            result.worker_payload_canonical_json,
+            canonical_receipt_bytes(self.worker),
+        )
+        self.assertEqual(
+            result.worker_signature_bytes,
+            base64.urlsafe_b64decode(worker_envelope["signature"] + "=="),
+        )
+        self.assertEqual(
+            result.provider_payload_canonical_json,
+            canonical_receipt_bytes(self.provider),
+        )
+        self.assertEqual(
+            result.provider_signature_bytes,
+            base64.urlsafe_b64decode(provider_envelope["signature"] + "=="),
+        )
         self.assertEqual(len(self.replay.calls), 1)
         self.assertEqual(len(self.replay.calls[0][0]), 2)
+
+
+    async def test_atomic_evidence_store_persists_verified_pair_instead_of_nonce_only_fallback(self):
+        store = FakeAtomicEvidenceStore()
+        worker_envelope, provider_envelope = self.envelopes()
+        result = await verify_worker_and_cleanup_receipts(
+            self.assignment,
+            worker_envelope,
+            provider_envelope,
+            key_registry=self.registry,
+            replay_store=store,
+            expected_provider_issuer="cloud-provider",
+            now=self.now,
+        )
+        self.assertEqual(len(store.calls), 1)
+        persisted, expires_at, now = store.calls[0]
+        self.assertIs(persisted, result)
+        self.assertEqual(expires_at, self.now + 120)
+        self.assertEqual(now, self.now)
+        self.assertEqual(persisted.worker_payload_canonical_json, canonical_receipt_bytes(self.worker))
+
+    async def test_atomic_evidence_requirement_rejects_nonce_only_adapter(self):
+        class NonceOnlyProductionStore(FakeReplayStore):
+            requires_atomic_evidence_persistence = True
+
+        store = NonceOnlyProductionStore()
+        worker_envelope, provider_envelope = self.envelopes()
+        with self.assertRaisesRegex(ReceiptTrustUnavailable, "atomic evidence persistence"):
+            await verify_worker_and_cleanup_receipts(
+                self.assignment,
+                worker_envelope,
+                provider_envelope,
+                key_registry=self.registry,
+                replay_store=store,
+                expected_provider_issuer="cloud-provider",
+                now=self.now,
+            )
+        self.assertEqual(store.calls, [])
+
+
+    async def test_receipt_issuance_must_fall_within_authoritative_assignment_window(self):
+        assignment = replace(
+            self.assignment,
+            assigned_at=datetime.fromtimestamp(self.now - 10, tz=timezone.utc),
+            lease_deadline_at=datetime.fromtimestamp(self.now + 60, tz=timezone.utc),
+        )
+        worker = dict(self.worker, issued_at=self.now - 100)
+        provider = dict(self.provider, issued_at=self.now - 90)
+        worker_envelope, provider_envelope = self.envelopes(worker, provider)
+        with self.assertRaisesRegex(ReceiptVerificationError, "authoritative assignment window"):
+            await verify_worker_and_cleanup_receipts(
+                assignment,
+                worker_envelope,
+                provider_envelope,
+                key_registry=self.registry,
+                replay_store=self.replay,
+                expected_provider_issuer="cloud-provider",
+                now=self.now,
+            )
+        self.assertEqual(self.replay.calls, [])
+
+        expired_assignment = replace(
+            self.assignment,
+            assigned_at=datetime.fromtimestamp(self.now - 300, tz=timezone.utc),
+            lease_deadline_at=datetime.fromtimestamp(self.now - 90, tz=timezone.utc),
+        )
+        worker_envelope, provider_envelope = self.envelopes()
+        with self.assertRaisesRegex(ReceiptVerificationError, "authoritative assignment window"):
+            await verify_worker_and_cleanup_receipts(
+                expired_assignment,
+                worker_envelope,
+                provider_envelope,
+                key_registry=self.registry,
+                replay_store=self.replay,
+                expected_provider_issuer="cloud-provider",
+                now=self.now,
+            )
+        self.assertEqual(self.replay.calls, [])
 
     async def test_replay_retention_covers_the_longer_receipt_expiry(self):
         worker = dict(self.worker, expires_at=self.now + 200)
@@ -187,9 +304,14 @@ class SandboxWorkerReceiptTests(unittest.IsolatedAsyncioTestCase):
 
         class MutatingRegistry(FakeKeyRegistry):
             async def lookup_public_key(inner_self, issuer, key_id, purpose):
-                if purpose == "provider-cleanup":
-                    # Mutate the caller-owned envelope after the Worker signature
-                    # has been checked but before replay identities are consumed.
+                if purpose == "worker-result":
+                    # Both caller-owned envelopes must already be snapshotted
+                    # before the first asynchronous trust lookup.
+                    provider_envelope["payload"]["receipt_id"] = "attackerChosenNonce_123456"
+                    provider_envelope["payload"]["cleanup_status"] = "CLEANUP_PENDING"
+                elif purpose == "provider-cleanup":
+                    # Mutation after the Worker signature check must not change
+                    # the Worker result or the replay identity to be consumed.
                     worker_envelope["payload"]["receipt_id"] = "attackerChosenNonce_123456"
                     worker_envelope["payload"]["status"] = "FAILED"
                 return await super(MutatingRegistry, inner_self).lookup_public_key(
@@ -211,6 +333,18 @@ class SandboxWorkerReceiptTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(
             worker_envelope["payload"]["receipt_id"],
+            "attackerChosenNonce_123456",
+        )
+        self.assertEqual(
+            self.replay.calls[0][0][1][3],
+            "providerCleanupNonce_123456",
+        )
+        self.assertEqual(
+            result.provider_payload_canonical_json,
+            canonical_receipt_bytes(self.provider),
+        )
+        self.assertEqual(
+            provider_envelope["payload"]["receipt_id"],
             "attackerChosenNonce_123456",
         )
 
@@ -274,6 +408,12 @@ class SandboxWorkerReceiptTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(ReceiptVerificationError):
                     parse_receipt_envelope(raw)
 
+    def test_receipt_json_rejects_deeply_nested_non_object_envelope(self):
+        raw = b"[" * 6000 + b"]" * 6000
+        self.assertLessEqual(len(raw), 16 * 1024)
+        with self.assertRaisesRegex(ReceiptVerificationError, "must be a JSON object"):
+            parse_receipt_envelope(raw)
+
     def test_receipt_json_enforces_size_and_utf8(self):
         with self.assertRaisesRegex(ReceiptVerificationError, "too large"):
             parse_receipt_envelope(b" " * (16 * 1024 + 1))
@@ -290,6 +430,23 @@ class SandboxWorkerReceiptTests(unittest.IsolatedAsyncioTestCase):
         worker = dict(self.worker, cleanup_succeeded=True)
         with self.assertRaisesRegex(ReceiptVerificationError, "fields"):
             await self.verify(worker=worker)
+
+
+    def test_assignment_rejects_zero_length_authoritative_window(self):
+        instant = datetime.fromtimestamp(self.now, tz=timezone.utc)
+        with self.assertRaisesRegex(ValueError, "assignment identity is invalid"):
+            WorkerAssignment(
+                job_id="qa-job-123",
+                tenant_id="tenant-alpha-01",
+                attempt_count=2,
+                worker_id="worker-attempt-0002",
+                lease_revision=9,
+                artifact_sha256="a" * 64,
+                qa_profile="discord-offline-v1",
+                runner_image_digest="b" * 64,
+                assigned_at=instant,
+                lease_deadline_at=instant,
+            )
 
 
 if __name__ == "__main__":

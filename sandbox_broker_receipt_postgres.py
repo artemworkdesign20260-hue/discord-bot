@@ -25,7 +25,9 @@ class ReceiptDatabasePool(Protocol):
 
 
 class PostgresReceiptTrustAdapters:
-    """Trusted public-key lookup and atomic dual-receipt replay consumption."""
+    """Trusted key lookup and atomic signed-evidence plus replay persistence."""
+
+    requires_atomic_evidence_persistence = True
 
     def __init__(self, *, pool: ReceiptDatabasePool):
         self._pool = pool
@@ -109,3 +111,86 @@ class PostgresReceiptTrustAdapters:
         if type(accepted) is not bool:
             raise RuntimeError("Receipt replay store returned an invalid result.")
         return accepted
+
+    async def persist_verified_pair(
+        self,
+        verified_receipt: object,
+        *,
+        expires_at: int,
+        now: int,
+    ) -> bool:
+        """Atomically store exact signed bytes and both replay IDs in PostgreSQL.
+
+        This production path deliberately has no nonce-only fallback. The
+        caller must have verified both signatures before constructing the
+        VerifiedWorkerReceipt object supplied here.
+        """
+        assignment = getattr(verified_receipt, "assignment", None)
+        if (
+            assignment is None
+            or type(expires_at) is not int
+            or type(now) is not int
+            or expires_at <= now
+        ):
+            raise ValueError("Verified receipt persistence arguments are invalid.")
+        assigned_at = getattr(assignment, "assigned_at", None)
+        lease_deadline_at = getattr(assignment, "lease_deadline_at", None)
+        if (
+            getattr(assignment, "platform", None) != "Discord"
+            or not isinstance(assigned_at, datetime)
+            or not isinstance(lease_deadline_at, datetime)
+            or assigned_at.tzinfo is None
+            or lease_deadline_at.tzinfo is None
+            or assigned_at.utcoffset() is None
+            or lease_deadline_at.utcoffset() is None
+            or assigned_at >= lease_deadline_at
+        ):
+            raise ValueError("Authoritative assignment snapshot is incomplete.")
+        worker_payload = getattr(verified_receipt, "worker_payload_canonical_json", None)
+        worker_signature = getattr(verified_receipt, "worker_signature_bytes", None)
+        provider_payload = getattr(verified_receipt, "provider_payload_canonical_json", None)
+        provider_signature = getattr(verified_receipt, "provider_signature_bytes", None)
+        if (
+            not isinstance(worker_payload, bytes) or not 1 <= len(worker_payload) <= 16 * 1024
+            or not isinstance(provider_payload, bytes) or not 1 <= len(provider_payload) <= 16 * 1024
+            or not isinstance(worker_signature, bytes) or len(worker_signature) != 64
+            or not isinstance(provider_signature, bytes) or len(provider_signature) != 64
+        ):
+            raise ValueError("Verified receipt signed bytes are invalid.")
+        assignment_snapshot = {
+            "job_id": assignment.job_id,
+            "tenant_id": assignment.tenant_id,
+            "attempt_count": assignment.attempt_count,
+            "worker_id": assignment.worker_id,
+            "lease_revision": assignment.lease_revision,
+            "artifact_sha256": assignment.artifact_sha256,
+            "platform": assignment.platform,
+            "qa_profile": assignment.qa_profile,
+            "runner_image_digest": assignment.runner_image_digest,
+            "assigned_at": assigned_at.isoformat(),
+            "lease_deadline_at": lease_deadline_at.isoformat(),
+        }
+        try:
+            assignment_json = json.dumps(
+                assignment_snapshot, sort_keys=True, separators=(",", ":"), allow_nan=False
+            )
+            expiry = datetime.fromtimestamp(expires_at, tz=timezone.utc)
+            accepted = await self._pool.fetchval(
+                """
+                SELECT public.sandbox_broker_persist_verified_receipt_pair(
+                    $1::jsonb, $2::bytea, $3::bytea, $4::bytea, $5::bytea, $6::timestamptz
+                )
+                """,
+                assignment_json,
+                worker_payload,
+                worker_signature,
+                provider_payload,
+                provider_signature,
+                expiry,
+            )
+        except Exception as error:
+            raise RuntimeError("Atomic receipt evidence persistence is unavailable.") from error
+        if type(accepted) is not bool:
+            raise RuntimeError("Atomic receipt evidence persistence returned an invalid result.")
+        return accepted
+

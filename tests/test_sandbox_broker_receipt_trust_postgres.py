@@ -14,6 +14,11 @@ MIGRATION = (
     / "migrations"
     / "20270101m_sandbox_broker_receipt_trust_registry.sql"
 )
+KEY_GUARD_MIGRATION = (
+    Path(__file__).resolve().parents[1]
+    / "migrations"
+    / "20270101q_sandbox_broker_receipt_key_immutability.sql"
+)
 
 
 @unittest.skipUnless(DSN, "dedicated ephemeral PostgreSQL test service is not configured")
@@ -44,8 +49,40 @@ class SandboxBrokerReceiptTrustPostgresTests(unittest.IsolatedAsyncioTestCase):
             )
             await self.connection.execute(MIGRATION.read_text(encoding="utf-8"))
 
-        await self.connection.execute("DELETE FROM public.sandbox_broker_receipt_nonces")
-        await self.connection.execute("DELETE FROM public.sandbox_broker_receipt_keys")
+        guard_exists = await self.connection.fetchval(
+            """
+            SELECT EXISTS (
+                SELECT 1 FROM pg_catalog.pg_trigger
+                WHERE tgname = 'sandbox_broker_receipt_keys_immutable'
+                  AND NOT tgisinternal
+            )
+            """
+        )
+        if not guard_exists:
+            await self.connection.execute(KEY_GUARD_MIGRATION.read_text(encoding="utf-8"))
+
+        # Only the ephemeral test database owner disables the append-only
+        # trigger for fixture reset. Production code has no such path.
+        await self.connection.execute(
+            "ALTER TABLE public.sandbox_broker_receipt_keys "
+            "DISABLE TRIGGER sandbox_broker_receipt_keys_immutable"
+        )
+        await self.connection.execute(
+            "ALTER TABLE public.sandbox_broker_receipt_keys "
+            "DISABLE TRIGGER sandbox_broker_receipt_keys_no_truncate"
+        )
+        await self.connection.execute(
+            "TRUNCATE TABLE public.sandbox_broker_receipt_nonces, "
+            "public.sandbox_broker_receipt_keys"
+        )
+        await self.connection.execute(
+            "ALTER TABLE public.sandbox_broker_receipt_keys "
+            "ENABLE TRIGGER sandbox_broker_receipt_keys_immutable"
+        )
+        await self.connection.execute(
+            "ALTER TABLE public.sandbox_broker_receipt_keys "
+            "ENABLE TRIGGER sandbox_broker_receipt_keys_no_truncate"
+        )
         now = datetime.now(timezone.utc)
         self.valid_until = now + timedelta(minutes=10)
         await self.connection.executemany(
@@ -92,12 +129,136 @@ class SandboxBrokerReceiptTrustPostgresTests(unittest.IsolatedAsyncioTestCase):
     async def consume(self, entries):
         return await self.consume_on(self.connection, entries)
 
+    async def test_guard_function_is_owned_by_dedicated_receipt_role(self):
+        guard = await self.connection.fetchrow(
+            """
+            SELECT
+                pg_catalog.pg_get_userbyid(procedure.proowner) AS owner,
+                procedure.prosecdef AS security_definer,
+                pg_catalog.has_function_privilege(
+                    'sandbox_broker_api', procedure.oid, 'EXECUTE'
+                ) AS api_can_execute,
+                pg_catalog.has_function_privilege(
+                    'sandbox_broker_worker', procedure.oid, 'EXECUTE'
+                ) AS worker_can_execute,
+                pg_catalog.has_function_privilege(
+                    'sandbox_broker_supervisor', procedure.oid, 'EXECUTE'
+                ) AS supervisor_can_execute
+            FROM pg_catalog.pg_proc AS procedure
+            JOIN pg_catalog.pg_namespace AS namespace
+              ON namespace.oid = procedure.pronamespace
+            WHERE namespace.nspname = 'public'
+              AND procedure.proname = 'sandbox_broker_guard_receipt_key_mutation'
+              AND procedure.pronargs = 0
+            """
+        )
+        self.assertIsNotNone(guard)
+        self.assertEqual(guard["owner"], "sandbox_broker_receipt_owner")
+        self.assertIs(guard["security_definer"], False)
+        self.assertIs(guard["api_can_execute"], False)
+        self.assertIs(guard["worker_can_execute"], False)
+        self.assertIs(guard["supervisor_can_execute"], False)
+
     async def test_migration_creates_active_key_lookup(self):
         key = await self.connection.fetchval(
             "SELECT public.sandbox_broker_lookup_receipt_key($1, $2, $3)",
             "worker-result", "worker-attempt-0002", "worker-key-01",
         )
         self.assertEqual(key, b"w" * 32)
+
+    async def test_trusted_key_material_is_immutable_and_revocation_is_one_way(self):
+        with self.assertRaises(asyncpg.ObjectNotInPrerequisiteStateError):
+            await self.connection.execute(
+                """
+                UPDATE public.sandbox_broker_receipt_keys
+                SET public_key = $1
+                WHERE purpose = 'worker-result'
+                  AND issuer = 'worker-attempt-0002'
+                  AND key_id = 'worker-key-01'
+                """,
+                b"x" * 32,
+            )
+
+        await self.connection.execute(
+            """
+            UPDATE public.sandbox_broker_receipt_keys
+            SET revoked_at = clock_timestamp()
+            WHERE purpose = 'worker-result'
+              AND issuer = 'worker-attempt-0002'
+              AND key_id = 'worker-key-01'
+            """
+        )
+        with self.assertRaises(asyncpg.ObjectNotInPrerequisiteStateError):
+            await self.connection.execute(
+                """
+                UPDATE public.sandbox_broker_receipt_keys
+                SET revoked_at = NULL
+                WHERE purpose = 'worker-result'
+                  AND issuer = 'worker-attempt-0002'
+                  AND key_id = 'worker-key-01'
+                """
+            )
+        with self.assertRaises(asyncpg.ObjectNotInPrerequisiteStateError):
+            await self.connection.execute(
+                """
+                DELETE FROM public.sandbox_broker_receipt_keys
+                WHERE purpose = 'worker-result'
+                  AND issuer = 'worker-attempt-0002'
+                  AND key_id = 'worker-key-01'
+                """
+            )
+
+        with self.assertRaises(asyncpg.ObjectNotInPrerequisiteStateError):
+            await self.connection.execute(
+                "TRUNCATE TABLE public.sandbox_broker_receipt_nonces, public.sandbox_broker_receipt_keys"
+            )
+
+        # Rotation is represented by a new key identity, never by replacing
+        # key bytes under an identity which an in-flight verifier may hold.
+        await self.connection.execute(
+            """
+            INSERT INTO public.sandbox_broker_receipt_keys
+                (purpose, issuer, key_id, public_key, not_before, not_after)
+            VALUES (
+                'worker-result', 'worker-attempt-0002', 'worker-key-02',
+                $1, clock_timestamp() - INTERVAL '1 minute',
+                clock_timestamp() + INTERVAL '10 minutes'
+            )
+            """,
+            b"n" * 32,
+        )
+        rotated_key = await self.connection.fetchval(
+            """
+            SELECT public.sandbox_broker_lookup_receipt_key(
+                'worker-result', 'worker-attempt-0002', 'worker-key-02'
+            )
+            """
+        )
+        self.assertEqual(rotated_key, b"n" * 32)
+
+    async def test_all_receipt_key_identity_fields_are_immutable(self):
+        # The public-key bytes are only one part of the trust identity.
+        # Every selector and validity timestamp must remain fixed as well.
+        mutations = (
+            ("purpose", "'provider-cleanup'"),
+            ("issuer", "'substituted-worker-issuer'"),
+            ("key_id", "'substituted-key-id'"),
+            ("not_before", "clock_timestamp() + INTERVAL '1 hour'"),
+            ("not_after", "clock_timestamp() + INTERVAL '2 hours'"),
+            ("created_at", "clock_timestamp() + INTERVAL '1 minute'"),
+        )
+        for column, expression in mutations:
+            with self.subTest(column=column):
+                with self.assertRaises(asyncpg.ObjectNotInPrerequisiteStateError):
+                    await self.connection.execute(
+                        f"""
+                        UPDATE public.sandbox_broker_receipt_keys
+                        SET {column} = {expression}
+                        WHERE purpose = 'worker-result'
+                          AND issuer = 'worker-attempt-0002'
+                          AND key_id = 'worker-key-01'
+                        """
+                    )
 
     async def test_revoked_keys_are_not_returned(self):
         await self.connection.execute(
@@ -116,15 +277,19 @@ class SandboxBrokerReceiptTrustPostgresTests(unittest.IsolatedAsyncioTestCase):
     async def test_not_yet_valid_keys_are_not_returned(self):
         await self.connection.execute(
             """
-            UPDATE public.sandbox_broker_receipt_keys
-            SET not_before = clock_timestamp() + INTERVAL '1 hour',
-                not_after = clock_timestamp() + INTERVAL '2 hours'
-            WHERE purpose = 'worker-result'
-            """
+            INSERT INTO public.sandbox_broker_receipt_keys
+                (purpose, issuer, key_id, public_key, not_before, not_after)
+            VALUES (
+                'worker-result', 'worker-attempt-0002', 'worker-key-future',
+                $1, clock_timestamp() + INTERVAL '1 hour',
+                clock_timestamp() + INTERVAL '2 hours'
+            )
+            """,
+            b"f" * 32,
         )
         key = await self.connection.fetchval(
             "SELECT public.sandbox_broker_lookup_receipt_key($1, $2, $3)",
-            "worker-result", "worker-attempt-0002", "worker-key-01",
+            "worker-result", "worker-attempt-0002", "worker-key-future",
         )
         self.assertIsNone(key)
 
@@ -246,13 +411,19 @@ class SandboxBrokerReceiptTrustPostgresTests(unittest.IsolatedAsyncioTestCase):
     async def test_not_yet_valid_provider_key_prevents_partial_consumption(self):
         await self.connection.execute(
             """
-            UPDATE public.sandbox_broker_receipt_keys
-            SET not_before = clock_timestamp() + INTERVAL '1 hour',
-                not_after = clock_timestamp() + INTERVAL '2 hours'
-            WHERE purpose = 'provider-cleanup'
-            """
+            INSERT INTO public.sandbox_broker_receipt_keys
+                (purpose, issuer, key_id, public_key, not_before, not_after)
+            VALUES (
+                'provider-cleanup', 'cloud-provider', 'provider-key-future',
+                $1, clock_timestamp() + INTERVAL '1 hour',
+                clock_timestamp() + INTERVAL '2 hours'
+            )
+            """,
+            b"f" * 32,
         )
-        self.assertIs(await self.consume(self.entries()), False)
+        entries = self.entries()
+        entries[1]["key_id"] = "provider-key-future"
+        self.assertIs(await self.consume(entries), False)
         count = await self.connection.fetchval(
             "SELECT count(*) FROM public.sandbox_broker_receipt_nonces"
         )

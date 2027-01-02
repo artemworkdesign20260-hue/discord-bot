@@ -18,10 +18,14 @@ class RenderServiceCreationError(RuntimeError):
 
 
 def render_creation_outcome_uncertain(status: int) -> bool:
-    """Treat conflicts, timeouts, rate limits, and server errors as potentially ambiguous."""
+    """Treat invalid status data and ambiguous HTTP outcomes as uncertain."""
+    # Invalid transport/status values must not be interpreted as a definitive
+    # rejection: a malformed adapter response cannot prove that creation did
+    # not happen. Reconcile exact identity before releasing token reservations.
+    if type(status) is not int or not 100 <= status <= 599:
+        return True
     # HTTP 409 can mean the named service already exists after an earlier
-    # create succeeded but its response was lost. Reconcile exact identity
-    # before releasing the Discord token reservation.
+    # create succeeded but its response was lost.
     return status in {408, 409, 429} or status >= 500
 
 
@@ -127,8 +131,11 @@ def normalize_render_service_response(data, service_name: str) -> dict:
     if not isinstance(service, dict):
         raise RuntimeError("Render API повернув неочікувану відповідь сервісу.")
     service_id = service.get("id")
-    if not isinstance(service_id, str) or not service_id.strip():
-        raise RuntimeError("Render створив відповідь без ID сервісу; результат потрібно перевірити в Dashboard.")
+    if not _valid_render_service_id(service_id):
+        raise RuntimeError(
+            "Render повернув відсутній або некоректний ID сервісу; "
+            "результат потрібно перевірити в Dashboard."
+        )
 
     returned_name = service.get("name")
     if returned_name is not None and returned_name != service_name:
@@ -212,44 +219,133 @@ def render_recovery_payload_updates(service_id: str, service_url: str | None) ->
 
 
 def render_owner_id_from_response(data) -> str | None:
-    """Select the same first Render workspace for creation and recovery."""
+    """Return a workspace only when the API response identifies one unambiguous owner."""
     if isinstance(data, list):
         owners = data
     elif isinstance(data, dict):
-        owners = data.get("owners") or data.get("items") or []
+        owners = data.get("owners") or data.get("items")
     else:
-        owners = []
-
-    if not owners or not isinstance(owners[0], dict):
         return None
 
-    first_owner = owners[0]
-    nested_owner = first_owner.get("owner")
-    owner_id = (
-        nested_owner.get("id")
-        if isinstance(nested_owner, dict)
-        else None
-    ) or first_owner.get("id")
-
-    if not isinstance(owner_id, str) or not owner_id.strip():
+    if not isinstance(owners, list) or not owners:
         return None
-    return owner_id.strip()
+
+    owner_ids = set()
+    for entry in owners:
+        if not isinstance(entry, dict):
+            return None
+        nested_owner = entry.get("owner")
+        if nested_owner is not None and not isinstance(nested_owner, dict):
+            return None
+        owner_id = (
+            nested_owner.get("id")
+            if isinstance(nested_owner, dict)
+            else None
+        ) or entry.get("id")
+        if not isinstance(owner_id, str) or not owner_id.strip():
+            return None
+        owner_ids.add(owner_id.strip())
+
+    # Never silently deploy into the first workspace when credentials expose
+    # multiple workspaces. Require explicit configuration before choosing one.
+    if len(owner_ids) != 1:
+        return None
+    return next(iter(owner_ids))
 
 
 def render_recovery_identity_from_order(payload: dict) -> dict | None:
-    """Return persisted Render identity only when all required fields are present."""
+    """Return a complete persisted deployment intent suitable for exact recovery.
+
+    The provider service ID may be absent only when the create response was
+    lost. In that case every other immutable identity field is still required,
+    and the provider candidate must match them all before its ID is persisted.
+    """
     if not isinstance(payload, dict):
         return None
-    service_name = payload.get("render_service_name")
-    root_dir = payload.get("project_repo_path")
-    branch = payload.get("project_branch")
-    if not all(isinstance(value, str) and value.strip() for value in (service_name, root_dir, branch)):
+    fields = (
+        "render_workspace_id",
+        "render_service_name",
+        "render_owner_id",
+        "render_repo",
+        "project_branch",
+        "project_repo_path",
+    )
+    values = {field: payload.get(field) for field in fields}
+    if any(not isinstance(value, str) or not value.strip() for value in values.values()):
+        return None
+    if values["render_workspace_id"].strip() != values["render_owner_id"].strip():
+        return None
+    service_id = payload.get("render_service_id")
+    if service_id is not None and (
+        not isinstance(service_id, str) or not _valid_render_service_id(service_id.strip())
+    ):
+        return None
+    repo = values["render_repo"].strip()
+    parts = repo.split("/")
+    if (
+        len(parts) != 2
+        or any(not part or part in {".", ".."} for part in parts)
+        or any(re.search(r"[\s?#%]", part) for part in parts)
+    ):
         return None
     return {
-        "service_name": service_name,
-        "root_dir": root_dir,
-        "branch": branch,
+        "workspace_id": values["render_workspace_id"].strip(),
+        "service_id": service_id.strip() if isinstance(service_id, str) else None,
+        "service_name": values["render_service_name"].strip(),
+        "owner_id": values["render_owner_id"].strip(),
+        "repo": repo,
+        "root_dir": values["project_repo_path"].strip(),
+        "branch": values["project_branch"].strip(),
     }
+
+
+def render_verified_identity_from_order(payload: dict) -> dict | None:
+    """Return a complete immutable Render identity persisted in an order payload.
+
+    Recovery hints (name, branch, and root directory) are deliberately not
+    upgraded into proof of identity. All provider and repository identifiers
+    must have been durably recorded before this helper returns a record.
+    """
+    if not isinstance(payload, dict):
+        return None
+    fields = (
+        "render_workspace_id",
+        "render_service_id",
+        "render_service_name",
+        "render_owner_id",
+        "render_repo",
+        "project_branch",
+        "project_repo_path",
+    )
+    values = {field: payload.get(field) for field in fields}
+    if any(not isinstance(value, str) or not value.strip() for value in values.values()):
+        return None
+    if values["render_workspace_id"] != values["render_owner_id"]:
+        return None
+    if not _valid_render_service_id(values["render_service_id"]):
+        return None
+    repo = values["render_repo"].strip()
+    parts = repo.split("/")
+    if (
+        len(parts) != 2
+        or any(not part or part in {".", ".."} for part in parts)
+        or any(re.search(r"[\s?#%]", part) for part in parts)
+    ):
+        return None
+    return {
+        "workspace_id": values["render_workspace_id"].strip(),
+        "service_id": values["render_service_id"].strip(),
+        "service_name": values["render_service_name"].strip(),
+        "owner_id": values["render_owner_id"].strip(),
+        "repo": repo,
+        "branch": values["project_branch"].strip(),
+        "root_dir": values["project_repo_path"].strip(),
+    }
+
+
+def _valid_render_service_id(value: object) -> bool:
+    """Accept only a bounded opaque Render service identifier."""
+    return isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{2,127}", value) is not None
 
 
 def render_service_matches_request(
@@ -264,14 +360,32 @@ def render_service_matches_request(
     """Accept a recovered service only when every deployment identity field matches."""
     if not isinstance(service, dict):
         return False
+    # Missing expected identity fields must never compare equal to missing or
+    # empty provider fields. In particular, an empty owner/branch/root path
+    # must not turn a partial recovery record into a verified resource.
+    expected_fields = (service_name, owner_id, repo, branch, root_dir)
+    if any(not isinstance(value, str) or not value.strip() for value in expected_fields):
+        return False
+    # The caller supplies the persisted GitHub "owner/repository" path,
+    # never an arbitrary URL or a path with query/fragment components. A
+    # loose slash check would let malformed identities pass the 404/absence
+    # path even though they could never identify the intended repository.
+    repo_path = repo.strip()
+    repo_parts = repo_path.split("/")
+    if (
+        len(repo_parts) != 2
+        or any(not part or part in {".", ".."} for part in repo_parts)
+        or any(re.search(r"[\s?#%]", part) for part in repo_parts)
+        or repo_path.startswith("https://")
+    ):
+        return False
     actual_repo = service.get("repo")
     expected_repo = f"https://github.com/{repo}"
     if isinstance(actual_repo, str):
         actual_repo = actual_repo.rstrip("/").removesuffix(".git")
     expected_repo = expected_repo.rstrip("/").removesuffix(".git")
     return (
-        isinstance(service.get("id"), str)
-        and bool(service.get("id").strip())
+        _valid_render_service_id(service.get("id"))
         and service.get("name") == service_name
         and service.get("ownerId") == owner_id
         and service.get("type") == "web_service"
@@ -482,3 +596,213 @@ def requires_groq_api_key(files: dict[str, str]) -> bool:
                 if is_os_environ and is_groq_key_expression(key):
                     return True
     return False
+
+
+
+def render_service_observation(
+    status: int,
+    service,
+    *,
+    service_id: str,
+    service_name: str,
+    owner_id: str,
+    repo: str,
+    branch: str,
+    root_dir: str,
+    previously_verified_identity: dict | None,
+    credential_workspace_id: str,
+    authenticated: bool,
+) -> str:
+    """Classify an authenticated Render GET without turning access failures into absence.
+
+    ABSENT is only meaningful after the exact resource identity was
+    previously persisted and verified. A boolean assertion is insufficient:
+    callers must pass the complete persisted identity record. The authenticated
+    credential workspace must exactly match the workspace ID in that record.
+    """
+    if (
+        authenticated is not True
+        or type(status) is not int
+        or not _valid_render_service_id(service_id)
+    ):
+        return "UNKNOWN"
+    identity_fields = {
+        "workspace_id", "service_id", "service_name", "owner_id",
+        "repo", "branch", "root_dir",
+    }
+    if (
+        not isinstance(previously_verified_identity, dict)
+        or set(previously_verified_identity) != identity_fields
+        or any(
+            not isinstance(value, str) or not value.strip()
+            for value in previously_verified_identity.values()
+        )
+    ):
+        return "UNKNOWN"
+    expected_identity = {
+        "workspace_id": previously_verified_identity["workspace_id"],
+        "service_id": service_id,
+        "service_name": service_name,
+        "owner_id": owner_id,
+        "repo": repo,
+        "branch": branch,
+        "root_dir": root_dir,
+    }
+    if previously_verified_identity != expected_identity:
+        return "UNKNOWN"
+    if (
+        not isinstance(credential_workspace_id, str)
+        or not credential_workspace_id.strip()
+        or previously_verified_identity["workspace_id"] != credential_workspace_id
+    ):
+        return "UNKNOWN"
+    expected_fields = (service_name, owner_id, repo, branch, root_dir)
+    if any(not isinstance(value, str) or not value.strip() for value in expected_fields):
+        return "UNKNOWN"
+    repo_path = repo.strip()
+    repo_parts = repo_path.split("/")
+    if (
+        len(repo_parts) != 2
+        or any(not part or part in {".", ".."} for part in repo_parts)
+        or any(re.search(r"[\s?#%]", part) for part in repo_parts)
+        or repo_path.startswith("https://")
+    ):
+        return "UNKNOWN"
+    if status == 404:
+        # Render documents 404 as "unable to find the requested resource".
+        # 410, 401, 403, 429, and server/network failures are deliberately
+        # not treated as proof that the previously verified resource is gone.
+        return "ABSENT"
+    if status != 200 or not isinstance(service, dict):
+        return "UNKNOWN"
+    if service.get("id") != service_id:
+        return "UNKNOWN"
+    if not render_service_matches_request(
+        service,
+        service_name=service_name,
+        owner_id=owner_id,
+        repo=repo,
+        branch=branch,
+        root_dir=root_dir,
+    ):
+        return "UNKNOWN"
+    return "PRESENT"
+
+
+def render_delete_acknowledgement(status: int, service_id: str) -> str:
+    """Classify a DELETE response as an acknowledgement, never as proof of absence.
+
+    The caller must perform a separate authenticated GET and pass its result
+    through render_service_observation before any cleanup can be considered
+    independently verified.
+    """
+    if type(status) is not int or status != 204:
+        return "UNKNOWN"
+    if not _valid_render_service_id(service_id):
+        return "UNKNOWN"
+    return "DELETE_ACKNOWLEDGED"
+
+async def observe_render_service_via_api(
+    session,
+    api_key: str,
+    *,
+    service_id: str,
+    service_name: str,
+    owner_id: str,
+    repo: str,
+    branch: str,
+    root_dir: str,
+    previously_verified_identity: dict | None,
+    credential_workspace_id: str,
+) -> str:
+    """Verify the API key's workspace scope, then read one exact Render service.
+
+    Both requests are read-only. The workspace ID is checked against the
+    authenticated GET /owners response made with the same API key. Provider
+    access, transport, parsing, and identity failures are UNKNOWN, never
+    ABSENT. This helper never creates or deletes resources.
+    """
+    if (
+        not isinstance(api_key, str)
+        or not api_key
+        or api_key != api_key.strip()
+        or any(char.isspace() for char in api_key)
+        or not _valid_render_service_id(service_id)
+        or not isinstance(credential_workspace_id, str)
+        or not credential_workspace_id.strip()
+    ):
+        return "UNKNOWN"
+
+    headers = {
+        "Authorization": "Bearer " + api_key,
+        "Accept": "application/json",
+    }
+    try:
+        async with session.get(
+            "https://api.render.com/v1/owners",
+            headers=headers,
+        ) as owners_response:
+            if type(owners_response.status) is not int or owners_response.status != 200:
+                return "UNKNOWN"
+            try:
+                owners_payload = await owners_response.json(content_type=None)
+            except Exception:
+                return "UNKNOWN"
+
+        if isinstance(owners_payload, list):
+            owners = owners_payload
+        elif isinstance(owners_payload, dict):
+            owners = owners_payload.get("owners") or owners_payload.get("items")
+        else:
+            return "UNKNOWN"
+        if not isinstance(owners, list) or not owners:
+            return "UNKNOWN"
+
+        authorized_owner_ids = []
+        for entry in owners:
+            if not isinstance(entry, dict):
+                return "UNKNOWN"
+            nested_owner = entry.get("owner")
+            owner = nested_owner if isinstance(nested_owner, dict) else entry
+            owner_id_value = owner.get("id")
+            if not isinstance(owner_id_value, str) or not owner_id_value.strip():
+                return "UNKNOWN"
+            authorized_owner_ids.append(owner_id_value.strip())
+        # A key with access to multiple owners is broader than the exact
+        # persisted QA workspace scope. Do not select one owner from a
+        # multi-workspace credential and accidentally treat it as isolated.
+        distinct_owner_ids = set(authorized_owner_ids)
+        if (
+            len(distinct_owner_ids) != 1
+            or credential_workspace_id not in distinct_owner_ids
+        ):
+            return "UNKNOWN"
+
+        url = "https://api.render.com/v1/services/" + service_id
+        async with session.get(url, headers=headers) as response:
+            status = response.status
+            if type(status) is not int:
+                return "UNKNOWN"
+            if status == 200:
+                try:
+                    service = await response.json(content_type=None)
+                except Exception:
+                    return "UNKNOWN"
+            else:
+                service = None
+    except Exception:
+        return "UNKNOWN"
+
+    return render_service_observation(
+        status,
+        service,
+        service_id=service_id,
+        service_name=service_name,
+        owner_id=owner_id,
+        repo=repo,
+        branch=branch,
+        root_dir=root_dir,
+        previously_verified_identity=previously_verified_identity,
+        credential_workspace_id=credential_workspace_id,
+        authenticated=True,
+    )

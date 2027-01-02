@@ -16,6 +16,12 @@ class RenderCreationOutcomeTests(unittest.TestCase):
             with self.subTest(status=status):
                 self.assertTrue(render_creation_outcome_uncertain(status))
 
+    def test_invalid_status_values_are_ambiguous(self):
+        from render_deploy import render_creation_outcome_uncertain
+        for status in (None, True, False, "500", 99, 600, -1):
+            with self.subTest(status=status):
+                self.assertTrue(render_creation_outcome_uncertain(status))
+
     def test_creation_error_preserves_certainty_flag(self):
         from render_deploy import RenderServiceCreationError
         definitive = RenderServiceCreationError("rejected", creation_uncertain=False)
@@ -458,6 +464,53 @@ class RenderReconciliationIdentityTests(unittest.TestCase):
                 service[field] = value
                 self.assertFalse(render_service_matches_request(service, **expected))
 
+    def test_rejects_missing_expected_identity_fields(self):
+        from render_deploy import render_service_matches_request
+        expected = {
+            "service_name": "grox-order-1001-ab12cd",
+            "owner_id": "owner_123",
+            "repo": "owner/grox-projects",
+            "branch": "generated-projects/order_1001_ab12cd",
+            "root_dir": "generated_projects/order_1001_ab12cd",
+        }
+        for field in expected:
+            with self.subTest(field=field):
+                incomplete = dict(expected, **{field: ""})
+                self.assertFalse(render_service_matches_request(
+                    self.valid_service(), **incomplete
+                ))
+        self.assertFalse(render_service_matches_request(
+            self.valid_service(),
+            service_name="grox-order-1001-ab12cd",
+            owner_id="owner_123",
+            repo="owner-only",
+            branch="generated-projects/order_1001_ab12cd",
+            root_dir="generated_projects/order_1001_ab12cd",
+        ))
+
+    def test_rejects_malformed_expected_repository_paths(self):
+        from render_deploy import render_service_matches_request
+        expected = {
+            "service_name": "grox-order-1001-ab12cd",
+            "owner_id": "owner_123",
+            "branch": "generated-projects/order_1001_ab12cd",
+            "root_dir": "generated_projects/order_1001_ab12cd",
+        }
+        for repo in (
+            "owner-only",
+            "owner/repo/extra",
+            "owner/../repo",
+            "owner/repo?admin=true",
+            "owner/repo#fragment",
+            "owner/re po",
+            "https://github.com/owner/repo",
+            "owner/%2e%2e",
+        ):
+            with self.subTest(repo=repo):
+                self.assertFalse(render_service_matches_request(
+                    self.valid_service(), repo=repo, **expected
+                ))
+
     def test_accepts_repo_url_without_git_suffix(self):
         from render_deploy import render_service_matches_request
         service = self.valid_service()
@@ -535,11 +588,18 @@ class RenderRecoveryPayloadTests(unittest.TestCase):
 
 
 class RenderOwnerSelectionTests(unittest.TestCase):
-    def test_selects_first_workspace_from_render_list(self):
+    def test_rejects_ambiguous_multiple_workspaces(self):
+        from render_deploy import render_owner_id_from_response
+        self.assertIsNone(render_owner_id_from_response([
+            {"id": "owner_primary"},
+            {"id": "owner_secondary"},
+        ]))
+
+    def test_accepts_repeated_records_for_the_same_workspace(self):
         from render_deploy import render_owner_id_from_response
         self.assertEqual(render_owner_id_from_response([
             {"id": "owner_primary"},
-            {"id": "owner_secondary"},
+            {"owner": {"id": "owner_primary"}},
         ]), "owner_primary")
 
     def test_supports_wrapped_response_and_nested_owner(self):
@@ -562,15 +622,51 @@ class RenderRecoveryIdentityTests(unittest.TestCase):
     def test_extracts_complete_persisted_identity(self):
         from render_deploy import render_recovery_identity_from_order
         payload = {
+            "render_workspace_id": "workspace-qa-123",
+            "render_service_id": "srv-abc123",
             "render_service_name": "grox-order-1001-ab12cd",
+            "render_owner_id": "workspace-qa-123",
+            "render_repo": "owner/repository",
             "project_repo_path": "generated_projects/order_1001_ab12cd",
             "project_branch": "generated-projects/order_1001_ab12cd",
         }
         self.assertEqual(render_recovery_identity_from_order(payload), {
+            "workspace_id": "workspace-qa-123",
+            "service_id": "srv-abc123",
             "service_name": "grox-order-1001-ab12cd",
+            "owner_id": "workspace-qa-123",
+            "repo": "owner/repository",
             "root_dir": "generated_projects/order_1001_ab12cd",
             "branch": "generated-projects/order_1001_ab12cd",
         })
+
+    def test_accepts_complete_precreate_identity_without_service_id(self):
+        from render_deploy import render_recovery_identity_from_order
+        payload = {
+            "render_workspace_id": "workspace-qa-123",
+            "render_service_name": "grox-order-1001-ab12cd",
+            "render_owner_id": "workspace-qa-123",
+            "render_repo": "owner/repository",
+            "project_repo_path": "generated_projects/order_1001_ab12cd",
+            "project_branch": "generated-projects/order_1001_ab12cd",
+        }
+        identity = render_recovery_identity_from_order(payload)
+        self.assertIsNotNone(identity)
+        self.assertIsNone(identity["service_id"])
+        self.assertEqual(identity["workspace_id"], "workspace-qa-123")
+
+    def test_rejects_invalid_persisted_service_id_during_recovery(self):
+        from render_deploy import render_recovery_identity_from_order
+        payload = {
+            "render_workspace_id": "workspace-qa-123",
+            "render_service_id": "bad/id",
+            "render_service_name": "grox-order-1001-ab12cd",
+            "render_owner_id": "workspace-qa-123",
+            "render_repo": "owner/repository",
+            "project_repo_path": "generated_projects/order_1001_ab12cd",
+            "project_branch": "generated-projects/order_1001_ab12cd",
+        }
+        self.assertIsNone(render_recovery_identity_from_order(payload))
 
     def test_ignores_legacy_or_incomplete_order_payloads(self):
         from render_deploy import render_recovery_identity_from_order
@@ -589,3 +685,339 @@ class RenderRecoveryIdentityTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RenderResourceObservationTests(unittest.TestCase):
+    def setUp(self):
+        self.identity = {
+            "id": "srv-qa-123",
+            "name": "grox-qa-resource",
+            "ownerId": "owner-qa-123",
+            "type": "web_service",
+            "repo": "https://github.com/example/grox-projects.git",
+            "branch": "qa/isolated-run",
+            "rootDir": "generated_projects/qa-run",
+        }
+        self.expected = {
+            "service_id": "srv-qa-123",
+            "service_name": "grox-qa-resource",
+            "owner_id": "owner-qa-123",
+            "repo": "example/grox-projects",
+            "branch": "qa/isolated-run",
+            "root_dir": "generated_projects/qa-run",
+            "previously_verified_identity": {
+                "workspace_id": "workspace-qa-123",
+                "service_id": "srv-qa-123",
+                "service_name": "grox-qa-resource",
+                "owner_id": "owner-qa-123",
+                "repo": "example/grox-projects",
+                "branch": "qa/isolated-run",
+                "root_dir": "generated_projects/qa-run",
+            },
+            "credential_workspace_id": "workspace-qa-123",
+            "authenticated": True,
+        }
+
+    def observe(self, status, service=None, **overrides):
+        from render_deploy import render_service_observation
+        args = dict(self.expected)
+        args.update(overrides)
+        return render_service_observation(status, service, **args)
+
+    def test_exact_authenticated_read_confirms_present(self):
+        self.assertEqual(self.observe(200, self.identity), "PRESENT")
+
+    def test_404_confirms_absence_only_after_prior_identity_and_scope_verification(self):
+        self.assertEqual(self.observe(404), "ABSENT")
+        self.assertEqual(self.observe(404, previously_verified_identity=None), "UNKNOWN")
+        self.assertEqual(self.observe(404, credential_workspace_id="workspace-other"), "UNKNOWN")
+        self.assertEqual(self.observe(404, credential_workspace_id=""), "UNKNOWN")
+
+    def test_404_requires_explicit_authenticated_read(self):
+        self.assertEqual(self.observe(404, authenticated=False), "UNKNOWN")
+        self.assertEqual(self.observe(404, authenticated=None), "UNKNOWN")
+        self.assertEqual(self.observe(404, authenticated=1), "UNKNOWN")
+        self.assertEqual(self.observe(404, authenticated=True), "ABSENT")
+
+    def test_persisted_identity_mismatch_or_legacy_boolean_fails_closed(self):
+        for field, value in (
+            ("workspace_id", "workspace-other"),
+            ("service_id", "srv-other"),
+            ("service_name", "other-service"),
+            ("owner_id", "owner-other"),
+            ("repo", "other/repo"),
+            ("branch", "main"),
+            ("root_dir", "other"),
+        ):
+            with self.subTest(field=field):
+                identity = dict(self.expected["previously_verified_identity"])
+                identity[field] = value
+                self.assertEqual(
+                    self.observe(404, previously_verified_identity=identity),
+                    "UNKNOWN",
+                )
+        self.assertEqual(
+            self.observe(404, previously_verified_identity=True),
+            "UNKNOWN",
+        )
+        identity = dict(self.expected["previously_verified_identity"], unexpected="value")
+        self.assertEqual(
+            self.observe(404, previously_verified_identity=identity),
+            "UNKNOWN",
+        )
+
+    def test_404_requires_complete_previously_verified_identity(self):
+        from render_deploy import render_service_observation
+        expected = {
+            "service_id": "srv_123",
+            "service_name": "grox-order-1001-ab12cd",
+            "owner_id": "owner_123",
+            "repo": "owner/grox-projects",
+            "branch": "generated-projects/order_1001_ab12cd",
+            "root_dir": "generated_projects/order_1001_ab12cd",
+            "previously_verified_identity": {
+                "workspace_id": "workspace-qa-123",
+                "service_id": "srv_123",
+                "service_name": "grox-order-1001-ab12cd",
+                "owner_id": "owner_123",
+                "repo": "owner/grox-projects",
+                "branch": "generated-projects/order_1001_ab12cd",
+                "root_dir": "generated_projects/order_1001_ab12cd",
+            },
+            "credential_workspace_id": "workspace-qa-123",
+            "authenticated": True,
+        }
+        identity_fields = {
+            "service_name": "service_name",
+            "owner_id": "owner_id",
+            "repo": "repo",
+            "branch": "branch",
+            "root_dir": "root_dir",
+        }
+        for field, identity_field in identity_fields.items():
+            with self.subTest(field=field):
+                persisted = dict(expected["previously_verified_identity"])
+                persisted[identity_field] = ""
+                incomplete = dict(
+                    expected,
+                    **{
+                        field: "",
+                        "previously_verified_identity": persisted,
+                    },
+                )
+                self.assertEqual(
+                    render_service_observation(404, None, **incomplete),
+                    "UNKNOWN",
+                )
+        incomplete_persisted_repo = dict(expected["previously_verified_identity"], repo="owner-only")
+        incomplete_repo = dict(
+            expected,
+            repo="owner-only",
+            previously_verified_identity=incomplete_persisted_repo,
+        )
+        self.assertEqual(
+            render_service_observation(404, None, **incomplete_repo),
+            "UNKNOWN",
+        )
+
+    def test_access_rate_limit_gone_and_server_errors_are_unknown(self):
+        for status in (401, 403, 410, 429, 500, 502, 503):
+            with self.subTest(status=status):
+                self.assertEqual(self.observe(status), "UNKNOWN")
+
+    def test_mismatched_or_malformed_success_response_is_unknown(self):
+        for field, value in (
+            ("id", "srv-other"),
+            ("ownerId", "owner-other"),
+            ("name", "other-service"),
+            ("repo", "https://github.com/attacker/other.git"),
+            ("branch", "main"),
+            ("rootDir", "other"),
+            ("type", "private_service"),
+        ):
+            with self.subTest(field=field):
+                self.assertEqual(
+                    self.observe(200, dict(self.identity, **{field: value})),
+                    "UNKNOWN",
+                )
+        self.assertEqual(self.observe(200, None), "UNKNOWN")
+        self.assertEqual(self.observe(200, []), "UNKNOWN")
+
+    def test_invalid_service_identifier_cannot_prove_presence_or_absence(self):
+        for service_id in ("srv 123", "?", "a", " srv-123 "):
+            with self.subTest(service_id=service_id):
+                self.assertEqual(self.observe(404, service_id=service_id), "UNKNOWN")
+                self.assertEqual(
+                    self.observe(200, self.identity, service_id=service_id),
+                    "UNKNOWN",
+                )
+
+    def test_invalid_status_or_missing_service_id_is_unknown(self):
+        self.assertEqual(self.observe(True, self.identity), "UNKNOWN")
+        self.assertEqual(self.observe(404, service_id=""), "UNKNOWN")
+
+
+class RenderDeleteAcknowledgementTests(unittest.TestCase):
+    def test_only_documented_no_content_response_is_acknowledged(self):
+        from render_deploy import render_delete_acknowledgement
+        self.assertEqual(
+            render_delete_acknowledgement(204, "srv-qa-123"),
+            "DELETE_ACKNOWLEDGED",
+        )
+        for status in (200, 202, 400, 401, 403, 404, 409, 429, 500, 503):
+            with self.subTest(status=status):
+                self.assertEqual(
+                    render_delete_acknowledgement(status, "srv-qa-123"),
+                    "UNKNOWN",
+                )
+
+    def test_delete_acknowledgement_never_means_absent(self):
+        from render_deploy import render_delete_acknowledgement
+        result = render_delete_acknowledgement(204, "srv-qa-123")
+        self.assertNotEqual(result, "ABSENT")
+        self.assertNotEqual(result, "PRESENT")
+
+    def test_invalid_service_id_or_boolean_status_is_unknown(self):
+        from render_deploy import render_delete_acknowledgement
+        self.assertEqual(render_delete_acknowledgement(204, ""), "UNKNOWN")
+        self.assertEqual(render_delete_acknowledgement(True, "srv-qa-123"), "UNKNOWN")
+
+
+
+class _FakeRenderResponse:
+    def __init__(self, status, payload=None):
+        self.status = status
+        self.payload = payload
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+    async def json(self, content_type=None):
+        return self.payload
+
+
+class _FakeRenderSession:
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.calls = []
+
+    def get(self, url, *, headers):
+        self.calls.append((url, dict(headers)))
+        if not self.responses:
+            raise AssertionError("unexpected Render API request")
+        return self.responses.pop(0)
+
+
+class RenderObserveApiAdapterTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.expected = {
+            "service_id": "srv-qa-123",
+            "service_name": "grox-qa-resource",
+            "owner_id": "owner-qa-123",
+            "repo": "example/grox-projects",
+            "branch": "qa/isolated-run",
+            "root_dir": "generated_projects/qa-run",
+            "previously_verified_identity": {
+                "workspace_id": "workspace-qa-123",
+                "service_id": "srv-qa-123",
+                "service_name": "grox-qa-resource",
+                "owner_id": "owner-qa-123",
+                "repo": "example/grox-projects",
+                "branch": "qa/isolated-run",
+                "root_dir": "generated_projects/qa-run",
+            },
+            "credential_workspace_id": "workspace-qa-123",
+        }
+
+    async def observe(self, session, **overrides):
+        from render_deploy import observe_render_service_via_api
+        args = dict(self.expected)
+        args.update(overrides)
+        return await observe_render_service_via_api(
+            session, "test-render-key", **args
+        )
+
+    async def test_exact_single_workspace_scope_then_authenticated_404(self):
+        session = _FakeRenderSession([
+            _FakeRenderResponse(200, [{"id": "workspace-qa-123"}]),
+            _FakeRenderResponse(404),
+        ])
+        self.assertEqual(await self.observe(session), "ABSENT")
+        self.assertEqual(
+            [call[0] for call in session.calls],
+            [
+                "https://api.render.com/v1/owners",
+                "https://api.render.com/v1/services/srv-qa-123",
+            ],
+        )
+        self.assertTrue(all(
+            call[1]["Authorization"] == "Bearer test-render-key"
+            and call[1]["Accept"] == "application/json"
+            for call in session.calls
+        ))
+        self.assertEqual(session.responses, [])
+
+    async def test_multi_workspace_key_never_reads_service(self):
+        session = _FakeRenderSession([
+            _FakeRenderResponse(200, [
+                {"id": "workspace-qa-123"},
+                {"id": "workspace-shared-456"},
+            ]),
+        ])
+        self.assertEqual(await self.observe(session), "UNKNOWN")
+        self.assertEqual(
+            [call[0] for call in session.calls],
+            ["https://api.render.com/v1/owners"],
+        )
+        self.assertEqual(len(session.responses), 0)
+
+    async def test_malformed_owner_listing_never_reads_service(self):
+        for payload in (
+            None,
+            [],
+            [{"id": "workspace-qa-123"}, None],
+            [{"id": " "}],
+            {"owners": "not-a-list"},
+        ):
+            with self.subTest(payload=payload):
+                session = _FakeRenderSession([_FakeRenderResponse(200, payload)])
+                self.assertEqual(await self.observe(session), "UNKNOWN")
+                self.assertEqual(len(session.calls), 1)
+                self.assertTrue(session.calls[0][0].endswith("/owners"))
+
+    async def test_workspace_mismatch_and_owner_api_errors_fail_closed(self):
+        for status, payload in (
+            (403, None),
+            (429, None),
+            (500, None),
+            (200, [{"id": "workspace-other"}]),
+        ):
+            with self.subTest(status=status, payload=payload):
+                session = _FakeRenderSession([_FakeRenderResponse(status, payload)])
+                self.assertEqual(await self.observe(session), "UNKNOWN")
+                self.assertEqual(len(session.calls), 1)
+
+    async def test_service_read_errors_are_never_absence(self):
+        for status in (401, 403, 410, 429, 500, 503):
+            with self.subTest(status=status):
+                session = _FakeRenderSession([
+                    _FakeRenderResponse(200, [{"id": "workspace-qa-123"}]),
+                    _FakeRenderResponse(status),
+                ])
+                self.assertEqual(await self.observe(session), "UNKNOWN")
+                self.assertEqual(len(session.calls), 2)
+
+    async def test_invalid_key_or_service_identity_makes_no_request(self):
+        for key, service_id in (("", "srv-qa-123"), (" key", "srv-qa-123"), ("key", "bad id")):
+            with self.subTest(key=key, service_id=service_id):
+                session = _FakeRenderSession([])
+                from render_deploy import observe_render_service_via_api
+                args = dict(self.expected, service_id=service_id)
+                self.assertEqual(
+                    await observe_render_service_via_api(session, key, **args),
+                    "UNKNOWN",
+                )
+                self.assertEqual(session.calls, [])

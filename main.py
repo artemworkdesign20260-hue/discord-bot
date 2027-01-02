@@ -387,6 +387,10 @@ class Order:
     deployment_url: str | None = None
     render_service_id: str | None = None
     render_service_name: str | None = None
+    # Immutable Render deployment scope persisted before the create request.
+    render_workspace_id: str | None = None
+    render_owner_id: str | None = None
+    render_repo: str | None = None
 
     status: str = "WAITING_TZ"
 
@@ -548,21 +552,24 @@ async def recover_unlinked_render_services():
         return
 
     async with db_pool.acquire() as connection:
-        rows = await connection.fetch(
+        max_order_id = await connection.fetchval(
             """
-            SELECT order_id, payload
+            SELECT MAX(order_id)
             FROM grox_orders
             WHERE status = 'INTERRUPTED'
               AND COALESCE(payload->>'render_service_name', '') <> ''
               AND COALESCE(payload->>'project_repo_path', '') <> ''
               AND COALESCE(payload->>'project_branch', '') <> ''
-            ORDER BY updated_at DESC
-            LIMIT 100
             """
         )
 
-    if not rows:
+    if max_order_id is None:
         return
+
+    # Snapshot the upper bound, then keyset-page by order_id. Permanently
+    # unresolved early rows must not starve older interrupted orders.
+    last_order_id = 0
+    checked_count = 0
 
     headers = {
         "Authorization": f"Bearer {RENDER_API_KEY}",
@@ -588,78 +595,136 @@ async def recover_unlinked_render_services():
         if owner_id is None:
             raise RuntimeError("Render owner lookup returned no usable workspace ID.")
 
-        for row in rows:
-            payload = row["payload"]
-            if isinstance(payload, str):
+        while last_order_id < max_order_id:
+            async with db_pool.acquire() as connection:
+                rows = await connection.fetch(
+                    """
+                    SELECT order_id, payload
+                    FROM grox_orders
+                    WHERE status = 'INTERRUPTED'
+                      AND order_id > $1
+                      AND order_id <= $2
+                      AND COALESCE(payload->>'render_service_name', '') <> ''
+                      AND COALESCE(payload->>'project_repo_path', '') <> ''
+                      AND COALESCE(payload->>'project_branch', '') <> ''
+                    ORDER BY order_id ASC
+                    LIMIT 100
+                    """,
+                    last_order_id,
+                    max_order_id,
+                )
+
+            if not rows:
+                break
+
+            # Advance before processing so one bad order cannot pin the cursor.
+            last_order_id = rows[-1]["order_id"]
+            checked_count += len(rows)
+            for row in rows:
+                payload = row["payload"]
+                if isinstance(payload, str):
+                    try:
+                        payload = json.loads(payload)
+                    except json.JSONDecodeError:
+                        continue
+
+                identity = render_recovery_identity_from_order(payload)
+                if identity is None:
+                    # A service name/branch/root path is only a search hint, not
+                    # durable proof of which provider resource belongs to this order.
+                    continue
+                if (
+                    identity["workspace_id"] != owner_id
+                    or identity["owner_id"] != owner_id
+                    or identity["repo"] != repo
+                ):
+                    print(
+                        f"[RENDER RECOVERY] Order #{row['order_id']} saved workspace/repository "
+                        "does not match the currently authorized deployment scope; skipped."
+                    )
+                    continue
+
                 try:
-                    payload = json.loads(payload)
-                except json.JSONDecodeError:
-                    continue
+                    recovered = await reconcile_render_service(
+                        session,
+                        api_url,
+                        headers,
+                        service_name=identity["service_name"],
+                        owner_id=identity["owner_id"],
+                        repo=identity["repo"],
+                        branch=identity["branch"],
+                        root_dir=identity["root_dir"],
+                    )
+                    if recovered is None:
+                        continue
 
-            identity = render_recovery_identity_from_order(payload)
-            if identity is None:
-                continue
+                    persisted_service_id = str(payload.get("render_service_id") or "").strip()
+                    recovered_service_id = str(recovered.get("id") or "").strip()
+                    if not recovered_service_id:
+                        raise RuntimeError("Render reconciliation returned no service ID.")
+                    if persisted_service_id and persisted_service_id != recovered_service_id:
+                        print(
+                            f"[RENDER RECOVERY] Order #{row['order_id']} identity mismatch; "
+                            "persisted service ID was not overwritten."
+                        )
+                        continue
 
-            try:
-                recovered = await reconcile_render_service(
-                    session,
-                    api_url,
-                    headers,
-                    service_name=identity["service_name"],
-                    owner_id=owner_id,
-                    repo=repo,
-                    branch=identity["branch"],
-                    root_dir=identity["root_dir"],
-                )
-                if recovered is None:
-                    continue
-
-                persisted_service_id = str(payload.get("render_service_id") or "").strip()
-                recovered_service_id = str(recovered.get("id") or "").strip()
-                if not recovered_service_id:
-                    raise RuntimeError("Render reconciliation returned no service ID.")
-                if persisted_service_id and persisted_service_id != recovered_service_id:
+                    async with db_pool.acquire() as connection:
+                        result = await connection.execute(
+                            """
+                            UPDATE grox_orders
+                            SET status = 'DEPLOYMENT_RECOVERED',
+                                payload = payload || $2::jsonb,
+                                updated_at = NOW()
+                            WHERE order_id = $1
+                              AND status = 'INTERRUPTED'
+                              AND (
+                                    COALESCE(payload->>'render_service_id', '') = ''
+                                    OR payload->>'render_service_id' = $3
+                              )
+                              -- Compare-and-set every immutable pre-create identity field.
+                              -- The row may have changed while the provider lookup was in flight.
+                              AND payload->>'render_workspace_id' = $4
+                              AND payload->>'render_owner_id' = $5
+                              AND payload->>'render_repo' = $6
+                              AND payload->>'render_service_name' = $7
+                              AND payload->>'project_branch' = $8
+                              AND payload->>'project_repo_path' = $9
+                            """,
+                            row["order_id"],
+                            json.dumps(render_recovery_payload_updates(
+                                recovered_service_id, recovered.get("url")
+                            )),
+                            persisted_service_id,
+                            identity["workspace_id"],
+                            identity["owner_id"],
+                            identity["repo"],
+                            identity["service_name"],
+                            identity["branch"],
+                            identity["root_dir"],
+                        )
+                    if result == "UPDATE 1":
+                        recovered_count += 1
+                        print(
+                            f"[RENDER RECOVERY] Linked existing service to order #{row['order_id']}."
+                        )
+                    else:
+                        # The exact provider identity may have changed during the
+                        # read-only lookup. A CAS miss is expected to fail closed.
+                        print(
+                            f"[RENDER RECOVERY] Order #{row['order_id']} changed during lookup; "
+                            "discarded the stale provider observation."
+                        )
+                except asyncio.CancelledError:
+                    raise
+                except Exception as error:
                     print(
-                        f"[RENDER RECOVERY] Order #{row['order_id']} identity mismatch; "
-                        "persisted service ID was not overwritten."
+                        f"[RENDER RECOVERY] Order #{row['order_id']} unresolved "
+                        f"({type(error).__name__}); no service was created."
                     )
-                    continue
-
-                async with db_pool.acquire() as connection:
-                    result = await connection.execute(
-                        """
-                        UPDATE grox_orders
-                        SET status = 'DEPLOYMENT_RECOVERED',
-                            payload = payload || $2::jsonb,
-                            updated_at = NOW()
-                        WHERE order_id = $1
-                          AND status = 'INTERRUPTED'
-                          AND (
-                                COALESCE(payload->>'render_service_id', '') = ''
-                                OR payload->>'render_service_id' = $3
-                          )
-                        """,
-                        row["order_id"],
-                        json.dumps(render_recovery_payload_updates(
-                            recovered_service_id, recovered.get("url")
-                        )),
-                        persisted_service_id,
-                    )
-                if result.endswith(" 1"):
-                    recovered_count += 1
-                    print(
-                        f"[RENDER RECOVERY] Linked existing service to order #{row['order_id']}."
-                    )
-            except asyncio.CancelledError:
-                raise
-            except Exception as error:
-                print(
-                    f"[RENDER RECOVERY] Order #{row['order_id']} unresolved "
-                    f"({type(error).__name__}); no service was created."
-                )
 
     print(
-        f"[RENDER RECOVERY] Checked {len(rows)} unlinked order(s); "
+        f"[RENDER RECOVERY] Checked {checked_count} unlinked order(s); "
         f"recovered {recovered_count}."
     )
 
@@ -6333,6 +6398,7 @@ async def deploy_project_to_render(
     extra_env: dict[str, str] | None = None,
     is_bot2_service: bool = False,
     project_branch: str | None = None,
+    identity_persist_callback=None,
 ):
     if not RENDER_API_KEY:
         raise RenderServiceCreationError(
@@ -6407,6 +6473,27 @@ async def deploy_project_to_render(
                 f"Render payload validation failed: {error}",
                 creation_uncertain=False,
             ) from error
+
+        # Persist the exact intended resource identity before POST. If Render
+        # creates the service but the response is lost, recovery can search
+        # only within this saved workspace/repository/deployment tuple.
+        if identity_persist_callback is not None:
+            try:
+                callback_result = identity_persist_callback({
+                    "workspace_id": owner_id,
+                    "owner_id": owner_id,
+                    "repo": repo,
+                    "service_name": service_name,
+                    "branch": project_branch or GITHUB_BRANCH,
+                    "root_dir": root_dir,
+                })
+                if asyncio.iscoroutine(callback_result):
+                    await callback_result
+            except Exception as error:
+                raise RenderServiceCreationError(
+                    "Could not persist Render deployment identity before creation.",
+                    creation_uncertain=False,
+                ) from error
 
         try:
             async with session.post(
@@ -6746,12 +6833,22 @@ async def build_and_deploy_software_bot(
         })
 
     try:
+        async def persist_render_identity(identity):
+            order.render_workspace_id = identity["workspace_id"]
+            order.render_owner_id = identity["owner_id"]
+            order.render_repo = identity["repo"]
+            order.render_service_name = identity["service_name"]
+            order.project_branch = identity["branch"]
+            order.project_repo_path = identity["root_dir"]
+            await save_order(order)
+
         render_info = await deploy_project_to_render(
             service_name,
             root_dir,
             extra_env=render_env,
             is_bot2_service=bot2,
             project_branch=project_branch,
+            identity_persist_callback=persist_render_identity,
         )
     except RenderServiceCreationError as error:
         order.error_type = type(error).__name__

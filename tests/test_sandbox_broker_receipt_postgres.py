@@ -1,8 +1,10 @@
 import json
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 from sandbox_broker_receipt_postgres import PostgresReceiptTrustAdapters
+from sandbox_worker_receipts import WorkerAssignment
 
 
 class FakeReceiptPool:
@@ -19,6 +21,8 @@ class FakeReceiptPool:
         if "sandbox_broker_lookup_receipt_key" in query:
             return self.public_key
         if "sandbox_broker_consume_receipt_nonces" in query:
+            return self.consume_result
+        if "sandbox_broker_persist_verified_receipt_pair" in query:
             return self.consume_result
         raise AssertionError("Unexpected SQL function.")
 
@@ -106,6 +110,106 @@ class PostgresReceiptTrustAdapterTests(unittest.IsolatedAsyncioTestCase):
             await adapter.lookup_public_key("worker-attempt-0002", "worker-key-01", "worker-result")
         with self.assertRaisesRegex(RuntimeError, "unavailable"):
             await adapter.consume_many(self.entries, expires_at=2_000_000_100, now=2_000_000_000)
+
+
+    async def test_persist_verified_pair_calls_single_atomic_database_function(self):
+        pool = FakeReceiptPool(consume_result=True)
+        adapter = PostgresReceiptTrustAdapters(pool=pool)
+        assigned_at = datetime.now(timezone.utc)
+        assignment = WorkerAssignment(
+            job_id="qa-job-123",
+            tenant_id="tenant-alpha-01",
+            attempt_count=2,
+            worker_id="worker-attempt-0002",
+            lease_revision=9,
+            artifact_sha256="a" * 64,
+            qa_profile="discord-offline-v1",
+            runner_image_digest="b" * 64,
+            platform="Discord",
+            assigned_at=assigned_at,
+            lease_deadline_at=assigned_at + timedelta(minutes=10),
+        )
+        verified = SimpleNamespace(
+            assignment=assignment,
+            worker_payload_canonical_json=b'{"worker":"signed"}',
+            worker_signature_bytes=b"w" * 64,
+            provider_payload_canonical_json=b'{"provider":"signed"}',
+            provider_signature_bytes=b"p" * 64,
+        )
+        accepted = await adapter.persist_verified_pair(
+            verified, expires_at=2_000_000_100, now=2_000_000_000
+        )
+        self.assertIs(accepted, True)
+        query, args = pool.calls[0]
+        self.assertIn("sandbox_broker_persist_verified_receipt_pair", query)
+        snapshot = json.loads(args[0])
+        self.assertEqual(snapshot["job_id"], "qa-job-123")
+        self.assertEqual(snapshot["worker_id"], "worker-attempt-0002")
+        self.assertEqual(snapshot["platform"], "Discord")
+        self.assertEqual(datetime.fromisoformat(snapshot["assigned_at"]), assigned_at)
+        self.assertEqual(args[1:5], (
+            b'{"worker":"signed"}', b"w" * 64,
+            b'{"provider":"signed"}', b"p" * 64,
+        ))
+        self.assertEqual(args[5], datetime.fromtimestamp(2_000_000_100, tz=timezone.utc))
+
+    async def test_persist_verified_pair_rejects_incomplete_assignment_without_database_call(self):
+        pool = FakeReceiptPool()
+        adapter = PostgresReceiptTrustAdapters(pool=pool)
+        assignment = WorkerAssignment(
+            job_id="qa-job-123",
+            tenant_id="tenant-alpha-01",
+            attempt_count=2,
+            worker_id="worker-attempt-0002",
+            lease_revision=9,
+            artifact_sha256="a" * 64,
+            qa_profile="discord-offline-v1",
+            runner_image_digest="b" * 64,
+        )
+        verified = SimpleNamespace(
+            assignment=assignment,
+            worker_payload_canonical_json=b'{}',
+            worker_signature_bytes=b"w" * 64,
+            provider_payload_canonical_json=b'{}',
+            provider_signature_bytes=b"p" * 64,
+        )
+        with self.assertRaisesRegex(ValueError, "snapshot is incomplete"):
+            await adapter.persist_verified_pair(
+                verified, expires_at=2_000_000_100, now=2_000_000_000
+            )
+        self.assertEqual(pool.calls, [])
+
+
+    async def test_persist_verified_pair_rejects_zero_length_assignment_window(self):
+        pool = FakeReceiptPool()
+        adapter = PostgresReceiptTrustAdapters(pool=pool)
+        instant = datetime.now(timezone.utc)
+        assignment = SimpleNamespace(
+            job_id="qa-job-123",
+            tenant_id="tenant-alpha-01",
+            attempt_count=2,
+            worker_id="worker-attempt-0002",
+            lease_revision=9,
+            artifact_sha256="a" * 64,
+            qa_profile="discord-offline-v1",
+            runner_image_digest="b" * 64,
+            platform="Discord",
+            assigned_at=instant,
+            lease_deadline_at=instant,
+        )
+        verified = SimpleNamespace(
+            assignment=assignment,
+            worker_payload_canonical_json=b'{}',
+            worker_signature_bytes=b"w" * 64,
+            provider_payload_canonical_json=b'{}',
+            provider_signature_bytes=b"p" * 64,
+        )
+        with self.assertRaisesRegex(ValueError, "snapshot is incomplete"):
+            await adapter.persist_verified_pair(
+                verified, expires_at=2_000_000_100, now=2_000_000_000
+            )
+        self.assertEqual(pool.calls, [])
+
 
 
 if __name__ == "__main__":
