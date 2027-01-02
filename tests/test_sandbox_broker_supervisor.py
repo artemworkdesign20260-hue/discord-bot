@@ -560,6 +560,30 @@ class PostgresBrokerSupervisorTests(unittest.IsolatedAsyncioTestCase):
                 lease_revision=9,
             )
 
+    async def test_current_assignment_lookup_rejects_zero_length_lease_window(self):
+        pool = FakeSupervisorPool()
+        supervisor = PostgresBrokerSupervisor(pool=pool, supervisor_id="supervisor-a")
+        pool.result = {
+            "job_id": "job-broker-001",
+            "tenant_id": "tenant-alpha-01",
+            "attempt_count": 2,
+            "worker_id": "worker-attempt-0002",
+            "lease_revision": 9,
+            "artifact_sha256": "a" * 64,
+            "platform": "Discord",
+            "qa_profile": "discord-offline-v1",
+            "runner_image_digest": "b" * 64,
+            "assigned_at": NOW,
+            "lease_deadline_at": NOW,
+        }
+        with self.assertRaisesRegex(RuntimeError, "invalid record"):
+            await supervisor.lookup_current_worker_assignment(
+                job_id="job-broker-001",
+                attempt_count=2,
+                worker_id="worker-attempt-0002",
+                lease_revision=9,
+            )
+
     async def test_current_assignment_lookup_rejects_invalid_identity_before_database(self):
         pool = FakeSupervisorPool()
         supervisor = PostgresBrokerSupervisor(pool=pool, supervisor_id="supervisor-a")
