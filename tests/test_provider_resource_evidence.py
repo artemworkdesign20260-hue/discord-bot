@@ -29,7 +29,7 @@ class ProviderResourceEvidenceTests(unittest.TestCase):
             "adapter_verification_id": "verify-123",
         }
 
-    def test_exact_identity_and_absence_receipt_round_trip(self):
+    def test_exact_identity_round_trip_only_reports_claimed_absence(self):
         parsed = ProviderDestroyReceipt.from_mapping(self.receipt, expected=self.identity)
         self.assertEqual(parsed.to_mapping(), self.receipt)
         self.assertTrue(receipt_claims_absence(parsed))
