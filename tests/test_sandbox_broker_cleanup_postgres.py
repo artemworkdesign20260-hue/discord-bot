@@ -205,11 +205,19 @@ class SandboxBrokerCleanupPostgresTests(unittest.IsolatedAsyncioTestCase):
         if assignment_override is not None:
             assignment = dict(assignment)
             assignment.update(assignment_override)
+        assigned_at = assignment["assigned_at"]
+        lease_deadline_at = assignment["lease_deadline_at"]
         assignment_json = json.dumps(
             {
                 **assignment,
-                "assigned_at": assignment["assigned_at"].isoformat(),
-                "lease_deadline_at": assignment["lease_deadline_at"].isoformat(),
+                "assigned_at": (
+                    assigned_at.isoformat()
+                    if isinstance(assigned_at, datetime) else assigned_at
+                ),
+                "lease_deadline_at": (
+                    lease_deadline_at.isoformat()
+                    if isinstance(lease_deadline_at, datetime) else lease_deadline_at
+                ),
             },
             sort_keys=True,
             separators=(",", ":"),
