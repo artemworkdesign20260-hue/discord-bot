@@ -482,6 +482,29 @@ class RenderReconciliationIdentityTests(unittest.TestCase):
             root_dir="generated_projects/order_1001_ab12cd",
         ))
 
+    def test_rejects_malformed_expected_repository_paths(self):
+        from render_deploy import render_service_matches_request
+        expected = {
+            "service_name": "grox-order-1001-ab12cd",
+            "owner_id": "owner_123",
+            "branch": "generated-projects/order_1001_ab12cd",
+            "root_dir": "generated_projects/order_1001_ab12cd",
+        }
+        for repo in (
+            "owner-only",
+            "owner/repo/extra",
+            "owner/../repo",
+            "owner/repo?admin=true",
+            "owner/repo#fragment",
+            "owner/re po",
+            "https://github.com/owner/repo",
+            "owner/%2e%2e",
+        ):
+            with self.subTest(repo=repo):
+                self.assertFalse(render_service_matches_request(
+                    self.valid_service(), repo=repo, **expected
+                ))
+
     def test_accepts_repo_url_without_git_suffix(self):
         from render_deploy import render_service_matches_request
         service = self.valid_service()
