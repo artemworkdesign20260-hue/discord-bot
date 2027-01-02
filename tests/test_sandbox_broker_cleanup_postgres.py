@@ -458,12 +458,8 @@ class SandboxBrokerCleanupPostgresTests(unittest.IsolatedAsyncioTestCase):
         await self.connection.execute(
             """
             CREATE FUNCTION public.test_pause_verified_receipt_insert()
-            RETURNS TRIGGER LANGUAGE plpgsql AS $
-            BEGIN
-                PERFORM pg_sleep(0.4);
-                RETURN NEW;
-            END;
-            $
+            RETURNS TRIGGER LANGUAGE plpgsql
+            AS 'BEGIN PERFORM pg_sleep(0.4); RETURN NEW; END;'
             """
         )
         await self.connection.execute(
