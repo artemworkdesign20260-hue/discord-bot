@@ -654,12 +654,26 @@ async def recover_unlinked_render_services():
                                 COALESCE(payload->>'render_service_id', '') = ''
                                 OR payload->>'render_service_id' = $3
                           )
+                          -- Compare-and-set every immutable pre-create identity field.
+                          -- The row may have changed while the provider lookup was in flight.
+                          AND payload->>'render_workspace_id' = $4
+                          AND payload->>'render_owner_id' = $5
+                          AND payload->>'render_repo' = $6
+                          AND payload->>'render_service_name' = $7
+                          AND payload->>'project_branch' = $8
+                          AND payload->>'project_repo_path' = $9
                         """,
                         row["order_id"],
                         json.dumps(render_recovery_payload_updates(
                             recovered_service_id, recovered.get("url")
                         )),
                         persisted_service_id,
+                        identity["workspace_id"],
+                        identity["owner_id"],
+                        identity["repo"],
+                        identity["service_name"],
+                        identity["branch"],
+                        identity["root_dir"],
                     )
                 if result.endswith(" 1"):
                     recovered_count += 1
