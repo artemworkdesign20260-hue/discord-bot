@@ -248,7 +248,7 @@ class RenderCreateRecoveryTests(unittest.IsolatedAsyncioTestCase):
             and node.name == "recover_unlinked_render_services"
         )
         sql_literals = [
-            node.value.value
+            node.value
             for node in ast.walk(function)
             if isinstance(node, ast.Constant)
             and isinstance(node.value, str)
