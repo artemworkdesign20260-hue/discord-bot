@@ -458,6 +458,30 @@ class RenderReconciliationIdentityTests(unittest.TestCase):
                 service[field] = value
                 self.assertFalse(render_service_matches_request(service, **expected))
 
+    def test_rejects_missing_expected_identity_fields(self):
+        from render_deploy import render_service_matches_request
+        expected = {
+            "service_name": "grox-order-1001-ab12cd",
+            "owner_id": "owner_123",
+            "repo": "owner/grox-projects",
+            "branch": "generated-projects/order_1001_ab12cd",
+            "root_dir": "generated_projects/order_1001_ab12cd",
+        }
+        for field in expected:
+            with self.subTest(field=field):
+                incomplete = dict(expected, **{field: ""})
+                self.assertFalse(render_service_matches_request(
+                    self.valid_service(), **incomplete
+                ))
+        self.assertFalse(render_service_matches_request(
+            self.valid_service(),
+            service_name="grox-order-1001-ab12cd",
+            owner_id="owner_123",
+            repo="owner-only",
+            branch="generated-projects/order_1001_ab12cd",
+            root_dir="generated_projects/order_1001_ab12cd",
+        ))
+
     def test_accepts_repo_url_without_git_suffix(self):
         from render_deploy import render_service_matches_request
         service = self.valid_service()
