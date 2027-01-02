@@ -241,18 +241,18 @@ def render_owner_id_from_response(data) -> str | None:
 
 
 def render_recovery_identity_from_order(payload: dict) -> dict | None:
-    """Return persisted Render identity only when all required fields are present."""
-    if not isinstance(payload, dict):
-        return None
-    service_name = payload.get("render_service_name")
-    root_dir = payload.get("project_repo_path")
-    branch = payload.get("project_branch")
-    if not all(isinstance(value, str) and value.strip() for value in (service_name, root_dir, branch)):
+    """Return recovery identity only from a complete, durably persisted record."""
+    verified = render_verified_identity_from_order(payload)
+    if verified is None:
         return None
     return {
-        "service_name": service_name,
-        "root_dir": root_dir,
-        "branch": branch,
+        "workspace_id": verified["workspace_id"],
+        "service_id": verified["service_id"],
+        "service_name": verified["service_name"],
+        "owner_id": verified["owner_id"],
+        "repo": verified["repo"],
+        "root_dir": verified["root_dir"],
+        "branch": verified["branch"],
     }
 
 
