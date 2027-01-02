@@ -40,4 +40,8 @@ jobs:
       - name: Install runtime dependencies used by tests
         run: pip install "google-genai==1.75.0" "aiohttp==3.14.5" "cryptography==46.0.3" "asyncpg==0.32.0"
       - name: Run generated-project validation tests
-        run: python -m unittest discover -s tests -v
+        env:
+          GROX_BROKER_TEST_DSN: postgresql://postgres:postgres@localhost:5432/grox_broker_test
+        run: |
+          python -c "import os; assert os.environ.get('GROX_BROKER_TEST_DSN'), 'dedicated PostgreSQL test DSN is required'"
+          python -m unittest discover -s tests -v
