@@ -6345,6 +6345,7 @@ async def deploy_project_to_render(
     extra_env: dict[str, str] | None = None,
     is_bot2_service: bool = False,
     project_branch: str | None = None,
+    identity_persist_callback=None,
 ):
     if not RENDER_API_KEY:
         raise RenderServiceCreationError(
@@ -6419,6 +6420,27 @@ async def deploy_project_to_render(
                 f"Render payload validation failed: {error}",
                 creation_uncertain=False,
             ) from error
+
+        # Persist the exact intended resource identity before POST. If Render
+        # creates the service but the response is lost, recovery can search
+        # only within this saved workspace/repository/deployment tuple.
+        if identity_persist_callback is not None:
+            try:
+                callback_result = identity_persist_callback({
+                    "workspace_id": owner_id,
+                    "owner_id": owner_id,
+                    "repo": repo,
+                    "service_name": service_name,
+                    "branch": project_branch or GITHUB_BRANCH,
+                    "root_dir": root_dir,
+                })
+                if asyncio.iscoroutine(callback_result):
+                    await callback_result
+            except Exception as error:
+                raise RenderServiceCreationError(
+                    "Could not persist Render deployment identity before creation.",
+                    creation_uncertain=False,
+                ) from error
 
         try:
             async with session.post(
@@ -6758,12 +6780,22 @@ async def build_and_deploy_software_bot(
         })
 
     try:
+        async def persist_render_identity(identity):
+            order.render_workspace_id = identity["workspace_id"]
+            order.render_owner_id = identity["owner_id"]
+            order.render_repo = identity["repo"]
+            order.render_service_name = identity["service_name"]
+            order.project_branch = identity["branch"]
+            order.project_repo_path = identity["root_dir"]
+            await save_order(order)
+
         render_info = await deploy_project_to_render(
             service_name,
             root_dir,
             extra_env=render_env,
             is_bot2_service=bot2,
             project_branch=project_branch,
+            identity_persist_callback=persist_render_identity,
         )
     except RenderServiceCreationError as error:
         order.error_type = type(error).__name__
