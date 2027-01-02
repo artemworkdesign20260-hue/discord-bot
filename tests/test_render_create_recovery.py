@@ -265,6 +265,107 @@ class RenderCreateRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("payload->>'render_service_id' = $3", sql)
         self.assertIn("status = 'INTERRUPTED'", sql)
 
+    async def test_reconciliation_follows_cursor_and_verifies_exact_service_detail(self):
+        source_path = Path(__file__).resolve().parents[1] / "main.py"
+        tree = ast.parse(source_path.read_text(encoding="utf-8"))
+        function = next(
+            node for node in tree.body
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "reconcile_render_service"
+        )
+        first_page = [
+            {"cursor": f"cursor-{index}", "service": {"id": f"srv-{index}", "name": "other"}}
+            for index in range(100)
+        ]
+        second_page = [
+            {"cursor": "cursor-final", "service": {
+                "id": "srv_exact", "name": "grox-order-2001-ab12cd"
+            }}
+        ]
+
+        class JsonResponse:
+            def __init__(self, status, body):
+                self.status = status
+                self.body = body
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, exc_type, exc, tb):
+                return False
+
+            async def json(self):
+                return self.body
+
+        class ReconcileSession:
+            def __init__(self):
+                self.calls = []
+                self.pages = [first_page, second_page]
+
+            def get(self, url, **kwargs):
+                self.calls.append((url, kwargs))
+                if url.endswith("/services"):
+                    return JsonResponse(200, self.pages.pop(0))
+                return JsonResponse(200, {
+                    "id": "srv_exact",
+                    "name": "grox-order-2001-ab12cd",
+                    "ownerId": "owner_expected",
+                    "repo": "owner/projects",
+                    "branch": "generated-projects/order_2001_ab12cd",
+                    "rootDir": "generated_projects/order_2001_ab12cd",
+                    "url": "https://grox-order-2001-ab12cd.onrender.com",
+                })
+
+        session = ReconcileSession()
+        identity_checks = []
+        namespace = {
+            "aiohttp": type("Aiohttp", (), {"ClientSession": object}),
+            "quote": __import__("urllib.parse", fromlist=["quote"]).quote,
+            "render_service_page_cursor": lambda page, seen=(): (
+                __import__("render_deploy").render_service_page_cursor(page, seen)
+            ),
+            "select_render_service_candidate": lambda page, name: (
+                __import__("render_deploy").select_render_service_candidate(page, name)
+            ),
+            "render_service_matches_request": lambda service, **expected: (
+                identity_checks.append((service, expected)) or True
+            ),
+            "normalize_render_service_response": lambda service, name: {
+                "id": service["id"], "name": name, "url": service["url"]
+            },
+        }
+        module = ast.Module(
+            body=[
+                ast.ImportFrom(
+                    module="__future__",
+                    names=[ast.alias(name="annotations")],
+                    level=0,
+                ),
+                function,
+            ],
+            type_ignores=[],
+        )
+        exec(compile(ast.fix_missing_locations(module), str(source_path), "exec"), namespace)
+        result = await namespace["reconcile_render_service"](
+            session,
+            "https://api.render.com/v1",
+            {"Authorization": "Bearer test-key"},
+            service_name="grox-order-2001-ab12cd",
+            owner_id="owner_expected",
+            repo="owner/projects",
+            branch="generated-projects/order_2001_ab12cd",
+            root_dir="generated_projects/order_2001_ab12cd",
+        )
+
+        self.assertEqual(result["id"], "srv_exact")
+        self.assertEqual(len(session.calls), 3)
+        self.assertEqual(session.calls[0][1]["params"]["limit"], 100)
+        self.assertNotIn("cursor", session.calls[0][1]["params"])
+        self.assertEqual(session.calls[1][1]["params"]["cursor"], "cursor-99")
+        self.assertTrue(session.calls[2][0].endswith("/services/srv_exact"))
+        self.assertEqual(len(identity_checks), 1)
+        self.assertEqual(identity_checks[0][1]["owner_id"], "owner_expected")
+
     async def test_recovery_visits_every_page_even_when_all_early_rows_are_unresolvable(self):
         source_path = Path(__file__).resolve().parents[1] / "main.py"
         tree = ast.parse(source_path.read_text(encoding="utf-8"))
