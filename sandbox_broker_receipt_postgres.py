@@ -143,7 +143,7 @@ class PostgresReceiptTrustAdapters:
             or lease_deadline_at.tzinfo is None
             or assigned_at.utcoffset() is None
             or lease_deadline_at.utcoffset() is None
-            or assigned_at > lease_deadline_at
+            or assigned_at >= lease_deadline_at
         ):
             raise ValueError("Authoritative assignment snapshot is incomplete.")
         worker_payload = getattr(verified_receipt, "worker_payload_canonical_json", None)
