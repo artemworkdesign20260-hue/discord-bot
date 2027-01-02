@@ -1,5 +1,7 @@
 import base64
 import unittest
+from dataclasses import replace
+from datetime import datetime, timezone
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -210,6 +212,46 @@ class SandboxWorkerReceiptTests(unittest.IsolatedAsyncioTestCase):
                 now=self.now,
             )
         self.assertEqual(store.calls, [])
+
+
+    async def test_receipt_issuance_must_fall_within_authoritative_assignment_window(self):
+        assignment = replace(
+            self.assignment,
+            assigned_at=datetime.fromtimestamp(self.now - 10, tz=timezone.utc),
+            lease_deadline_at=datetime.fromtimestamp(self.now + 60, tz=timezone.utc),
+        )
+        worker = dict(self.worker, issued_at=self.now - 100)
+        provider = dict(self.provider, issued_at=self.now - 90)
+        worker_envelope, provider_envelope = self.envelopes(worker, provider)
+        with self.assertRaisesRegex(ReceiptVerificationError, "authoritative assignment window"):
+            await verify_worker_and_cleanup_receipts(
+                assignment,
+                worker_envelope,
+                provider_envelope,
+                key_registry=self.registry,
+                replay_store=self.replay,
+                expected_provider_issuer="cloud-provider",
+                now=self.now,
+            )
+        self.assertEqual(self.replay.calls, [])
+
+        expired_assignment = replace(
+            self.assignment,
+            assigned_at=datetime.fromtimestamp(self.now - 300, tz=timezone.utc),
+            lease_deadline_at=datetime.fromtimestamp(self.now - 90, tz=timezone.utc),
+        )
+        worker_envelope, provider_envelope = self.envelopes()
+        with self.assertRaisesRegex(ReceiptVerificationError, "authoritative assignment window"):
+            await verify_worker_and_cleanup_receipts(
+                expired_assignment,
+                worker_envelope,
+                provider_envelope,
+                key_registry=self.registry,
+                replay_store=self.replay,
+                expected_provider_issuer="cloud-provider",
+                now=self.now,
+            )
+        self.assertEqual(self.replay.calls, [])
 
     async def test_replay_retention_covers_the_longer_receipt_expiry(self):
         worker = dict(self.worker, expires_at=self.now + 200)
