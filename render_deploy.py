@@ -286,7 +286,7 @@ def render_verified_identity_from_order(payload: dict) -> dict | None:
     if (
         len(parts) != 2
         or any(not part or part in {".", ".."} for part in parts)
-        or any(re.search(r"[\\s?#%]", part) for part in parts)
+        or any(re.search(r"[\s?#%]", part) for part in parts)
     ):
         return None
     return {
