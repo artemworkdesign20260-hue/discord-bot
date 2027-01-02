@@ -376,7 +376,7 @@ class PostgresBrokerSupervisor:
         ):
             raise RuntimeError("Current Worker assignment lookup returned an invalid record.")
         try:
-            if assigned_at > deadline_at:
+            if assigned_at >= deadline_at:
                 raise RuntimeError("Current Worker assignment lookup returned an invalid record.")
         except (TypeError, ValueError, OverflowError) as error:
             raise RuntimeError("Current Worker assignment lookup returned an invalid record.") from error
