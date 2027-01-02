@@ -23,7 +23,7 @@ MIGRATION_P = ROOT / "migrations" / "20270101p_sandbox_broker_outcome_assignment
 MIGRATION_R = ROOT / "migrations" / "20270102r_sandbox_broker_current_assignment_lookup.sql"
 MIGRATION_M = ROOT / "migrations" / "20270101m_sandbox_broker_receipt_trust_registry.sql"
 MIGRATION_Q = ROOT / "migrations" / "20270101q_sandbox_broker_receipt_key_immutability.sql"
-MIGRATION_S = ROOT / "migrations" / "20270102s_sandbox_broker_atomic_receipt_evidence.sql""
+MIGRATION_S = ROOT / "migrations" / "20270102s_sandbox_broker_atomic_receipt_evidence.sql"
 
 
 @unittest.skipUnless(DSN, "dedicated ephemeral PostgreSQL test service is not configured")
@@ -383,7 +383,7 @@ class SandboxBrokerCleanupPostgresTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_atomic_receipt_replay_and_evidence_conflict_roll_back_both_nonces(self):
         job_id, _, _ = await self.create_running_execution_job()
-        await self.install_receipt_keys()
+        await self.install_receipt_keys(job_id)
         first = await self.receipt_pair_arguments(job_id)
         self.assertIs(await self.persist_receipt_pair(first), True)
         self.assertIs(await self.persist_receipt_pair(first), False)
@@ -402,7 +402,7 @@ class SandboxBrokerCleanupPostgresTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_atomic_receipt_persistence_rejects_stale_assignment_without_partial_rows(self):
         job_id, _, _ = await self.create_running_execution_job()
-        await self.install_receipt_keys()
+        await self.install_receipt_keys(job_id)
         args = await self.receipt_pair_arguments(
             job_id, assignment_override={"lease_deadline_at": datetime.now(timezone.utc) + timedelta(minutes=3)}
         )
@@ -416,7 +416,7 @@ class SandboxBrokerCleanupPostgresTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_revoked_provider_key_prevents_partial_evidence_persistence(self):
         job_id, _, _ = await self.create_running_execution_job()
-        await self.install_receipt_keys()
+        await self.install_receipt_keys(job_id)
         await self.connection.execute(
             """
             UPDATE public.sandbox_broker_receipt_keys
@@ -436,7 +436,7 @@ class SandboxBrokerCleanupPostgresTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_verified_evidence_is_append_only_and_runtime_acl_is_narrow(self):
         job_id, _, _ = await self.create_running_execution_job()
-        await self.install_receipt_keys()
+        await self.install_receipt_keys(job_id)
         args = await self.receipt_pair_arguments(job_id)
         self.assertIs(await self.persist_receipt_pair(args), True)
         with self.assertRaises(asyncpg.ObjectNotInPrerequisiteStateError):
