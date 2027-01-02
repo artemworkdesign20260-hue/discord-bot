@@ -270,7 +270,18 @@ def render_service_matches_request(
     expected_fields = (service_name, owner_id, repo, branch, root_dir)
     if any(not isinstance(value, str) or not value.strip() for value in expected_fields):
         return False
-    if "/" not in repo.strip().removeprefix("https://github.com/"):
+    # The caller supplies the persisted GitHub "owner/repository" path,
+    # never an arbitrary URL or a path with query/fragment components. A
+    # loose slash check would let malformed identities pass the 404/absence
+    # path even though they could never identify the intended repository.
+    repo_path = repo.strip()
+    repo_parts = repo_path.split("/")
+    if (
+        len(repo_parts) != 2
+        or any(not part or part in {".", ".."} for part in repo_parts)
+        or any(re.search(r"[\\s?#%]", part) for part in repo_parts)
+        or repo_path.startswith("https://")
+    ):
         return False
     actual_repo = service.get("repo")
     expected_repo = f"https://github.com/{repo}"
@@ -519,7 +530,14 @@ def render_service_observation(
     expected_fields = (service_name, owner_id, repo, branch, root_dir)
     if any(not isinstance(value, str) or not value.strip() for value in expected_fields):
         return "UNKNOWN"
-    if "/" not in repo.strip().removeprefix("https://github.com/"):
+    repo_path = repo.strip()
+    repo_parts = repo_path.split("/")
+    if (
+        len(repo_parts) != 2
+        or any(not part or part in {".", ".."} for part in repo_parts)
+        or any(re.search(r"[\\s?#%]", part) for part in repo_parts)
+        or repo_path.startswith("https://")
+    ):
         return "UNKNOWN"
     if status == 404:
         # Render documents 404 as "unable to find the requested resource".
