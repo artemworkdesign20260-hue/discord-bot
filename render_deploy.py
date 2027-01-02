@@ -516,6 +516,11 @@ def render_service_observation(
         return "UNKNOWN"
     if previously_verified is not True or workspace_scope_verified is not True:
         return "UNKNOWN"
+    expected_fields = (service_name, owner_id, repo, branch, root_dir)
+    if any(not isinstance(value, str) or not value.strip() for value in expected_fields):
+        return "UNKNOWN"
+    if "/" not in repo.strip().removeprefix("https://github.com/"):
+        return "UNKNOWN"
     if status == 404:
         # Render documents 404 as "unable to find the requested resource".
         # 410, 401, 403, 429, and server/network failures are deliberately
