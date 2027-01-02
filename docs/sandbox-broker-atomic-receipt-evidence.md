@@ -23,7 +23,7 @@ Before cleanup can become authoritative, a trusted Provider adapter must:
 4. Produce a verification record bound to the exact resource identity, destroy operation, and observation time. A Worker or Provider-signed `DELETED` claim alone is not sufficient.
 5. Persist that independent observation with the signed receipt pair and require it in the final outcome transaction.
 
-The Provider must be selected and its dedicated QA account/resource lifecycle contract established before implementing a concrete adapter. The current Render deployment helpers are not a sandbox-resource deletion/absence verifier; do not treat them as one.
+The Provider must be selected and its dedicated QA account/resource lifecycle contract established before implementing a concrete adapter. The current Render deployment helpers are not a sandbox-resource deletion/absence verifier; do not treat them as one. Their pure observation classifier now requires the complete previously verified service identity record (including workspace ID) and the authenticated credential's workspace ID to match exactly; a boolean assertion alone cannot establish prior identity. This is a fail-closed classifier, not a database lookup or proof that a caller supplied authentic persisted data. A future integration must load that record from the dedicated broker database and derive credential scope from the authenticated Render client.
 
 ## Outcome and publication remain separate
 
