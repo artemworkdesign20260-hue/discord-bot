@@ -33,7 +33,7 @@ Until the Provider lifecycle and final outcome transaction are implemented and t
 
 ## Validation
 
-The latest code validation ran 973 tests successfully on Python 3.12 and 973 on Python 3.14, with a dedicated ephemeral PostgreSQL 16 service and an explicit test DSN. The PostgreSQL integration suite exercised atomic evidence insertion, exact byte/signature persistence, replay rollback, stale-assignment rejection, revoked-key rejection, append-only triggers, and least-privilege ACLs.
+The latest code validation ran 974 tests successfully on Python 3.12 and 974 on Python 3.14, with a dedicated ephemeral PostgreSQL 16 service and an explicit test DSN. The PostgreSQL integration suite exercised atomic evidence insertion as the actual Supervisor role, exact byte/signature persistence, replay rollback, stale-assignment rejection, revoked-key rejection, append-only triggers, least-privilege ACLs, and a concurrent Provider-key revocation race. The race test holds the accepted receipt transaction after its key locks are acquired and confirms that a concurrent revocation waits until commit.
 
 These CI results validate the code and migration against an isolated test database only. They do not establish that a dedicated production broker database exists or that the Provider lifecycle is deployed.
 
