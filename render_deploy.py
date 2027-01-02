@@ -614,3 +614,69 @@ def render_delete_acknowledgement(status: int, service_id: str) -> str:
     if not _valid_render_service_id(service_id):
         return "UNKNOWN"
     return "DELETE_ACKNOWLEDGED"
+
+async def observe_render_service_via_api(
+    session,
+    api_key: str,
+    *,
+    service_id: str,
+    service_name: str,
+    owner_id: str,
+    repo: str,
+    branch: str,
+    root_dir: str,
+    previously_verified_identity: dict | None,
+    credential_workspace_id: str,
+) -> str:
+    """Perform a read-only authenticated Render GET and classify its evidence.
+
+    credential_workspace_id is the workspace scope configured alongside the
+    API key; callers must provision that key for this exact workspace. This
+    helper never creates or deletes resources. Transport, parsing, and
+    authorization failures are UNKNOWN, never ABSENT.
+    """
+    if (
+        not isinstance(api_key, str)
+        or not api_key
+        or api_key != api_key.strip()
+        or any(char.isspace() for char in api_key)
+        or not _valid_render_service_id(service_id)
+        or not isinstance(credential_workspace_id, str)
+        or not credential_workspace_id.strip()
+    ):
+        return "UNKNOWN"
+
+    headers = {
+        "Authorization": "Bearer " + api_key,
+        "Accept": "application/json",
+    }
+    url = "https://api.render.com/v1/services/" + service_id
+    try:
+        async with session.get(url, headers=headers) as response:
+            status = response.status
+            if type(status) is not int:
+                return "UNKNOWN"
+            if status == 200:
+                try:
+                    service = await response.json(content_type=None)
+                except Exception:
+                    return "UNKNOWN"
+            else:
+                service = None
+    except Exception:
+        return "UNKNOWN"
+
+    return render_service_observation(
+        status,
+        service,
+        service_id=service_id,
+        service_name=service_name,
+        owner_id=owner_id,
+        repo=repo,
+        branch=branch,
+        root_dir=root_dir,
+        previously_verified_identity=previously_verified_identity,
+        credential_workspace_id=credential_workspace_id,
+        authenticated=True,
+    )
+
