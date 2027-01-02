@@ -184,37 +184,36 @@ class SandboxBrokerCleanupPostgresTests(unittest.IsolatedAsyncioTestCase):
             """,
             job_id,
         )
-        snapshot = await self.connection.fetchval(
+        raw_snapshot = await self.connection.fetchval(
             """
             SELECT public.sandbox_broker_lookup_current_worker_assignment($1, 1, $2, $3)
             """,
             job_id, row["worker_id"], row["lease_revision"],
         )
-        self.assertEqual(snapshot, {
-            "job_id": job_id,
-            "tenant_id": "tenant-outcome-test",
-            "attempt_count": 1,
-            "worker_id": row["worker_id"],
-            "lease_revision": row["lease_revision"],
-            "artifact_sha256": artifact_sha256,
-            "platform": "Discord",
-            "qa_profile": "discord-offline-v1",
-            "runner_image_digest": self.image_digest,
-            "assigned_at": row["assigned_at"].isoformat(),
-            "lease_deadline_at": row["lease_deadline_at"].isoformat(),
-        } if isinstance(snapshot.get("assigned_at"), str) else {
-            "job_id": job_id,
-            "tenant_id": "tenant-outcome-test",
-            "attempt_count": 1,
-            "worker_id": row["worker_id"],
-            "lease_revision": row["lease_revision"],
-            "artifact_sha256": artifact_sha256,
-            "platform": "Discord",
-            "qa_profile": "discord-offline-v1",
-            "runner_image_digest": self.image_digest,
-            "assigned_at": row["assigned_at"],
-            "lease_deadline_at": row["lease_deadline_at"],
-        })
+        snapshot = json.loads(raw_snapshot) if isinstance(raw_snapshot, str) else raw_snapshot
+        self.assertEqual(
+            {key: snapshot[key] for key in (
+                "job_id", "tenant_id", "attempt_count", "worker_id",
+                "lease_revision", "artifact_sha256", "platform", "qa_profile",
+                "runner_image_digest",
+            )},
+            {
+                "job_id": job_id,
+                "tenant_id": "tenant-outcome-test",
+                "attempt_count": 1,
+                "worker_id": row["worker_id"],
+                "lease_revision": row["lease_revision"],
+                "artifact_sha256": artifact_sha256,
+                "platform": "Discord",
+                "qa_profile": "discord-offline-v1",
+                "runner_image_digest": self.image_digest,
+            },
+        )
+        self.assertEqual(datetime.fromisoformat(snapshot["assigned_at"]), row["assigned_at"])
+        self.assertEqual(
+            datetime.fromisoformat(snapshot["lease_deadline_at"]),
+            row["lease_deadline_at"],
+        )
 
     async def test_current_assignment_lookup_rejects_stale_or_mismatched_identity(self):
         job_id, _, _ = await self.create_running_execution_job()
