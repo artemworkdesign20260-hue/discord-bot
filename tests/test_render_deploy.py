@@ -589,3 +589,67 @@ class RenderRecoveryIdentityTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RenderResourceObservationTests(unittest.TestCase):
+    def setUp(self):
+        self.identity = {
+            "id": "srv-qa-123",
+            "name": "grox-qa-resource",
+            "ownerId": "owner-qa-123",
+            "type": "web_service",
+            "repo": "https://github.com/example/grox-projects.git",
+            "branch": "qa/isolated-run",
+            "rootDir": "generated_projects/qa-run",
+        }
+        self.expected = {
+            "service_id": "srv-qa-123",
+            "service_name": "grox-qa-resource",
+            "owner_id": "owner-qa-123",
+            "repo": "example/grox-projects",
+            "branch": "qa/isolated-run",
+            "root_dir": "generated_projects/qa-run",
+            "previously_verified": True,
+            "workspace_scope_verified": True,
+        }
+
+    def observe(self, status, service=None, **overrides):
+        from render_deploy import render_service_observation
+        args = dict(self.expected)
+        args.update(overrides)
+        return render_service_observation(status, service, **args)
+
+    def test_exact_authenticated_read_confirms_present(self):
+        self.assertEqual(self.observe(200, self.identity), "PRESENT")
+
+    def test_404_confirms_absence_only_after_prior_identity_and_scope_verification(self):
+        self.assertEqual(self.observe(404), "ABSENT")
+        self.assertEqual(self.observe(404, previously_verified=False), "UNKNOWN")
+        self.assertEqual(self.observe(404, workspace_scope_verified=False), "UNKNOWN")
+
+    def test_access_rate_limit_gone_and_server_errors_are_unknown(self):
+        for status in (401, 403, 410, 429, 500, 502, 503):
+            with self.subTest(status=status):
+                self.assertEqual(self.observe(status), "UNKNOWN")
+
+    def test_mismatched_or_malformed_success_response_is_unknown(self):
+        for field, value in (
+            ("id", "srv-other"),
+            ("ownerId", "owner-other"),
+            ("name", "other-service"),
+            ("repo", "https://github.com/attacker/other.git"),
+            ("branch", "main"),
+            ("rootDir", "other"),
+            ("type", "private_service"),
+        ):
+            with self.subTest(field=field):
+                self.assertEqual(
+                    self.observe(200, dict(self.identity, **{field: value})),
+                    "UNKNOWN",
+                )
+        self.assertEqual(self.observe(200, None), "UNKNOWN")
+        self.assertEqual(self.observe(200, []), "UNKNOWN")
+
+    def test_invalid_status_or_missing_service_id_is_unknown(self):
+        self.assertEqual(self.observe(True, self.identity), "UNKNOWN")
+        self.assertEqual(self.observe(404, service_id=""), "UNKNOWN")
