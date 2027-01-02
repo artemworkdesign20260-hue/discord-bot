@@ -25,6 +25,15 @@ Before cleanup can become authoritative, a trusted Provider adapter must:
 
 The Provider must be selected and its dedicated QA account/resource lifecycle contract established before implementing a concrete adapter. The current Render deployment helpers are not a sandbox-resource deletion/absence verifier; do not treat them as one. Their pure observation classifier now requires the complete previously verified service identity record (including workspace ID) and the authenticated credential's workspace ID to match exactly; a boolean assertion alone cannot establish prior identity. This is a fail-closed classifier, not a database lookup or proof that a caller supplied authentic persisted data. A future integration must load that record from the dedicated broker database and derive credential scope from the authenticated Render client.
 
+
+### Required resource-identity ledger boundary
+
+The current atomic receipt-pair table stores only the Provider receipt's `resource_id` alongside the signed payload. It does not persist a separately authoritative resource identity containing all of: provider name, account/workspace scope, resource type, resource ID, create-operation ID, job ID, tenant ID, attempt number, and artifact digest. The Python `ProviderResourceIdentity` dataclass validates that complete tuple, but it is not yet durably recorded by the broker before a create request.
+
+Do not infer the missing fields from a Worker/Provider receipt or from a caller-supplied object after the fact. A future provider integration must first persist a create-intent record under the current fenced assignment, then call the provider with a stable idempotency key where supported, then bind the authenticated create response to that intent. Deletion must use only that persisted tuple. A separate authenticated read-after-delete must verify the exact provider, account scope, resource type, and resource ID; ambiguous responses, account mismatch, or unavailable APIs remain UNKNOWN and require reconciliation.
+
+This ledger and lifecycle are intentionally not implemented in this change: the provider and an isolated QA account/resource scope have not been selected. Render deployment-service observation is not a substitute for a sandbox runtime provider.
+
 ## Outcome and publication remain separate
 
 The SQL outcome function still rejects `PASSED` unconditionally. Do not enable PASSED merely because the Worker receipt says PASSED or the Provider receipt says DELETED. A later outcome migration must require both the persisted signed evidence pair and the independent Provider absence proof, while re-checking the current assignment and execution lease in the same transaction that records the outcome candidate.
