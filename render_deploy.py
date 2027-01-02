@@ -264,6 +264,14 @@ def render_service_matches_request(
     """Accept a recovered service only when every deployment identity field matches."""
     if not isinstance(service, dict):
         return False
+    # Missing expected identity fields must never compare equal to missing or
+    # empty provider fields. In particular, an empty owner/branch/root path
+    # must not turn a partial recovery record into a verified resource.
+    expected_fields = (service_name, owner_id, repo, branch, root_dir)
+    if any(not isinstance(value, str) or not value.strip() for value in expected_fields):
+        return False
+    if "/" not in repo.strip().removeprefix("https://github.com/"):
+        return False
     actual_repo = service.get("repo")
     expected_repo = f"https://github.com/{repo}"
     if isinstance(actual_repo, str):
