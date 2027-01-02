@@ -22,6 +22,8 @@ class FakeReceiptPool:
             return self.public_key
         if "sandbox_broker_consume_receipt_nonces" in query:
             return self.consume_result
+        if "sandbox_broker_persist_verified_receipt_pair" in query:
+            return self.consume_result
         raise AssertionError("Unexpected SQL function.")
 
 
