@@ -415,7 +415,7 @@ async def verify_worker_and_cleanup_receipts(
 
     return verified_receipt
 
-    return VerifiedWorkerReceipt(
+
 def receipt_payload_sha256(payload: Mapping) -> str:
     """Stable digest useful for audit references; never a signature substitute."""
     return hashlib.sha256(canonical_receipt_bytes(payload)).hexdigest()
