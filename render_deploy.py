@@ -628,12 +628,12 @@ async def observe_render_service_via_api(
     previously_verified_identity: dict | None,
     credential_workspace_id: str,
 ) -> str:
-    """Perform a read-only authenticated Render GET and classify its evidence.
+    """Verify the API key's workspace scope, then read one exact Render service.
 
-    credential_workspace_id is the workspace scope configured alongside the
-    API key; callers must provision that key for this exact workspace. This
-    helper never creates or deletes resources. Transport, parsing, and
-    authorization failures are UNKNOWN, never ABSENT.
+    Both requests are read-only. The workspace ID is checked against the
+    authenticated GET /owners response made with the same API key. Provider
+    access, transport, parsing, and identity failures are UNKNOWN, never
+    ABSENT. This helper never creates or deletes resources.
     """
     if (
         not isinstance(api_key, str)
@@ -650,8 +650,41 @@ async def observe_render_service_via_api(
         "Authorization": "Bearer " + api_key,
         "Accept": "application/json",
     }
-    url = "https://api.render.com/v1/services/" + service_id
     try:
+        async with session.get(
+            "https://api.render.com/v1/owners",
+            headers=headers,
+        ) as owners_response:
+            if type(owners_response.status) is not int or owners_response.status != 200:
+                return "UNKNOWN"
+            try:
+                owners_payload = await owners_response.json(content_type=None)
+            except Exception:
+                return "UNKNOWN"
+
+        if isinstance(owners_payload, list):
+            owners = owners_payload
+        elif isinstance(owners_payload, dict):
+            owners = owners_payload.get("owners") or owners_payload.get("items")
+        else:
+            return "UNKNOWN"
+        if not isinstance(owners, list) or not owners:
+            return "UNKNOWN"
+
+        authorized_owner_ids = []
+        for entry in owners:
+            if not isinstance(entry, dict):
+                return "UNKNOWN"
+            nested_owner = entry.get("owner")
+            owner = nested_owner if isinstance(nested_owner, dict) else entry
+            owner_id_value = owner.get("id")
+            if not isinstance(owner_id_value, str) or not owner_id_value.strip():
+                return "UNKNOWN"
+            authorized_owner_ids.append(owner_id_value.strip())
+        if credential_workspace_id not in authorized_owner_ids:
+            return "UNKNOWN"
+
+        url = "https://api.render.com/v1/services/" + service_id
         async with session.get(url, headers=headers) as response:
             status = response.status
             if type(status) is not int:
@@ -679,4 +712,3 @@ async def observe_render_service_via_api(
         credential_workspace_id=credential_workspace_id,
         authenticated=True,
     )
-
