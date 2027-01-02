@@ -241,18 +241,48 @@ def render_owner_id_from_response(data) -> str | None:
 
 
 def render_recovery_identity_from_order(payload: dict) -> dict | None:
-    """Return recovery identity only from a complete, durably persisted record."""
-    verified = render_verified_identity_from_order(payload)
-    if verified is None:
+    """Return a complete persisted deployment intent suitable for exact recovery.
+
+    The provider service ID may be absent only when the create response was
+    lost. In that case every other immutable identity field is still required,
+    and the provider candidate must match them all before its ID is persisted.
+    """
+    if not isinstance(payload, dict):
+        return None
+    fields = (
+        "render_workspace_id",
+        "render_service_name",
+        "render_owner_id",
+        "render_repo",
+        "project_branch",
+        "project_repo_path",
+    )
+    values = {field: payload.get(field) for field in fields}
+    if any(not isinstance(value, str) or not value.strip() for value in values.values()):
+        return None
+    if values["render_workspace_id"].strip() != values["render_owner_id"].strip():
+        return None
+    service_id = payload.get("render_service_id")
+    if service_id is not None and (
+        not isinstance(service_id, str) or not _valid_render_service_id(service_id.strip())
+    ):
+        return None
+    repo = values["render_repo"].strip()
+    parts = repo.split("/")
+    if (
+        len(parts) != 2
+        or any(not part or part in {".", ".."} for part in parts)
+        or any(re.search(r"[\\s?#%]", part) for part in parts)
+    ):
         return None
     return {
-        "workspace_id": verified["workspace_id"],
-        "service_id": verified["service_id"],
-        "service_name": verified["service_name"],
-        "owner_id": verified["owner_id"],
-        "repo": verified["repo"],
-        "root_dir": verified["root_dir"],
-        "branch": verified["branch"],
+        "workspace_id": values["render_workspace_id"].strip(),
+        "service_id": service_id.strip() if isinstance(service_id, str) else None,
+        "service_name": values["render_service_name"].strip(),
+        "owner_id": values["render_owner_id"].strip(),
+        "repo": repo,
+        "root_dir": values["project_repo_path"].strip(),
+        "branch": values["project_branch"].strip(),
     }
 
 
