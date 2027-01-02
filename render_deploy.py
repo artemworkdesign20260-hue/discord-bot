@@ -252,6 +252,11 @@ def render_recovery_identity_from_order(payload: dict) -> dict | None:
     }
 
 
+def _valid_render_service_id(value: object) -> bool:
+    """Accept only a bounded opaque Render service identifier."""
+    return isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{2,127}", value) is not None
+
+
 def render_service_matches_request(
     service: dict,
     *,
@@ -289,8 +294,7 @@ def render_service_matches_request(
         actual_repo = actual_repo.rstrip("/").removesuffix(".git")
     expected_repo = expected_repo.rstrip("/").removesuffix(".git")
     return (
-        isinstance(service.get("id"), str)
-        and bool(service.get("id").strip())
+        _valid_render_service_id(service.get("id"))
         and service.get("name") == service_name
         and service.get("ownerId") == owner_id
         and service.get("type") == "web_service"
@@ -523,7 +527,7 @@ def render_service_observation(
     verified and the read credential is known to be scoped to its workspace.
     Callers must use the same workspace-scoped credential for the read.
     """
-    if type(status) is not int or not isinstance(service_id, str) or not service_id.strip():
+    if type(status) is not int or not _valid_render_service_id(service_id):
         return "UNKNOWN"
     if previously_verified is not True or workspace_scope_verified is not True:
         return "UNKNOWN"
@@ -569,6 +573,6 @@ def render_delete_acknowledgement(status: int, service_id: str) -> str:
     """
     if type(status) is not int or status != 204:
         return "UNKNOWN"
-    if not isinstance(service_id, str) or not service_id.strip():
+    if not _valid_render_service_id(service_id):
         return "UNKNOWN"
     return "DELETE_ACKNOWLEDGED"
