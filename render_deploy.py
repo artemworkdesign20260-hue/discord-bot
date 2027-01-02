@@ -768,7 +768,14 @@ async def observe_render_service_via_api(
             if not isinstance(owner_id_value, str) or not owner_id_value.strip():
                 return "UNKNOWN"
             authorized_owner_ids.append(owner_id_value.strip())
-        if credential_workspace_id not in authorized_owner_ids:
+        # A key with access to multiple owners is broader than the exact
+        # persisted QA workspace scope. Do not select one owner from a
+        # multi-workspace credential and accidentally treat it as isolated.
+        distinct_owner_ids = set(authorized_owner_ids)
+        if (
+            len(distinct_owner_ids) != 1
+            or credential_workspace_id not in distinct_owner_ids
+        ):
             return "UNKNOWN"
 
         url = "https://api.render.com/v1/services/" + service_id
