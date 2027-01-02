@@ -519,17 +519,28 @@ def render_service_observation(
     branch: str,
     root_dir: str,
     previously_verified: bool,
-    workspace_scope_verified: bool,
+    expected_workspace_id: str,
+    credential_workspace_id: str,
 ) -> str:
     """Classify an authenticated Render GET without turning access failures into absence.
 
     ABSENT is only meaningful after this exact service identity was previously
-    verified and the read credential is known to be scoped to its workspace.
-    Callers must use the same workspace-scoped credential for the read.
+    verified and the credential workspace ID exactly matches the persisted
+    workspace ID for that resource. A caller-provided boolean is insufficient:
+    callers must supply the actual configured credential scope and persisted
+    resource scope separately.
     """
     if type(status) is not int or not _valid_render_service_id(service_id):
         return "UNKNOWN"
-    if previously_verified is not True or workspace_scope_verified is not True:
+    if previously_verified is not True:
+        return "UNKNOWN"
+    if (
+        not isinstance(expected_workspace_id, str)
+        or not expected_workspace_id.strip()
+        or not isinstance(credential_workspace_id, str)
+        or not credential_workspace_id.strip()
+        or expected_workspace_id != credential_workspace_id
+    ):
         return "UNKNOWN"
     expected_fields = (service_name, owner_id, repo, branch, root_dir)
     if any(not isinstance(value, str) or not value.strip() for value in expected_fields):
