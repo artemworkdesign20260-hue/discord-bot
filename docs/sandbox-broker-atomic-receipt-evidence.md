@@ -63,3 +63,17 @@ Until those later steps are implemented and tested, the existing unconditional P
 - no test or migration touches production Neon.
 
 This document is a design contract, not a claim that the table, function, or Supervisor integration already exists.
+
+## Implementation prerequisite: complete assignment snapshot
+
+The current Python `WorkerAssignment` value contains job ID, tenant ID, attempt count, Worker ID, lease revision, artifact digest, QA profile, and runner-image digest. It does **not** contain the assignment ledger's `platform`, `assigned_at`, or `lease_deadline_at` values. The immutable PostgreSQL ledger does contain all three. Therefore the proposed evidence function must not treat the current dataclass as a complete authoritative assignment snapshot, and it must not accept caller-supplied timestamps as proof of the ledger values.
+
+Before implementing the persistence function, add a Supervisor-side authoritative assignment lookup that returns the complete ledger tuple from `sandbox_broker_worker_assignments` (or extend the trusted assignment object with those values from that lookup). The SQL persistence function must compare the complete tuple against the immutable ledger inside its own transaction, including platform, assigned timestamp, and lease deadline. It must also lock the current job row and confirm that the assignment is still the current attempt/Worker/revision before accepting evidence. A lookup performed only in Python before the persistence call is insufficient because assignment state could change between lookup and insert.
+
+The Worker and Provider signed payloads do not currently include `assigned_at` or `lease_deadline_at`. That is acceptable only if the database function binds the receipt's existing identity fields to the complete authoritative ledger row and stores the complete ledger tuple alongside the exact signed bytes. Do not silently add unsigned envelope metadata to the evidence record as if it were signed.
+
+## Integration ordering and failure semantics
+
+The verifier currently accepts a generic replay-store protocol and calls `consume_many`. Production must be changed to require a persistence-capable adapter for this receipt path; it must not silently fall back to nonce-only consumption when the adapter lacks the atomic evidence method. Unit-test fakes may implement the same persistence contract. The verified pair should be constructed only after both signatures and all structural/time/binding checks pass, then submitted once to the database function. A false result or database exception must fail closed. No nonce row may survive unless the corresponding evidence pair was committed in the same SQL function transaction.
+
+The Supervisor currently exposes claim, assignment, launch authorization, and heartbeat primitives only. It has no receipt-ingestion method. The eventual method must take bounded raw Worker and Provider envelopes, obtain the authoritative assignment snapshot and configured Provider issuer, invoke the verifier with the production trust adapter, and return a non-authoritative verified-evidence receipt. It must not call the outcome function or publish artifacts as a side effect. A separate outcome transaction must consume the persisted evidence pair while confirming that the assignment remains current.
