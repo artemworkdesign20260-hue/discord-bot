@@ -117,6 +117,28 @@ class RenderProviderObservationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.observe(session), "UNKNOWN")
         self.assertEqual(len(session.calls), 1)
 
+    async def test_api_key_with_multiple_distinct_workspaces_is_not_treated_as_isolated(self):
+        session = FakeSession([
+            FakeResponse(200, [
+                {"owner": {"id": "workspace-qa-123"}},
+                {"owner": {"id": "workspace-other-999"}},
+            ]),
+        ])
+        self.assertEqual(await self.observe(session), "UNKNOWN")
+        # Reject the broad credential before requesting any service details.
+        self.assertEqual(len(session.calls), 1)
+
+        # Duplicate entries for the same workspace do not broaden the scope.
+        session = FakeSession([
+            FakeResponse(200, [
+                {"owner": {"id": "workspace-qa-123"}},
+                {"owner": {"id": "workspace-qa-123"}},
+            ]),
+            FakeResponse(200, self.service),
+        ])
+        self.assertEqual(await self.observe(session), "PRESENT")
+        self.assertEqual(len(session.calls), 2)
+
     async def test_accepts_documented_owner_list_shapes_and_uses_same_scope(self):
         for owners_payload in (
             [{"owner": {"id": "workspace-qa-123"}}],
