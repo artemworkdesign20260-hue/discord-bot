@@ -239,5 +239,33 @@ class RenderCreateRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(state["reconcile_calls"]), 1)
 
 
+    def test_recovery_database_update_is_compare_and_set_on_full_saved_identity(self):
+        source_path = Path(__file__).resolve().parents[1] / "main.py"
+        tree = ast.parse(source_path.read_text(encoding="utf-8"))
+        function = next(
+            node for node in tree.body
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "recover_unlinked_render_services"
+        )
+        sql_literals = [
+            node.value.value
+            for node in ast.walk(function)
+            if isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and "UPDATE grox_orders" in node.value
+        ]
+        self.assertEqual(len(sql_literals), 1)
+        sql = sql_literals[0]
+        for field in (
+            "render_workspace_id", "render_owner_id", "render_repo",
+            "render_service_name", "project_branch", "project_repo_path",
+        ):
+            with self.subTest(field=field):
+                self.assertIn(f"payload->>'{field}' =", sql)
+        self.assertIn("payload->>'render_service_id' = $3", sql)
+        self.assertIn("status = 'INTERRUPTED'", sql)
+
+
+
 if __name__ == "__main__":
     unittest.main()
