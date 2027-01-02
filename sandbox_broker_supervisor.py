@@ -7,6 +7,7 @@ isolation, or finalize results.
 from __future__ import annotations
 
 import hashlib
+import json
 from datetime import datetime
 import re
 import secrets
@@ -302,6 +303,13 @@ class PostgresBrokerSupervisor:
             raise RuntimeError("Current Worker assignment lookup is unavailable.") from error
         if row is None:
             return None
+        if isinstance(row, str):
+            try:
+                row = json.loads(row)
+            except (TypeError, ValueError, RecursionError) as error:
+                raise RuntimeError(
+                    "Current Worker assignment lookup returned an invalid record."
+                ) from error
         if not isinstance(row, Mapping):
             raise RuntimeError("Current Worker assignment lookup returned an invalid record.")
         expected = {
