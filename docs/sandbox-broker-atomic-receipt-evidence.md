@@ -10,7 +10,7 @@ The Supervisor now obtains the authoritative current assignment snapshot from th
 
 Migration R provides the Supervisor-only current-assignment lookup. Migration S provides an append-only evidence table and a SECURITY DEFINER persistence function. That function re-locks the live job row, compares the full assignment against both the current job and immutable assignment ledger, locks both active trusted keys against concurrent revocation, then inserts both replay nonce rows and the exact signed evidence pair in one transaction. A replay or uniqueness conflict rolls back the complete pair. The database computes SHA-256 digests over the exact stored bytes.
 
-The SQL function does not verify Ed25519 signatures. Only the trusted Supervisor role may call it, and the Supervisor must complete cryptographic verification first. The evidence row records authenticated signed claims; it does not prove that a Provider resource was actually destroyed.
+The SQL function does not verify Ed25519 signatures. Only the trusted Supervisor role may call it, and the Supervisor must complete cryptographic verification first. The evidence row records authenticated signed claims; it does not prove that a Provider resource was actually destroyed. The `VerifiedWorkerReceipt.provider_receipt_issued_at` field records only the Provider receipt's signed issuance time; it is deliberately not named or exposed as a cleanup-observation timestamp.
 
 ## Provider resource lifecycle: still blocked
 
@@ -33,7 +33,7 @@ Until the Provider lifecycle and final outcome transaction are implemented and t
 
 ## Validation
 
-The latest code validation ran 974 tests successfully on Python 3.12 and 974 on Python 3.14, with a dedicated ephemeral PostgreSQL 16 service and an explicit test DSN. The PostgreSQL integration suite exercised atomic evidence insertion as the actual Supervisor role, exact byte/signature persistence, replay rollback, stale-assignment rejection, revoked-key rejection, append-only triggers, least-privilege ACLs, and a concurrent Provider-key revocation race. The race test holds the accepted receipt transaction after its key locks are acquired and confirms that a concurrent revocation waits until commit.
+At commit `70aa3d13b4fa77a27ef53abb4ac766dafe8e345f`, generated-project validation passed **1,026 tests on Python 3.12 and 1,026 tests on Python 3.14**. Both syntax-check workflows also passed, including compilation of every Python module. The suite uses a dedicated ephemeral PostgreSQL 16 service and an explicit test DSN. PostgreSQL integration coverage includes atomic evidence insertion as the actual Supervisor role, exact byte/signature persistence, replay rollback, stale-assignment rejection, revoked-key rejection, append-only triggers, least-privilege ACLs, and a concurrent Provider-key revocation race. The race test holds the accepted receipt transaction after its key locks are acquired and confirms that a concurrent revocation waits until commit. Render observation adapter tests use mocked API responses; no live Render API operation was performed.
 
 These CI results validate the code and migration against an isolated test database only. They do not establish that a dedicated production broker database exists or that the Provider lifecycle is deployed.
 
