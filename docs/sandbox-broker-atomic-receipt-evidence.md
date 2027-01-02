@@ -2,81 +2,40 @@
 
 Dedicated broker database only. NEVER apply proposed receipt-evidence changes to Grox production Neon.
 
-## Current boundary
+## Implemented boundary
 
-`verify_worker_and_cleanup_receipts` validates the Worker and Provider Ed25519 signatures, validates their assignment claims, and atomically consumes both replay identities through `sandbox_broker_consume_receipt_nonces`. The returned immutable `VerifiedWorkerReceipt` retains the exact canonical payload bytes and decoded signatures.
+`verify_worker_and_cleanup_receipts` validates the Worker and Provider Ed25519 signatures, validates their assignment claims and time windows, and constructs an immutable `VerifiedWorkerReceipt` retaining the exact canonical payload bytes and decoded signatures.
 
-That is still not durable evidence. The nonce function stores only replay identities. The verifier and the nonce store are separate application calls, and no evidence row is currently committed with the nonce rows. The Supervisor outcome flow does not yet invoke the verifier. PASSED must remain rejected.
+The Supervisor now obtains the authoritative current assignment snapshot from the broker database, parses bounded raw envelopes, invokes the verifier, and requires the production atomic-evidence adapter. The PostgreSQL adapter calls `sandbox_broker_persist_verified_receipt_pair`; it has no nonce-only fallback.
 
-## Required atomic persistence contract
+Migration R provides the Supervisor-only current-assignment lookup. Migration S provides an append-only evidence table and a SECURITY DEFINER persistence function. That function re-locks the live job row, compares the full assignment against both the current job and immutable assignment ledger, locks both active trusted keys against concurrent revocation, then inserts both replay nonce rows and the exact signed evidence pair in one transaction. A replay or uniqueness conflict rolls back the complete pair. The database computes SHA-256 digests over the exact stored bytes.
 
-The next database migration should add a dedicated append-only table, provisionally named `sandbox_broker_verified_receipt_pairs`, owned by `sandbox_broker_receipt_owner`. One row represents one Worker/Provider pair and contains:
+The SQL function does not verify Ed25519 signatures. Only the trusted Supervisor role may call it, and the Supervisor must complete cryptographic verification first. The evidence row records authenticated signed claims; it does not prove that a Provider resource was actually destroyed.
 
-- the exact immutable assignment identity: job, tenant, attempt, Worker, lease revision, artifact digest, platform, QA profile, runner image digest, assignment timestamp, and lease deadline;
-- Worker and Provider purpose, issuer, key ID, and receipt ID;
-- exact canonical UTF-8 JSON payload bytes for each receipt;
-- exact 64-byte Ed25519 signature bytes for each receipt;
-- SHA-256 digests of the canonical payload bytes;
-- verified-at timestamp and bounded receipt expiry.
+## Provider resource lifecycle: still blocked
 
-The table must be append-only (UPDATE, DELETE, and TRUNCATE rejected), uniquely bind one evidence pair to a job attempt and assignment revision, and have no direct runtime table grants. The cleanup/outcome function owner may receive SELECT only after the table shape and trust boundary are validated.
+`provider_resource_evidence.py` currently contains strict identity/receipt data models and shape/binding validators only. It deliberately does not authenticate Provider API responses. There is no concrete Provider lifecycle adapter yet, no authoritative per-attempt resource record created before execution, and no authenticated read-after-delete check wired into the Supervisor.
 
-## Single database operation
+Before cleanup can become authoritative, a trusted Provider adapter must:
+1. Persist the exact Provider account scope, resource type/ID, create-operation ID, job/tenant/attempt, and artifact digest before Worker execution begins.
+2. Delete only that exact persisted resource under a narrowly scoped dedicated QA account; never infer a resource ID from a name or user-supplied receipt.
+3. Query the Provider's authoritative API after deletion and verify that the same resource ID in the same account scope is absent. A timeout, permission error, eventual-consistency response, unknown resource, or mismatched identity must remain inconclusive and fail closed.
+4. Produce a verification record bound to the exact resource identity, destroy operation, and observation time. A Worker or Provider-signed `DELETED` claim alone is not sufficient.
+5. Persist that independent observation with the signed receipt pair and require it in the final outcome transaction.
 
-Add a narrowly scoped SECURITY DEFINER function for the Supervisor to persist one verified pair. It must, in one PostgreSQL transaction:
-
-1. Validate argument types, exact receipt pair cardinality, size limits, identifiers, digest formats, and expiry bounds.
-2. Parse the supplied canonical payload bytes as JSON and check that receipt identities, issuer/key IDs, job, tenant, attempt, Worker, lease revision, artifact, QA profile, and runner image agree with the supplied assignment tuple.
-3. Lock both active trusted-key rows in deterministic order and fail if either key is missing, expired, or revoked. Migration Q makes key identity and public-key bytes immutable, preventing same-ID key replacement.
-4. Verify that the assignment tuple matches the immutable `sandbox_broker_worker_assignments` ledger.
-5. Insert both replay nonce rows and the evidence pair row atomically. Any replay conflict or evidence uniqueness conflict must roll back both nonce inserts and the evidence insert; return a fail-closed result.
-6. Retain the exact bytes supplied by the verifier. Never reconstruct signed bytes from JSONB, because JSONB serialization is not the signed canonical byte sequence.
-
-The SQL function cannot independently verify Ed25519 with the current database design. Its caller is therefore the trusted Supervisor process, which must invoke it only after successful cryptographic verification. This limitation must be explicit in function comments and tests; the function is not a public receipt-verification endpoint. Runtime roles other than the Supervisor must not be able to execute it.
-
-## Application integration
-
-Add a dedicated adapter method that accepts only a `VerifiedWorkerReceipt` plus its two replay identities and calls the single database function. Update the verifier's production adapter path to use this atomic method; preserve the generic replay-store protocol only for isolated unit-test fakes if needed. The production adapter must not fall back to nonce-only consumption if evidence persistence is unavailable.
-
-The Supervisor must obtain the exact current assignment and configured Provider issuer, parse bounded receipt envelopes, verify both signatures, then persist the pair. Any missing receipt, trust-registry outage, replay, assignment mismatch, or evidence-store failure must leave the job non-publishable and fail closed.
+The Provider must be selected and its dedicated QA account/resource lifecycle contract established before implementing a concrete adapter. The current Render deployment helpers are not a sandbox-resource deletion/absence verifier; do not treat them as one.
 
 ## Outcome and publication remain separate
 
-Do not enable PASSED merely because a Worker receipt says PASSED or because a Provider receipt says DELETED. A later outcome migration must require the persisted evidence pair and the current assignment in the same transaction that records the outcome candidate. A further Provider lifecycle implementation must establish a resource identity before execution and independently verify absence/read-after-delete before cleanup can be authoritative. Signed assertions alone are not proof that the resource is actually gone.
+The SQL outcome function still rejects `PASSED` unconditionally. Do not enable PASSED merely because the Worker receipt says PASSED or the Provider receipt says DELETED. A later outcome migration must require both the persisted signed evidence pair and the independent Provider absence proof, while re-checking the current assignment and execution lease in the same transaction that records the outcome candidate.
 
-Until those later steps are implemented and tested, the existing unconditional PASSED rejection and publication gate remain in place.
+Until the Provider lifecycle and final outcome transaction are implemented and tested, the job remains non-publishable. Failure outcomes may be recorded only under the existing assignment/lease fencing. No deployment, production migration, or publication is authorized by this design.
 
-## Required tests before enabling the migration
+## Validation
 
-- exact byte-for-byte payload and signature persistence for both issuers;
-- malformed/noncanonical/oversized payload rejection;
-- assignment tuple mismatch for every ledger field;
-- missing, revoked, expired, or rotated key rejection;
-- concurrent replay calls: exactly one evidence pair and exactly two nonce rows;
-- duplicate pair insert rolls back nonce insertion;
-- concurrent key revocation waits for the evidence transaction;
-- append-only UPDATE/DELETE/TRUNCATE protection;
-- Supervisor can execute the function but cannot read or mutate evidence tables directly;
-- API and Worker cannot execute the function or access the evidence table;
-- cleanup/outcome owner receives SELECT only, not write privileges;
-- failure injection proves no partial nonce/evidence state;
-- no test or migration touches production Neon.
+The latest code validation ran 973 tests successfully on Python 3.12 and 973 on Python 3.14, with a dedicated ephemeral PostgreSQL 16 service and an explicit test DSN. The PostgreSQL integration suite exercised atomic evidence insertion, exact byte/signature persistence, replay rollback, stale-assignment rejection, revoked-key rejection, append-only triggers, and least-privilege ACLs.
 
-This document is a design contract, not a claim that the table, function, or Supervisor integration already exists.
-
-## Implementation prerequisite: complete assignment snapshot
-
-The current Python `WorkerAssignment` value contains job ID, tenant ID, attempt count, Worker ID, lease revision, artifact digest, QA profile, and runner-image digest. It does **not** contain the assignment ledger's `platform`, `assigned_at`, or `lease_deadline_at` values. The immutable PostgreSQL ledger does contain all three. Therefore the proposed evidence function must not treat the current dataclass as a complete authoritative assignment snapshot, and it must not accept caller-supplied timestamps as proof of the ledger values.
-
-Before implementing the persistence function, add a Supervisor-side authoritative assignment lookup that returns the complete ledger tuple from `sandbox_broker_worker_assignments` (or extend the trusted assignment object with those values from that lookup). The SQL persistence function must compare the complete tuple against the immutable ledger inside its own transaction, including platform, assigned timestamp, and lease deadline. It must also lock the current job row and confirm that the assignment is still the current attempt/Worker/revision before accepting evidence. A lookup performed only in Python before the persistence call is insufficient because assignment state could change between lookup and insert.
-
-The Worker and Provider signed payloads do not currently include `assigned_at` or `lease_deadline_at`. That is acceptable only if the database function binds the receipt's existing identity fields to the complete authoritative ledger row and stores the complete ledger tuple alongside the exact signed bytes. Do not silently add unsigned envelope metadata to the evidence record as if it were signed.
-
-## Integration ordering and failure semantics
-
-The verifier currently accepts a generic replay-store protocol and calls `consume_many`. Production must be changed to require a persistence-capable adapter for this receipt path; it must not silently fall back to nonce-only consumption when the adapter lacks the atomic evidence method. Unit-test fakes may implement the same persistence contract. The verified pair should be constructed only after both signatures and all structural/time/binding checks pass, then submitted once to the database function. A false result or database exception must fail closed. No nonce row may survive unless the corresponding evidence pair was committed in the same SQL function transaction.
-
-The Supervisor currently exposes claim, assignment, launch authorization, and heartbeat primitives only. It has no receipt-ingestion method. The eventual method must take bounded raw Worker and Provider envelopes, obtain the authoritative assignment snapshot and configured Provider issuer, invoke the verifier with the production trust adapter, and return a non-authoritative verified-evidence receipt. It must not call the outcome function or publish artifacts as a side effect. A separate outcome transaction must consume the persisted evidence pair while confirming that the assignment remains current.
+These CI results validate the code and migration against an isolated test database only. They do not establish that a dedicated production broker database exists or that the Provider lifecycle is deployed.
 
 ## Current assignment lookup (migration R)
 
