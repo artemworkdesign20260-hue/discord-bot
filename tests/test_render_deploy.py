@@ -653,3 +653,29 @@ class RenderResourceObservationTests(unittest.TestCase):
     def test_invalid_status_or_missing_service_id_is_unknown(self):
         self.assertEqual(self.observe(True, self.identity), "UNKNOWN")
         self.assertEqual(self.observe(404, service_id=""), "UNKNOWN")
+
+
+class RenderDeleteAcknowledgementTests(unittest.TestCase):
+    def test_only_documented_no_content_response_is_acknowledged(self):
+        from render_deploy import render_delete_acknowledgement
+        self.assertEqual(
+            render_delete_acknowledgement(204, "srv-qa-123"),
+            "DELETE_ACKNOWLEDGED",
+        )
+        for status in (200, 202, 400, 401, 403, 404, 409, 429, 500, 503):
+            with self.subTest(status=status):
+                self.assertEqual(
+                    render_delete_acknowledgement(status, "srv-qa-123"),
+                    "UNKNOWN",
+                )
+
+    def test_delete_acknowledgement_never_means_absent(self):
+        from render_deploy import render_delete_acknowledgement
+        result = render_delete_acknowledgement(204, "srv-qa-123")
+        self.assertNotEqual(result, "ABSENT")
+        self.assertNotEqual(result, "PRESENT")
+
+    def test_invalid_service_id_or_boolean_status_is_unknown(self):
+        from render_deploy import render_delete_acknowledgement
+        self.assertEqual(render_delete_acknowledgement(204, ""), "UNKNOWN")
+        self.assertEqual(render_delete_acknowledgement(True, "srv-qa-123"), "UNKNOWN")
