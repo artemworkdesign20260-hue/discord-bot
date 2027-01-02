@@ -313,6 +313,14 @@ async def verify_worker_and_cleanup_receipts(
             raise ReceiptVerificationError("Unsupported receipt version.")
         _check_times(payload, current)
         _check_common_binding(payload, assignment)
+        if assignment.assigned_at is not None:
+            issued_at = payload["issued_at"]
+            earliest = int(assignment.assigned_at.timestamp()) - _MAX_CLOCK_SKEW_SECONDS
+            latest = int(assignment.lease_deadline_at.timestamp()) + _MAX_CLOCK_SKEW_SECONDS
+            if issued_at < earliest or issued_at > latest:
+                raise ReceiptVerificationError(
+                    "Receipt issuance is outside the authoritative assignment window."
+                )
 
     if worker["issuer"] != assignment.worker_id or not isinstance(worker["issuer"], str):
         raise ReceiptVerificationError("Worker receipt issuer does not match the assigned worker.")
