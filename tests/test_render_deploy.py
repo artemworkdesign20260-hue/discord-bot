@@ -651,6 +651,31 @@ class RenderResourceObservationTests(unittest.TestCase):
         self.assertEqual(self.observe(404, previously_verified=False), "UNKNOWN")
         self.assertEqual(self.observe(404, workspace_scope_verified=False), "UNKNOWN")
 
+    def test_404_requires_complete_previously_verified_identity(self):
+        from render_deploy import render_service_observation
+        expected = {
+            "service_id": "srv_123",
+            "service_name": "grox-order-1001-ab12cd",
+            "owner_id": "owner_123",
+            "repo": "owner/grox-projects",
+            "branch": "generated-projects/order_1001_ab12cd",
+            "root_dir": "generated_projects/order_1001_ab12cd",
+            "previously_verified": True,
+            "workspace_scope_verified": True,
+        }
+        for field in ("service_name", "owner_id", "repo", "branch", "root_dir"):
+            with self.subTest(field=field):
+                incomplete = dict(expected, **{field: ""})
+                self.assertEqual(
+                    render_service_observation(404, None, **incomplete),
+                    "UNKNOWN",
+                )
+        incomplete_repo = dict(expected, repo="owner-only")
+        self.assertEqual(
+            render_service_observation(404, None, **incomplete_repo),
+            "UNKNOWN",
+        )
+
     def test_access_rate_limit_gone_and_server_errors_are_unknown(self):
         for status in (401, 403, 410, 429, 500, 502, 503):
             with self.subTest(status=status):
