@@ -180,6 +180,37 @@ class PostgresReceiptTrustAdapterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(pool.calls, [])
 
 
+    async def test_persist_verified_pair_rejects_zero_length_assignment_window(self):
+        pool = FakeReceiptPool()
+        adapter = PostgresReceiptTrustAdapters(pool=pool)
+        instant = datetime.now(timezone.utc)
+        assignment = SimpleNamespace(
+            job_id="qa-job-123",
+            tenant_id="tenant-alpha-01",
+            attempt_count=2,
+            worker_id="worker-attempt-0002",
+            lease_revision=9,
+            artifact_sha256="a" * 64,
+            qa_profile="discord-offline-v1",
+            runner_image_digest="b" * 64,
+            platform="Discord",
+            assigned_at=instant,
+            lease_deadline_at=instant,
+        )
+        verified = SimpleNamespace(
+            assignment=assignment,
+            worker_payload_canonical_json=b'{}',
+            worker_signature_bytes=b"w" * 64,
+            provider_payload_canonical_json=b'{}',
+            provider_signature_bytes=b"p" * 64,
+        )
+        with self.assertRaisesRegex(ValueError, "snapshot is incomplete"):
+            await adapter.persist_verified_pair(
+                verified, expires_at=2_000_000_100, now=2_000_000_000
+            )
+        self.assertEqual(pool.calls, [])
+
+
 
 if __name__ == "__main__":
     unittest.main()
