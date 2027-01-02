@@ -35,6 +35,25 @@ class FakeReplayStore:
         return True
 
 
+
+class FakeAtomicEvidenceStore:
+    requires_atomic_evidence_persistence = True
+
+    def __init__(self, *, result=True, missing_method=False):
+        self.result = result
+        self.calls = []
+        self.missing_method = missing_method
+
+    async def persist_verified_pair(self, receipt, *, expires_at, now):
+        if self.missing_method:
+            raise AssertionError("This method must not be called.")
+        self.calls.append((receipt, expires_at, now))
+        return self.result
+
+    async def consume_many(self, *args, **kwargs):
+        raise AssertionError("Atomic production adapter must never use nonce-only fallback.")
+
+
 class SandboxWorkerReceiptTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.now = 2_000_000_000
@@ -153,6 +172,44 @@ class SandboxWorkerReceiptTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(len(self.replay.calls), 1)
         self.assertEqual(len(self.replay.calls[0][0]), 2)
+
+
+    async def test_atomic_evidence_store_persists_verified_pair_instead_of_nonce_only_fallback(self):
+        store = FakeAtomicEvidenceStore()
+        worker_envelope, provider_envelope = self.envelopes()
+        result = await verify_worker_and_cleanup_receipts(
+            self.assignment,
+            worker_envelope,
+            provider_envelope,
+            key_registry=self.registry,
+            replay_store=store,
+            expected_provider_issuer="cloud-provider",
+            now=self.now,
+        )
+        self.assertEqual(len(store.calls), 1)
+        persisted, expires_at, now = store.calls[0]
+        self.assertIs(persisted, result)
+        self.assertEqual(expires_at, self.now + 120)
+        self.assertEqual(now, self.now)
+        self.assertEqual(persisted.worker_payload_canonical_json, canonical_receipt_bytes(self.worker))
+
+    async def test_atomic_evidence_requirement_rejects_nonce_only_adapter(self):
+        class NonceOnlyProductionStore(FakeReplayStore):
+            requires_atomic_evidence_persistence = True
+
+        store = NonceOnlyProductionStore()
+        worker_envelope, provider_envelope = self.envelopes()
+        with self.assertRaisesRegex(ReceiptTrustUnavailable, "atomic evidence persistence"):
+            await verify_worker_and_cleanup_receipts(
+                self.assignment,
+                worker_envelope,
+                provider_envelope,
+                key_registry=self.registry,
+                replay_store=store,
+                expected_provider_issuer="cloud-provider",
+                now=self.now,
+            )
+        self.assertEqual(store.calls, [])
 
     async def test_replay_retention_covers_the_longer_receipt_expiry(self):
         worker = dict(self.worker, expires_at=self.now + 200)
