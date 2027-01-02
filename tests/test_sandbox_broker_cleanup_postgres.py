@@ -21,6 +21,9 @@ MIGRATION_N = ROOT / "migrations" / "20270101n_sandbox_broker_runner_image_allow
 MIGRATION_O = ROOT / "migrations" / "20270101o_sandbox_broker_assignment_history_schema_guard.sql"
 MIGRATION_P = ROOT / "migrations" / "20270101p_sandbox_broker_outcome_assignment_binding.sql"
 MIGRATION_R = ROOT / "migrations" / "20270102r_sandbox_broker_current_assignment_lookup.sql"
+MIGRATION_M = ROOT / "migrations" / "20270101m_sandbox_broker_receipt_trust_registry.sql"
+MIGRATION_Q = ROOT / "migrations" / "20270101q_sandbox_broker_receipt_key_immutability.sql"
+MIGRATION_S = ROOT / "migrations" / "20270102s_sandbox_broker_atomic_receipt_evidence.sql""
 
 
 @unittest.skipUnless(DSN, "dedicated ephemeral PostgreSQL test service is not configured")
@@ -62,6 +65,9 @@ class SandboxBrokerCleanupPostgresTests(unittest.IsolatedAsyncioTestCase):
         )
         await self.connection.execute(MIGRATION_P.read_text(encoding="utf-8"))
         await self.connection.execute(MIGRATION_R.read_text(encoding="utf-8"))
+        await self.connection.execute(MIGRATION_M.read_text(encoding="utf-8"))
+        await self.connection.execute(MIGRATION_Q.read_text(encoding="utf-8"))
+        await self.connection.execute(MIGRATION_S.read_text(encoding="utf-8"))
 
     async def asyncTearDown(self):
         if getattr(self, "connection", None) is not None:
@@ -174,6 +180,114 @@ class SandboxBrokerCleanupPostgresTests(unittest.IsolatedAsyncioTestCase):
         )
 
 
+
+    async def receipt_pair_arguments(
+        self, job_id, *, worker_receipt_id="workerReceiptNonce_123456",
+        provider_receipt_id="providerCleanupNonce_123456",
+        assignment_override=None,
+    ):
+        assignment = await self.connection.fetchval(
+            """
+            SELECT public.sandbox_broker_lookup_current_worker_assignment(
+                $1, 1, (
+                    SELECT worker_id FROM public.sandbox_broker_worker_assignments
+                    WHERE job_id = $1 AND attempt_count = 1
+                ), (
+                    SELECT lease_revision FROM public.sandbox_broker_worker_assignments
+                    WHERE job_id = $1 AND attempt_count = 1
+                )
+            )
+            """,
+            job_id,
+        )
+        if assignment is None:
+            raise AssertionError("Expected current Worker assignment snapshot.")
+        if assignment_override is not None:
+            assignment = dict(assignment)
+            assignment.update(assignment_override)
+        assignment_json = json.dumps(
+            {
+                **assignment,
+                "assigned_at": assignment["assigned_at"].isoformat(),
+                "lease_deadline_at": assignment["lease_deadline_at"].isoformat(),
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        now = int(datetime.now(timezone.utc).timestamp())
+        worker = {
+            "version": 1,
+            "issuer": assignment["worker_id"],
+            "key_id": "worker-key-01",
+            "job_id": assignment["job_id"],
+            "tenant_id": assignment["tenant_id"],
+            "attempt_count": assignment["attempt_count"],
+            "lease_revision": assignment["lease_revision"],
+            "artifact_sha256": assignment["artifact_sha256"],
+            "qa_profile": assignment["qa_profile"],
+            "runner_image_digest": assignment["runner_image_digest"],
+            "receipt_id": worker_receipt_id,
+            "issued_at": now - 2,
+            "expires_at": now + 120,
+            "status": "PASSED",
+            "checks_passed": True,
+            "health_check_passed": True,
+            "test_report_sha256": "f" * 64,
+        }
+        provider = {
+            "version": 1,
+            "issuer": "cloud-provider",
+            "key_id": "provider-key-01",
+            "job_id": assignment["job_id"],
+            "tenant_id": assignment["tenant_id"],
+            "attempt_count": assignment["attempt_count"],
+            "lease_revision": assignment["lease_revision"],
+            "artifact_sha256": assignment["artifact_sha256"],
+            "qa_profile": assignment["qa_profile"],
+            "runner_image_digest": assignment["runner_image_digest"],
+            "receipt_id": provider_receipt_id,
+            "issued_at": now - 1,
+            "expires_at": now + 120,
+            "worker_id": assignment["worker_id"],
+            "resource_id": "container-resource-123",
+            "isolation_status": "ISOLATED",
+            "isolation_attestation_sha256": "e" * 64,
+            "cleanup_status": "DELETED",
+        }
+        worker_bytes = json.dumps(worker, sort_keys=True, separators=(",", ":")).encode()
+        provider_bytes = json.dumps(provider, sort_keys=True, separators=(",", ":")).encode()
+        return (
+            assignment_json, worker_bytes, b"w" * 64, provider_bytes, b"p" * 64,
+            datetime.fromtimestamp(now + 120, tz=timezone.utc),
+        )
+
+    async def install_receipt_keys(self):
+        now = datetime.now(timezone.utc)
+        await self.connection.executemany(
+            """
+            INSERT INTO public.sandbox_broker_receipt_keys
+                (purpose, issuer, key_id, public_key, not_before, not_after)
+            VALUES ($1, $2, $3, $4, $5, $6)
+            """,
+            [
+                ("worker-result", "worker-attempt-0002", "worker-key-01",
+                 b"w" * 32, now - timedelta(minutes=1), now + timedelta(minutes=10)),
+                ("provider-cleanup", "cloud-provider", "provider-key-01",
+                 b"p" * 32, now - timedelta(minutes=1), now + timedelta(minutes=10)),
+            ],
+        )
+
+    async def persist_receipt_pair(self, args, connection=None):
+        connection = connection or self.connection
+        return await connection.fetchval(
+            """
+            SELECT public.sandbox_broker_persist_verified_receipt_pair(
+                $1::jsonb, $2::bytea, $3::bytea, $4::bytea, $5::bytea, $6::timestamptz
+            )
+            """,
+            *args,
+        )
+
     async def test_current_assignment_lookup_returns_full_ledger_snapshot(self):
         job_id, artifact_sha256, _ = await self.create_running_execution_job()
         row = await self.connection.fetchrow(
@@ -232,6 +346,126 @@ class SandboxBrokerCleanupPostgresTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(await self.connection.fetchval(
             "SELECT public.sandbox_broker_lookup_current_worker_assignment($1, 2, $2, $3)",
             job_id, row["worker_id"], row["lease_revision"],
+        ))
+
+
+    async def test_atomic_receipt_persistence_stores_exact_pair_and_two_nonces(self):
+        job_id, _, _ = await self.create_running_execution_job()
+        await self.install_receipt_keys()
+        args = await self.receipt_pair_arguments(job_id)
+        self.assertIs(await self.persist_receipt_pair(args), True)
+        evidence = await self.connection.fetchrow(
+            """
+            SELECT worker_payload, worker_signature, provider_payload,
+                   provider_signature, worker_payload_sha256, provider_payload_sha256
+            FROM public.sandbox_broker_verified_receipt_pairs
+            WHERE job_id = $1 AND attempt_count = 1
+            """,
+            job_id,
+        )
+        self.assertEqual(evidence["worker_payload"], args[1])
+        self.assertEqual(evidence["worker_signature"], args[2])
+        self.assertEqual(evidence["provider_payload"], args[3])
+        self.assertEqual(evidence["provider_signature"], args[4])
+        self.assertEqual(evidence["worker_payload_sha256"], await self.connection.fetchval(
+            "SELECT public.digest($1::bytea, 'sha256')", args[1]
+        ))
+        self.assertEqual(evidence["provider_payload_sha256"], await self.connection.fetchval(
+            "SELECT public.digest($1::bytea, 'sha256')", args[3]
+        ))
+        self.assertEqual(await self.connection.fetchval(
+            "SELECT count(*) FROM public.sandbox_broker_receipt_nonces"
+        ), 2)
+
+    async def test_atomic_receipt_replay_and_evidence_conflict_roll_back_both_nonces(self):
+        job_id, _, _ = await self.create_running_execution_job()
+        await self.install_receipt_keys()
+        first = await self.receipt_pair_arguments(job_id)
+        self.assertIs(await self.persist_receipt_pair(first), True)
+        self.assertIs(await self.persist_receipt_pair(first), False)
+        second = await self.receipt_pair_arguments(
+            job_id,
+            worker_receipt_id="workerReceiptNonce_abcdef",
+            provider_receipt_id="providerCleanupNonce_abcdef",
+        )
+        self.assertIs(await self.persist_receipt_pair(second), False)
+        self.assertEqual(await self.connection.fetchval(
+            "SELECT count(*) FROM public.sandbox_broker_receipt_nonces"
+        ), 2)
+        self.assertEqual(await self.connection.fetchval(
+            "SELECT count(*) FROM public.sandbox_broker_verified_receipt_pairs"
+        ), 1)
+
+    async def test_atomic_receipt_persistence_rejects_stale_assignment_without_partial_rows(self):
+        job_id, _, _ = await self.create_running_execution_job()
+        await self.install_receipt_keys()
+        args = await self.receipt_pair_arguments(
+            job_id, assignment_override={"lease_deadline_at": datetime.now(timezone.utc) + timedelta(minutes=3)}
+        )
+        self.assertIs(await self.persist_receipt_pair(args), False)
+        self.assertEqual(await self.connection.fetchval(
+            "SELECT count(*) FROM public.sandbox_broker_receipt_nonces"
+        ), 0)
+        self.assertEqual(await self.connection.fetchval(
+            "SELECT count(*) FROM public.sandbox_broker_verified_receipt_pairs"
+        ), 0)
+
+    async def test_revoked_provider_key_prevents_partial_evidence_persistence(self):
+        job_id, _, _ = await self.create_running_execution_job()
+        await self.install_receipt_keys()
+        await self.connection.execute(
+            """
+            UPDATE public.sandbox_broker_receipt_keys
+            SET revoked_at = clock_timestamp()
+            WHERE purpose = 'provider-cleanup'
+              AND issuer = 'cloud-provider' AND key_id = 'provider-key-01'
+            """
+        )
+        args = await self.receipt_pair_arguments(job_id)
+        self.assertIs(await self.persist_receipt_pair(args), False)
+        self.assertEqual(await self.connection.fetchval(
+            "SELECT count(*) FROM public.sandbox_broker_receipt_nonces"
+        ), 0)
+        self.assertEqual(await self.connection.fetchval(
+            "SELECT count(*) FROM public.sandbox_broker_verified_receipt_pairs"
+        ), 0)
+
+    async def test_verified_evidence_is_append_only_and_runtime_acl_is_narrow(self):
+        job_id, _, _ = await self.create_running_execution_job()
+        await self.install_receipt_keys()
+        args = await self.receipt_pair_arguments(job_id)
+        self.assertIs(await self.persist_receipt_pair(args), True)
+        with self.assertRaises(asyncpg.ObjectNotInPrerequisiteStateError):
+            await self.connection.execute(
+                "UPDATE public.sandbox_broker_verified_receipt_pairs SET worker_status = 'FAILED'"
+            )
+        with self.assertRaises(asyncpg.ObjectNotInPrerequisiteStateError):
+            await self.connection.execute(
+                "DELETE FROM public.sandbox_broker_verified_receipt_pairs"
+            )
+        with self.assertRaises(asyncpg.ObjectNotInPrerequisiteStateError):
+            await self.connection.execute(
+                "TRUNCATE public.sandbox_broker_verified_receipt_pairs"
+            )
+        function = (
+            "public.sandbox_broker_persist_verified_receipt_pair("
+            "jsonb,bytea,bytea,bytea,bytea,timestamp with time zone)"
+        )
+        self.assertTrue(await self.connection.fetchval(
+            "SELECT has_function_privilege('sandbox_broker_supervisor', $1, 'EXECUTE')",
+            function,
+        ))
+        for role in ("sandbox_broker_api", "sandbox_broker_worker"):
+            self.assertFalse(await self.connection.fetchval(
+                "SELECT has_function_privilege($1, $2, 'EXECUTE')", role, function
+            ))
+        self.assertFalse(await self.connection.fetchval(
+            "SELECT has_table_privilege('sandbox_broker_supervisor', "
+            "'public.sandbox_broker_verified_receipt_pairs', 'SELECT')"
+        ))
+        self.assertTrue(await self.connection.fetchval(
+            "SELECT has_table_privilege('sandbox_broker_cleanup_owner', "
+            "'public.sandbox_broker_verified_receipt_pairs', 'SELECT')"
         ))
 
     async def test_current_assignment_lookup_is_supervisor_only(self):
