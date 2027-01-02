@@ -115,7 +115,9 @@ class VerifiedWorkerReceipt:
 
     ``status == "PASSED"`` reflects the Worker-signed test claim only. The
     provider receipt is currently an authenticated provider statement, not a
-    verified read-after-delete observation bound to a persisted resource.
+    verified read-after-delete observation bound to a persisted resource. Its
+    timestamp is the Provider receipt's signed issuance time, not an observed
+    deletion time or an independently measured absence time.
     Callers must never treat this object as proof of resource absence or as a
     final broker outcome.
     """
@@ -126,7 +128,7 @@ class VerifiedWorkerReceipt:
     health_check_passed: bool
     test_report_sha256: str
     provider_resource_id: str
-    cleanup_observed_at: int
+    provider_receipt_issued_at: int
     # Preserve the exact canonical signed material for a later durable audit
     # write. These are evidence bytes, not a second verification or publish grant.
     worker_payload_canonical_json: bytes
@@ -386,7 +388,7 @@ async def verify_worker_and_cleanup_receipts(
         health_check_passed=worker["health_check_passed"],
         test_report_sha256=worker["test_report_sha256"],
         provider_resource_id=provider["resource_id"],
-        cleanup_observed_at=provider["issued_at"],
+        provider_receipt_issued_at=provider["issued_at"],
         worker_payload_canonical_json=canonical_receipt_bytes(worker),
         worker_signature_bytes=_signature_bytes(worker_signature),
         provider_payload_canonical_json=canonical_receipt_bytes(provider),
