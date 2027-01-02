@@ -656,8 +656,15 @@ class RenderResourceObservationTests(unittest.TestCase):
             "repo": "example/grox-projects",
             "branch": "qa/isolated-run",
             "root_dir": "generated_projects/qa-run",
-            "previously_verified": True,
-            "expected_workspace_id": "workspace-qa-123",
+            "previously_verified_identity": {
+                "workspace_id": "workspace-qa-123",
+                "service_id": "srv-qa-123",
+                "service_name": "grox-qa-resource",
+                "owner_id": "owner-qa-123",
+                "repo": "example/grox-projects",
+                "branch": "qa/isolated-run",
+                "root_dir": "generated_projects/qa-run",
+            },
             "credential_workspace_id": "workspace-qa-123",
         }
 
@@ -672,9 +679,8 @@ class RenderResourceObservationTests(unittest.TestCase):
 
     def test_404_confirms_absence_only_after_prior_identity_and_scope_verification(self):
         self.assertEqual(self.observe(404), "ABSENT")
-        self.assertEqual(self.observe(404, previously_verified=False), "UNKNOWN")
+        self.assertEqual(self.observe(404, previously_verified_identity=None), "UNKNOWN")
         self.assertEqual(self.observe(404, credential_workspace_id="workspace-other"), "UNKNOWN")
-        self.assertEqual(self.observe(404, expected_workspace_id=""), "UNKNOWN")
         self.assertEqual(self.observe(404, credential_workspace_id=""), "UNKNOWN")
 
     def test_404_requires_complete_previously_verified_identity(self):
@@ -686,8 +692,15 @@ class RenderResourceObservationTests(unittest.TestCase):
             "repo": "owner/grox-projects",
             "branch": "generated-projects/order_1001_ab12cd",
             "root_dir": "generated_projects/order_1001_ab12cd",
-            "previously_verified": True,
-            "expected_workspace_id": "workspace-qa-123",
+            "previously_verified_identity": {
+                "workspace_id": "workspace-qa-123",
+                "service_id": "srv_123",
+                "service_name": "grox-order-1001-ab12cd",
+                "owner_id": "owner_123",
+                "repo": "owner/grox-projects",
+                "branch": "generated-projects/order_1001_ab12cd",
+                "root_dir": "generated_projects/order_1001_ab12cd",
+            },
             "credential_workspace_id": "workspace-qa-123",
         }
         for field in ("service_name", "owner_id", "repo", "branch", "root_dir"):
