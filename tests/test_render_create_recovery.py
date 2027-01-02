@@ -167,6 +167,59 @@ class RenderCreateRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(state["session"].post_calls), 1)
         self.assertEqual(len(state["reconcile_calls"]), 1)
 
+    async def test_persists_exact_identity_before_render_create_post(self):
+        state = self.make_state(FakeResponse(
+            status=201,
+            body={
+                "id": "srv_created",
+                "url": "https://grox-order-2001-ab12cd.onrender.com",
+                "name": "grox-order-2001-ab12cd",
+            },
+        ))
+        function = load_deploy_function(state)
+        persisted = []
+
+        async def persist_identity(identity):
+            persisted.append(identity)
+            self.assertEqual(state["session"].post_calls, [])
+
+        result = await function(
+            "grox-order-2001-ab12cd",
+            "generated_projects/order_2001_ab12cd",
+            project_branch="generated-projects/order_2001_ab12cd",
+            identity_persist_callback=persist_identity,
+        )
+
+        self.assertEqual(result["id"], "srv_created")
+        self.assertEqual(len(persisted), 1)
+        self.assertEqual(persisted[0], {
+            "workspace_id": "owner_expected",
+            "owner_id": "owner_expected",
+            "repo": "owner/projects",
+            "service_name": "grox-order-2001-ab12cd",
+            "branch": "generated-projects/order_2001_ab12cd",
+            "root_dir": "generated_projects/order_2001_ab12cd",
+        })
+        self.assertEqual(len(state["session"].post_calls), 1)
+
+    async def test_identity_persistence_failure_prevents_render_create_post(self):
+        state = self.make_state(FakeResponse(status=201, body=self.service()))
+        function = load_deploy_function(state)
+
+        async def fail_persist(_identity):
+            raise RuntimeError("database unavailable")
+
+        with self.assertRaises(FakeCreationError) as raised:
+            await function(
+                "grox-order-2001-ab12cd",
+                "generated_projects/order_2001_ab12cd",
+                project_branch="generated-projects/order_2001_ab12cd",
+                identity_persist_callback=fail_persist,
+            )
+
+        self.assertFalse(raised.exception.creation_uncertain)
+        self.assertEqual(state["session"].post_calls, [])
+
     async def test_unresolved_ambiguous_response_fails_closed_and_does_not_retry_create(self):
         state = self.make_state(FakeResponse(
             status=503, text_body='{"error":"unavailable"}'
