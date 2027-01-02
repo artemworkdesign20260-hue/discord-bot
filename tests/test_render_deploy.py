@@ -722,6 +722,15 @@ class RenderResourceObservationTests(unittest.TestCase):
         self.assertEqual(self.observe(200, None), "UNKNOWN")
         self.assertEqual(self.observe(200, []), "UNKNOWN")
 
+    def test_invalid_service_identifier_cannot_prove_presence_or_absence(self):
+        for service_id in ("srv 123", "?", "a", " srv-123 "):
+            with self.subTest(service_id=service_id):
+                self.assertEqual(self.observe(404, service_id=service_id), "UNKNOWN")
+                self.assertEqual(
+                    self.observe(200, self.identity, service_id=service_id),
+                    "UNKNOWN",
+                )
+
     def test_invalid_status_or_missing_service_id_is_unknown(self):
         self.assertEqual(self.observe(True, self.identity), "UNKNOWN")
         self.assertEqual(self.observe(404, service_id=""), "UNKNOWN")
