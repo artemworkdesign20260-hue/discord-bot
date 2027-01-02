@@ -23,16 +23,19 @@ class FakeResponse:
 
 
 class FakeSession:
-    def __init__(self, response=None, error=None):
-        self.response = response
+    def __init__(self, responses=None, error_at=None, error=None):
+        self.responses = list(responses or [])
+        self.error_at = error_at
         self.error = error
         self.calls = []
 
     def get(self, url, *, headers):
         self.calls.append((url, headers))
-        if self.error:
+        if self.error is not None and len(self.calls) == self.error_at:
             raise self.error
-        return self.response
+        if not self.responses:
+            raise AssertionError("unexpected additional HTTP request")
+        return self.responses.pop(0)
 
 
 class RenderProviderObservationTests(unittest.IsolatedAsyncioTestCase):
@@ -55,6 +58,13 @@ class RenderProviderObservationTests(unittest.IsolatedAsyncioTestCase):
             "branch": "main",
             "rootDir": "generated_projects/qa_job_123",
         }
+        self.owners = [{"owner": {"id": "workspace-qa-123"}}]
+
+    def session(self, service_response):
+        return FakeSession([
+            FakeResponse(200, self.owners),
+            service_response,
+        ])
 
     async def observe(self, session, **overrides):
         args = {
@@ -72,35 +82,54 @@ class RenderProviderObservationTests(unittest.IsolatedAsyncioTestCase):
         return await observe_render_service_via_api(session, **args)
 
     async def test_authenticated_get_confirms_exact_matching_service(self):
-        session = FakeSession(FakeResponse(200, self.service))
+        session = self.session(FakeResponse(200, self.service))
         result = await self.observe(session)
         self.assertEqual(result, "PRESENT")
         self.assertEqual(
-            session.calls[0][0],
-            "https://api.render.com/v1/services/srv-abc123",
+            [call[0] for call in session.calls],
+            [
+                "https://api.render.com/v1/owners",
+                "https://api.render.com/v1/services/srv-abc123",
+            ],
         )
-        self.assertEqual(
-            session.calls[0][1]["Authorization"],
-            "Bearer test-render-key",
-        )
-        self.assertEqual(session.calls[0][1]["Accept"], "application/json")
+        for _, headers in session.calls:
+            self.assertEqual(headers["Authorization"], "Bearer test-render-key")
+            self.assertEqual(headers["Accept"], "application/json")
 
     async def test_authenticated_404_only_confirms_absence_for_exact_saved_identity(self):
-        session = FakeSession(FakeResponse(404, {"message": "not found"}))
+        session = self.session(FakeResponse(404, {"message": "not found"}))
         self.assertEqual(await self.observe(session), "ABSENT")
 
     async def test_authorization_rate_limit_and_server_errors_are_unknown(self):
         for status in (401, 403, 410, 429, 500, 503):
             with self.subTest(status=status):
-                session = FakeSession(FakeResponse(status, {"error": "unavailable"}))
+                session = self.session(FakeResponse(status, {"error": "unavailable"}))
                 self.assertEqual(await self.observe(session), "UNKNOWN")
+
+    async def test_api_key_must_authorize_the_exact_persisted_workspace(self):
+        session = FakeSession([
+            FakeResponse(200, [{"owner": {"id": "workspace-other-999"}}]),
+        ])
+        self.assertEqual(await self.observe(session), "UNKNOWN")
+        self.assertEqual(len(session.calls), 1)
+
+        session = FakeSession([FakeResponse(403, {"error": "forbidden"})])
+        self.assertEqual(await self.observe(session), "UNKNOWN")
+        self.assertEqual(len(session.calls), 1)
+
+    async def test_malformed_owner_scope_response_fails_closed(self):
+        for payload in (None, {}, [], [{"owner": {}}], [{"unexpected": True}]):
+            with self.subTest(payload=payload):
+                session = FakeSession([FakeResponse(200, payload)])
+                self.assertEqual(await self.observe(session), "UNKNOWN")
+                self.assertEqual(len(session.calls), 1)
 
     async def test_mismatched_service_or_workspace_never_confirms_state(self):
         mismatched_service = dict(self.service, ownerId="other-owner")
-        session = FakeSession(FakeResponse(200, mismatched_service))
+        session = self.session(FakeResponse(200, mismatched_service))
         self.assertEqual(await self.observe(session), "UNKNOWN")
 
-        session = FakeSession(FakeResponse(404))
+        session = self.session(FakeResponse(404))
         self.assertEqual(
             await self.observe(session, credential_workspace_id="workspace-other-999"),
             "UNKNOWN",
@@ -109,28 +138,33 @@ class RenderProviderObservationTests(unittest.IsolatedAsyncioTestCase):
     async def test_incomplete_or_changed_persisted_identity_never_confirms_absence(self):
         incomplete = dict(self.identity)
         incomplete.pop("root_dir")
-        session = FakeSession(FakeResponse(404))
+        session = self.session(FakeResponse(404))
         self.assertEqual(
             await self.observe(session, previously_verified_identity=incomplete),
             "UNKNOWN",
         )
 
         changed = dict(self.identity, service_name="other-service")
-        session = FakeSession(FakeResponse(404))
+        session = self.session(FakeResponse(404))
         self.assertEqual(
             await self.observe(session, previously_verified_identity=changed),
             "UNKNOWN",
         )
 
     async def test_transport_and_json_failures_are_unknown(self):
-        session = FakeSession(error=asyncio.TimeoutError())
+        session = FakeSession(error_at=1, error=asyncio.TimeoutError())
         self.assertEqual(await self.observe(session), "UNKNOWN")
 
-        session = FakeSession(FakeResponse(200, json_error=ValueError("bad json")))
+        session = FakeSession([
+            FakeResponse(200, json_error=ValueError("bad owners json")),
+        ])
+        self.assertEqual(await self.observe(session), "UNKNOWN")
+
+        session = self.session(FakeResponse(200, json_error=ValueError("bad service json")))
         self.assertEqual(await self.observe(session), "UNKNOWN")
 
     async def test_invalid_credentials_or_service_id_fail_before_request(self):
-        session = FakeSession(FakeResponse(404))
+        session = self.session(FakeResponse(404))
         self.assertEqual(await self.observe(session, api_key=" key "), "UNKNOWN")
         self.assertEqual(await self.observe(session, service_id="../other"), "UNKNOWN")
         self.assertEqual(session.calls, [])
