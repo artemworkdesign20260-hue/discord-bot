@@ -598,6 +598,18 @@ async def recover_unlinked_render_services():
 
             identity = render_recovery_identity_from_order(payload)
             if identity is None:
+                # A service name/branch/root path is only a search hint, not
+                # durable proof of which provider resource belongs to this order.
+                continue
+            if (
+                identity["workspace_id"] != owner_id
+                or identity["owner_id"] != owner_id
+                or identity["repo"] != repo
+            ):
+                print(
+                    f"[RENDER RECOVERY] Order #{row['order_id']} saved workspace/repository "
+                    "does not match the currently authorized deployment scope; skipped."
+                )
                 continue
 
             try:
@@ -606,8 +618,8 @@ async def recover_unlinked_render_services():
                     api_url,
                     headers,
                     service_name=identity["service_name"],
-                    owner_id=owner_id,
-                    repo=repo,
+                    owner_id=identity["owner_id"],
+                    repo=identity["repo"],
                     branch=identity["branch"],
                     root_dir=identity["root_dir"],
                 )
