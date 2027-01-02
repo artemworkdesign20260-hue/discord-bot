@@ -431,5 +431,22 @@ class SandboxWorkerReceiptTests(unittest.IsolatedAsyncioTestCase):
             await self.verify(worker=worker)
 
 
+    def test_assignment_rejects_zero_length_authoritative_window(self):
+        instant = datetime.fromtimestamp(self.now, tz=timezone.utc)
+        with self.assertRaisesRegex(ValueError, "assignment identity is invalid"):
+            WorkerAssignment(
+                job_id="qa-job-123",
+                tenant_id="tenant-alpha-01",
+                attempt_count=2,
+                worker_id="worker-attempt-0002",
+                lease_revision=9,
+                artifact_sha256="a" * 64,
+                qa_profile="discord-offline-v1",
+                runner_image_digest="b" * 64,
+                assigned_at=instant,
+                lease_deadline_at=instant,
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
