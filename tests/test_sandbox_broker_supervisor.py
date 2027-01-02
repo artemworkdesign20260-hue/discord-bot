@@ -1,4 +1,5 @@
 import hashlib
+import json
 import unittest
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
@@ -495,7 +496,7 @@ class PostgresBrokerSupervisorTests(unittest.IsolatedAsyncioTestCase):
     async def test_current_assignment_lookup_returns_complete_validated_snapshot(self):
         pool = FakeSupervisorPool()
         supervisor = PostgresBrokerSupervisor(pool=pool, supervisor_id="supervisor-a")
-        pool.result = {
+        pool.result = json.dumps({
             "job_id": "job-broker-001",
             "tenant_id": "tenant-alpha-01",
             "attempt_count": 2,
@@ -505,9 +506,9 @@ class PostgresBrokerSupervisorTests(unittest.IsolatedAsyncioTestCase):
             "platform": "Discord",
             "qa_profile": "discord-offline-v1",
             "runner_image_digest": "b" * 64,
-            "assigned_at": NOW,
-            "lease_deadline_at": DEADLINE,
-        }
+            "assigned_at": NOW.isoformat(),
+            "lease_deadline_at": DEADLINE.isoformat(),
+        })
 
         assignment = await supervisor.lookup_current_worker_assignment(
             job_id="job-broker-001",
