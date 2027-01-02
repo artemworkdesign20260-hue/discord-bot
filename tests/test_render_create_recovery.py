@@ -265,6 +265,34 @@ class RenderCreateRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("payload->>'render_service_id' = $3", sql)
         self.assertIn("status = 'INTERRUPTED'", sql)
 
+    def test_recovery_keyset_paginates_past_permanently_unresolved_rows(self):
+        source_path = Path(__file__).resolve().parents[1] / "main.py"
+        tree = ast.parse(source_path.read_text(encoding="utf-8"))
+        function = next(
+            node for node in tree.body
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "recover_unlinked_render_services"
+        )
+        sql_literals = [
+            node.value
+            for node in ast.walk(function)
+            if isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and "SELECT order_id, payload" in node.value
+        ]
+        self.assertEqual(len(sql_literals), 1)
+        query = sql_literals[0]
+        self.assertIn("order_id > $1", query)
+        self.assertIn("order_id <= $2", query)
+        self.assertIn("ORDER BY order_id ASC", query)
+        self.assertIn("LIMIT 100", query)
+        source = ast.get_source_segment(
+            source_path.read_text(encoding="utf-8"), function
+        )
+        self.assertIn("SELECT MAX(order_id)", source)
+        self.assertIn("while last_order_id < max_order_id:", source)
+        self.assertIn("last_order_id = rows[-1][\"order_id\"]", source)
+
     def test_recovery_counts_only_exactly_one_updated_row_and_reports_cas_miss(self):
         source_path = Path(__file__).resolve().parents[1] / "main.py"
         source = source_path.read_text(encoding="utf-8")
