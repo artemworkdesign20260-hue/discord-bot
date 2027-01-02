@@ -527,3 +527,17 @@ def render_service_observation(
     ):
         return "UNKNOWN"
     return "PRESENT"
+
+
+def render_delete_acknowledgement(status: int, service_id: str) -> str:
+    """Classify a DELETE response as an acknowledgement, never as proof of absence.
+
+    The caller must perform a separate authenticated GET and pass its result
+    through render_service_observation before any cleanup can be considered
+    independently verified.
+    """
+    if type(status) is not int or status != 204:
+        return "UNKNOWN"
+    if not isinstance(service_id, str) or not service_id.strip():
+        return "UNKNOWN"
+    return "DELETE_ACKNOWLEDGED"
