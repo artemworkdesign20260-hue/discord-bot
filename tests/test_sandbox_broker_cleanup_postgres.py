@@ -20,6 +20,7 @@ MIGRATION_L = ROOT / "migrations" / "20270101l_sandbox_broker_worker_assignment_
 MIGRATION_N = ROOT / "migrations" / "20270101n_sandbox_broker_runner_image_allowlist.sql"
 MIGRATION_O = ROOT / "migrations" / "20270101o_sandbox_broker_assignment_history_schema_guard.sql"
 MIGRATION_P = ROOT / "migrations" / "20270101p_sandbox_broker_outcome_assignment_binding.sql"
+MIGRATION_R = ROOT / "migrations" / "20270102r_sandbox_broker_current_assignment_lookup.sql""
 
 
 @unittest.skipUnless(DSN, "dedicated ephemeral PostgreSQL test service is not configured")
@@ -60,6 +61,7 @@ class SandboxBrokerCleanupPostgresTests(unittest.IsolatedAsyncioTestCase):
             self.image_digest,
         )
         await self.connection.execute(MIGRATION_P.read_text(encoding="utf-8"))
+        await self.connection.execute(MIGRATION_R.read_text(encoding="utf-8"))
 
     async def asyncTearDown(self):
         if getattr(self, "connection", None) is not None:
@@ -170,6 +172,83 @@ class SandboxBrokerCleanupPostgresTests(unittest.IsolatedAsyncioTestCase):
             artifact_sha256,
             revision,
         )
+
+
+    async def test_current_assignment_lookup_returns_full_ledger_snapshot(self):
+        job_id, artifact_sha256, _ = await self.create_running_execution_job()
+        row = await self.connection.fetchrow(
+            """
+            SELECT worker_id, lease_revision, assigned_at, lease_deadline_at
+            FROM public.sandbox_broker_worker_assignments
+            WHERE job_id = $1 AND attempt_count = 1
+            """,
+            job_id,
+        )
+        snapshot = await self.connection.fetchval(
+            """
+            SELECT public.sandbox_broker_lookup_current_worker_assignment($1, 1, $2, $3)
+            """,
+            job_id, row["worker_id"], row["lease_revision"],
+        )
+        self.assertEqual(snapshot, {
+            "job_id": job_id,
+            "tenant_id": "tenant-outcome-test",
+            "attempt_count": 1,
+            "worker_id": row["worker_id"],
+            "lease_revision": row["lease_revision"],
+            "artifact_sha256": artifact_sha256,
+            "platform": "Discord",
+            "qa_profile": "discord-offline-v1",
+            "runner_image_digest": self.image_digest,
+            "assigned_at": row["assigned_at"].isoformat(),
+            "lease_deadline_at": row["lease_deadline_at"].isoformat(),
+        } if isinstance(snapshot.get("assigned_at"), str) else {
+            "job_id": job_id,
+            "tenant_id": "tenant-outcome-test",
+            "attempt_count": 1,
+            "worker_id": row["worker_id"],
+            "lease_revision": row["lease_revision"],
+            "artifact_sha256": artifact_sha256,
+            "platform": "Discord",
+            "qa_profile": "discord-offline-v1",
+            "runner_image_digest": self.image_digest,
+            "assigned_at": row["assigned_at"],
+            "lease_deadline_at": row["lease_deadline_at"],
+        })
+
+    async def test_current_assignment_lookup_rejects_stale_or_mismatched_identity(self):
+        job_id, _, _ = await self.create_running_execution_job()
+        row = await self.connection.fetchrow(
+            """
+            SELECT worker_id, lease_revision
+            FROM public.sandbox_broker_worker_assignments
+            WHERE job_id = $1 AND attempt_count = 1
+            """,
+            job_id,
+        )
+        self.assertIsNone(await self.connection.fetchval(
+            "SELECT public.sandbox_broker_lookup_current_worker_assignment($1, 1, $2, $3)",
+            job_id, "worker-stale-0001", row["lease_revision"],
+        ))
+        self.assertIsNone(await self.connection.fetchval(
+            "SELECT public.sandbox_broker_lookup_current_worker_assignment($1, 2, $2, $3)",
+            job_id, row["worker_id"], row["lease_revision"],
+        ))
+
+    async def test_current_assignment_lookup_is_supervisor_only(self):
+        function = "public.sandbox_broker_lookup_current_worker_assignment(text,integer,text,bigint)"
+        privileges = await self.connection.fetchrow(
+            """
+            SELECT
+                has_function_privilege('sandbox_broker_supervisor', $1, 'EXECUTE'),
+                has_function_privilege('sandbox_broker_api', $1, 'EXECUTE'),
+                has_function_privilege('sandbox_broker_worker', $1, 'EXECUTE'),
+                has_function_privilege('sandbox_broker_cleanup_owner', $1, 'EXECUTE')
+            """,
+            function,
+        )
+        self.assertEqual(tuple(privileges.values()), (True, False, False, True))
+
 
     async def test_outcome_function_and_assignment_ledger_use_narrow_privileges(self):
         privileges = await self.connection.fetchrow(
