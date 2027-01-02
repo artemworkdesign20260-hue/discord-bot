@@ -117,6 +117,35 @@ class RenderProviderObservationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.observe(session), "UNKNOWN")
         self.assertEqual(len(session.calls), 1)
 
+    async def test_accepts_documented_owner_list_shapes_and_uses_same_scope(self):
+        for owners_payload in (
+            [{"owner": {"id": "workspace-qa-123"}}],
+            [{"id": "workspace-qa-123"}],
+            {"owners": [{"owner": {"id": "workspace-qa-123"}}]},
+            {"items": [{"id": "workspace-qa-123"}]},
+        ):
+            with self.subTest(owners_payload=owners_payload):
+                session = FakeSession([
+                    FakeResponse(200, owners_payload),
+                    FakeResponse(200, self.service),
+                ])
+                self.assertEqual(await self.observe(session), "PRESENT")
+                self.assertEqual(len(session.calls), 2)
+
+    async def test_service_read_transport_and_invalid_status_fail_closed(self):
+        session = FakeSession(
+            [FakeResponse(200, self.owners)],
+            error_at=2,
+            error=asyncio.TimeoutError(),
+        )
+        self.assertEqual(await self.observe(session), "UNKNOWN")
+        self.assertEqual(len(session.calls), 2)
+
+        for invalid_status in (True, False, "404", None):
+            with self.subTest(invalid_status=invalid_status):
+                session = self.session(FakeResponse(invalid_status))
+                self.assertEqual(await self.observe(session), "UNKNOWN")
+
     async def test_malformed_owner_scope_response_fails_closed(self):
         for payload in (None, {}, [], [{"owner": {}}], [{"unexpected": True}]):
             with self.subTest(payload=payload):
