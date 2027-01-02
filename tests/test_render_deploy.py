@@ -683,6 +683,33 @@ class RenderResourceObservationTests(unittest.TestCase):
         self.assertEqual(self.observe(404, credential_workspace_id="workspace-other"), "UNKNOWN")
         self.assertEqual(self.observe(404, credential_workspace_id=""), "UNKNOWN")
 
+    def test_persisted_identity_mismatch_or_legacy_boolean_fails_closed(self):
+        for field, value in (
+            ("workspace_id", "workspace-other"),
+            ("service_id", "srv-other"),
+            ("service_name", "other-service"),
+            ("owner_id", "owner-other"),
+            ("repo", "other/repo"),
+            ("branch", "main"),
+            ("root_dir", "other"),
+        ):
+            with self.subTest(field=field):
+                identity = dict(self.expected["previously_verified_identity"])
+                identity[field] = value
+                self.assertEqual(
+                    self.observe(404, previously_verified_identity=identity),
+                    "UNKNOWN",
+                )
+        self.assertEqual(
+            self.observe(404, previously_verified_identity=True),
+            "UNKNOWN",
+        )
+        identity = dict(self.expected["previously_verified_identity"], unexpected="value")
+        self.assertEqual(
+            self.observe(404, previously_verified_identity=identity),
+            "UNKNOWN",
+        )
+
     def test_404_requires_complete_previously_verified_identity(self):
         from render_deploy import render_service_observation
         expected = {
