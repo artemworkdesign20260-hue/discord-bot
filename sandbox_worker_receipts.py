@@ -14,6 +14,7 @@ import hashlib
 import json
 import re
 import time
+from datetime import datetime
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Protocol
@@ -76,6 +77,9 @@ class WorkerAssignment:
     artifact_sha256: str
     qa_profile: str
     runner_image_digest: str
+    platform: str = "Discord"
+    assigned_at: datetime | None = None
+    lease_deadline_at: datetime | None = None
 
     def __post_init__(self) -> None:
         if (
@@ -87,6 +91,20 @@ class WorkerAssignment:
             or not isinstance(self.artifact_sha256, str) or not _SHA256.fullmatch(self.artifact_sha256)
             or self.qa_profile != "discord-offline-v1"
             or not isinstance(self.runner_image_digest, str) or not _SHA256.fullmatch(self.runner_image_digest)
+            or self.platform != "Discord"
+            or ((self.assigned_at is None) != (self.lease_deadline_at is None))
+            or (
+                self.assigned_at is not None
+                and (
+                    not isinstance(self.assigned_at, datetime)
+                    or not isinstance(self.lease_deadline_at, datetime)
+                    or self.assigned_at.tzinfo is None
+                    or self.lease_deadline_at.tzinfo is None
+                    or self.assigned_at.utcoffset() is None
+                    or self.lease_deadline_at.utcoffset() is None
+                    or self.assigned_at > self.lease_deadline_at
+                )
+            )
         ):
             raise ValueError("Worker assignment identity is invalid.")
 
@@ -353,16 +371,7 @@ async def verify_worker_and_cleanup_receipts(
         ("worker-result", assignment.worker_id, worker["key_id"], worker["receipt_id"]),
         ("provider-cleanup", provider["issuer"], provider["key_id"], provider["receipt_id"]),
     )
-    try:
-        consumed = await replay_store.consume_many(
-            entries, expires_at=max(worker["expires_at"], provider["expires_at"]), now=current
-        )
-    except Exception as error:
-        raise ReceiptTrustUnavailable("Durable receipt replay store is unavailable.") from error
-    if consumed is not True:
-        raise ReceiptVerificationError("Receipt has already been used or replay protection is unavailable.")
-
-    return VerifiedWorkerReceipt(
+    verified_receipt = VerifiedWorkerReceipt(
         assignment=assignment,
         status=worker["status"],
         checks_passed=worker["checks_passed"],
@@ -375,8 +384,38 @@ async def verify_worker_and_cleanup_receipts(
         provider_payload_canonical_json=canonical_receipt_bytes(provider),
         provider_signature_bytes=_signature_bytes(provider_signature),
     )
+    try:
+        persist_pair = getattr(replay_store, "persist_verified_pair", None)
+        if getattr(replay_store, "requires_atomic_evidence_persistence", False):
+            if not callable(persist_pair):
+                raise ReceiptTrustUnavailable(
+                    "Production receipt adapter does not support atomic evidence persistence."
+                )
+        if callable(persist_pair):
+            accepted = await persist_pair(
+                verified_receipt,
+                expires_at=max(worker["expires_at"], provider["expires_at"]),
+                now=current,
+            )
+        else:
+            # Isolated unit-test fakes may retain the nonce-only protocol.
+            # The production PostgreSQL adapter advertises the atomic-only
+            # contract and never takes this compatibility path.
+            accepted = await replay_store.consume_many(
+                entries, expires_at=max(worker["expires_at"], provider["expires_at"]), now=current
+            )
+    except ReceiptTrustUnavailable:
+        raise
+    except Exception as error:
+        raise ReceiptTrustUnavailable("Durable receipt evidence store is unavailable.") from error
+    if accepted is not True:
+        raise ReceiptVerificationError(
+            "Receipt has already been used or atomic evidence persistence was rejected."
+        )
 
+    return verified_receipt
 
+    return VerifiedWorkerReceipt(
 def receipt_payload_sha256(payload: Mapping) -> str:
     """Stable digest useful for audit references; never a signature substitute."""
     return hashlib.sha256(canonical_receipt_bytes(payload)).hexdigest()
