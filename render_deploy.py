@@ -131,8 +131,11 @@ def normalize_render_service_response(data, service_name: str) -> dict:
     if not isinstance(service, dict):
         raise RuntimeError("Render API повернув неочікувану відповідь сервісу.")
     service_id = service.get("id")
-    if not isinstance(service_id, str) or not service_id.strip():
-        raise RuntimeError("Render створив відповідь без ID сервісу; результат потрібно перевірити в Dashboard.")
+    if not _valid_render_service_id(service_id):
+        raise RuntimeError(
+            "Render повернув відсутній або некоректний ID сервісу; "
+            "результат потрібно перевірити в Dashboard."
+        )
 
     returned_name = service.get("name")
     if returned_name is not None and returned_name != service_name:
