@@ -321,6 +321,20 @@ class PostgresBrokerSupervisor:
             raise RuntimeError("Current Worker assignment lookup returned an invalid record.")
         assigned_at = row["assigned_at"]
         deadline_at = row["lease_deadline_at"]
+        if isinstance(assigned_at, str):
+            try:
+                assigned_at = datetime.fromisoformat(assigned_at)
+            except (TypeError, ValueError, OverflowError) as error:
+                raise RuntimeError(
+                    "Current Worker assignment lookup returned an invalid record."
+                ) from error
+        if isinstance(deadline_at, str):
+            try:
+                deadline_at = datetime.fromisoformat(deadline_at)
+            except (TypeError, ValueError, OverflowError) as error:
+                raise RuntimeError(
+                    "Current Worker assignment lookup returned an invalid record."
+                ) from error
         if (
             row["job_id"] != job_id
             or not isinstance(row["tenant_id"], str)
