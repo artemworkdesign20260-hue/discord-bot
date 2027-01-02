@@ -633,6 +633,34 @@ class RenderRecoveryIdentityTests(unittest.TestCase):
             "branch": "generated-projects/order_1001_ab12cd",
         })
 
+    def test_accepts_complete_precreate_identity_without_service_id(self):
+        from render_deploy import render_recovery_identity_from_order
+        payload = {
+            "render_workspace_id": "workspace-qa-123",
+            "render_service_name": "grox-order-1001-ab12cd",
+            "render_owner_id": "workspace-qa-123",
+            "render_repo": "owner/repository",
+            "project_repo_path": "generated_projects/order_1001_ab12cd",
+            "project_branch": "generated-projects/order_1001_ab12cd",
+        }
+        identity = render_recovery_identity_from_order(payload)
+        self.assertIsNotNone(identity)
+        self.assertIsNone(identity["service_id"])
+        self.assertEqual(identity["workspace_id"], "workspace-qa-123")
+
+    def test_rejects_invalid_persisted_service_id_during_recovery(self):
+        from render_deploy import render_recovery_identity_from_order
+        payload = {
+            "render_workspace_id": "workspace-qa-123",
+            "render_service_id": "bad/id",
+            "render_service_name": "grox-order-1001-ab12cd",
+            "render_owner_id": "workspace-qa-123",
+            "render_repo": "owner/repository",
+            "project_repo_path": "generated_projects/order_1001_ab12cd",
+            "project_branch": "generated-projects/order_1001_ab12cd",
+        }
+        self.assertIsNone(render_recovery_identity_from_order(payload))
+
     def test_ignores_legacy_or_incomplete_order_payloads(self):
         from render_deploy import render_recovery_identity_from_order
         self.assertIsNone(render_recovery_identity_from_order({}))
