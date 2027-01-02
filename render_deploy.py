@@ -18,10 +18,14 @@ class RenderServiceCreationError(RuntimeError):
 
 
 def render_creation_outcome_uncertain(status: int) -> bool:
-    """Treat conflicts, timeouts, rate limits, and server errors as potentially ambiguous."""
+    """Treat invalid status data and ambiguous HTTP outcomes as uncertain."""
+    # Invalid transport/status values must not be interpreted as a definitive
+    # rejection: a malformed adapter response cannot prove that creation did
+    # not happen. Reconcile exact identity before releasing token reservations.
+    if type(status) is not int or not 100 <= status <= 599:
+        return True
     # HTTP 409 can mean the named service already exists after an earlier
-    # create succeeded but its response was lost. Reconcile exact identity
-    # before releasing the Discord token reservation.
+    # create succeeded but its response was lost.
     return status in {408, 409, 429} or status >= 500
 
 
