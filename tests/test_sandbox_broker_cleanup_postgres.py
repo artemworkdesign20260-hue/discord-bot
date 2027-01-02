@@ -202,6 +202,8 @@ class SandboxBrokerCleanupPostgresTests(unittest.IsolatedAsyncioTestCase):
         )
         if assignment is None:
             raise AssertionError("Expected current Worker assignment snapshot.")
+        if isinstance(assignment, str):
+            assignment = json.loads(assignment)
         if assignment_override is not None:
             assignment = dict(assignment)
             assignment.update(assignment_override)
