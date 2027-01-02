@@ -219,28 +219,38 @@ def render_recovery_payload_updates(service_id: str, service_url: str | None) ->
 
 
 def render_owner_id_from_response(data) -> str | None:
-    """Select the same first Render workspace for creation and recovery."""
+    """Return a workspace only when the API response identifies one unambiguous owner."""
     if isinstance(data, list):
         owners = data
     elif isinstance(data, dict):
-        owners = data.get("owners") or data.get("items") or []
+        owners = data.get("owners") or data.get("items")
     else:
-        owners = []
-
-    if not owners or not isinstance(owners[0], dict):
         return None
 
-    first_owner = owners[0]
-    nested_owner = first_owner.get("owner")
-    owner_id = (
-        nested_owner.get("id")
-        if isinstance(nested_owner, dict)
-        else None
-    ) or first_owner.get("id")
-
-    if not isinstance(owner_id, str) or not owner_id.strip():
+    if not isinstance(owners, list) or not owners:
         return None
-    return owner_id.strip()
+
+    owner_ids = set()
+    for entry in owners:
+        if not isinstance(entry, dict):
+            return None
+        nested_owner = entry.get("owner")
+        if nested_owner is not None and not isinstance(nested_owner, dict):
+            return None
+        owner_id = (
+            nested_owner.get("id")
+            if isinstance(nested_owner, dict)
+            else None
+        ) or entry.get("id")
+        if not isinstance(owner_id, str) or not owner_id.strip():
+            return None
+        owner_ids.add(owner_id.strip())
+
+    # Never silently deploy into the first workspace when credentials expose
+    # multiple workspaces. Require explicit configuration before choosing one.
+    if len(owner_ids) != 1:
+        return None
+    return next(iter(owner_ids))
 
 
 def render_recovery_identity_from_order(payload: dict) -> dict | None:
