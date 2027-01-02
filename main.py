@@ -387,6 +387,10 @@ class Order:
     deployment_url: str | None = None
     render_service_id: str | None = None
     render_service_name: str | None = None
+    # Immutable Render deployment scope persisted before the create request.
+    render_workspace_id: str | None = None
+    render_owner_id: str | None = None
+    render_repo: str | None = None
 
     status: str = "WAITING_TZ"
 
