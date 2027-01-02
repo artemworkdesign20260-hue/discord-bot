@@ -8,7 +8,11 @@ NOW = datetime.now(timezone.utc)
 DEADLINE = NOW + timedelta(minutes=10)
 EXPIRY = NOW + timedelta(minutes=1)
 
-from sandbox_broker_supervisor import BrokerLease, PostgresBrokerSupervisor
+from sandbox_broker_supervisor import (
+    AuthoritativeWorkerAssignment,
+    BrokerLease,
+    PostgresBrokerSupervisor,
+)
 
 
 class FakeSupervisorPool:
@@ -486,6 +490,89 @@ class PostgresBrokerSupervisorTests(unittest.IsolatedAsyncioTestCase):
                 runner_image_digest="not-a-digest",
             )
         self.assertEqual(pool.calls, [])
+
+
+    async def test_current_assignment_lookup_returns_complete_validated_snapshot(self):
+        pool = FakeSupervisorPool()
+        supervisor = PostgresBrokerSupervisor(pool=pool, supervisor_id="supervisor-a")
+        pool.result = {
+            "job_id": "job-broker-001",
+            "tenant_id": "tenant-alpha-01",
+            "attempt_count": 2,
+            "worker_id": "worker-attempt-0002",
+            "lease_revision": 9,
+            "artifact_sha256": "a" * 64,
+            "platform": "Discord",
+            "qa_profile": "discord-offline-v1",
+            "runner_image_digest": "b" * 64,
+            "assigned_at": NOW,
+            "lease_deadline_at": DEADLINE,
+        }
+
+        assignment = await supervisor.lookup_current_worker_assignment(
+            job_id="job-broker-001",
+            attempt_count=2,
+            worker_id="worker-attempt-0002",
+            lease_revision=9,
+        )
+
+        self.assertIsInstance(assignment, AuthoritativeWorkerAssignment)
+        self.assertEqual(assignment.assigned_at, NOW)
+        self.assertEqual(assignment.lease_deadline_at, DEADLINE)
+        self.assertEqual(assignment.platform, "Discord")
+        query, args = pool.calls[-1]
+        self.assertIn("sandbox_broker_lookup_current_worker_assignment", query)
+        self.assertEqual(args, ("job-broker-001", 2, "worker-attempt-0002", 9))
+
+    async def test_current_assignment_lookup_returns_none_when_assignment_is_not_current(self):
+        pool = FakeSupervisorPool()
+        supervisor = PostgresBrokerSupervisor(pool=pool, supervisor_id="supervisor-a")
+        pool.result = None
+        self.assertIsNone(await supervisor.lookup_current_worker_assignment(
+            job_id="job-broker-001",
+            attempt_count=2,
+            worker_id="worker-attempt-0002",
+            lease_revision=9,
+        ))
+
+    async def test_current_assignment_lookup_rejects_malformed_database_snapshot(self):
+        pool = FakeSupervisorPool()
+        supervisor = PostgresBrokerSupervisor(pool=pool, supervisor_id="supervisor-a")
+        pool.result = {
+            "job_id": "job-broker-001",
+            "tenant_id": "tenant-alpha-01",
+            "attempt_count": 2,
+            "worker_id": "worker-attempt-0002",
+            "lease_revision": 9,
+            "artifact_sha256": "a" * 64,
+            "platform": "Discord",
+            "qa_profile": "discord-offline-v1",
+            "runner_image_digest": "b" * 64,
+            "assigned_at": NOW.replace(tzinfo=None),
+            "lease_deadline_at": DEADLINE,
+        }
+        with self.assertRaises(RuntimeError):
+            await supervisor.lookup_current_worker_assignment(
+                job_id="job-broker-001",
+                attempt_count=2,
+                worker_id="worker-attempt-0002",
+                lease_revision=9,
+            )
+
+    async def test_current_assignment_lookup_rejects_invalid_identity_before_database(self):
+        pool = FakeSupervisorPool()
+        supervisor = PostgresBrokerSupervisor(pool=pool, supervisor_id="supervisor-a")
+        for kwargs in (
+            {"job_id": "../bad", "attempt_count": 1, "worker_id": "worker-attempt-0001", "lease_revision": 1},
+            {"job_id": "job-broker-001", "attempt_count": True, "worker_id": "worker-attempt-0001", "lease_revision": 1},
+            {"job_id": "job-broker-001", "attempt_count": 1, "worker_id": "../bad", "lease_revision": 1},
+            {"job_id": "job-broker-001", "attempt_count": 1, "worker_id": "worker-attempt-0001", "lease_revision": True},
+        ):
+            with self.subTest(kwargs=kwargs):
+                with self.assertRaises(ValueError):
+                    await supervisor.lookup_current_worker_assignment(**kwargs)
+        self.assertEqual(pool.calls, [])
+
 
 if __name__ == "__main__":
     unittest.main()
