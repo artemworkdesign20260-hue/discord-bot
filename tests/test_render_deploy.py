@@ -615,12 +615,20 @@ class RenderRecoveryIdentityTests(unittest.TestCase):
     def test_extracts_complete_persisted_identity(self):
         from render_deploy import render_recovery_identity_from_order
         payload = {
+            "render_workspace_id": "workspace-qa-123",
+            "render_service_id": "srv-abc123",
             "render_service_name": "grox-order-1001-ab12cd",
+            "render_owner_id": "workspace-qa-123",
+            "render_repo": "owner/repository",
             "project_repo_path": "generated_projects/order_1001_ab12cd",
             "project_branch": "generated-projects/order_1001_ab12cd",
         }
         self.assertEqual(render_recovery_identity_from_order(payload), {
+            "workspace_id": "workspace-qa-123",
+            "service_id": "srv-abc123",
             "service_name": "grox-order-1001-ab12cd",
+            "owner_id": "workspace-qa-123",
+            "repo": "owner/repository",
             "root_dir": "generated_projects/order_1001_ab12cd",
             "branch": "generated-projects/order_1001_ab12cd",
         })
