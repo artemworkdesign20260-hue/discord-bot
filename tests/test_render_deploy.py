@@ -742,6 +742,7 @@ class RenderResourceObservationTests(unittest.TestCase):
                 "root_dir": "generated_projects/order_1001_ab12cd",
             },
             "credential_workspace_id": "workspace-qa-123",
+            "authenticated": True,
         }
         identity_fields = {
             "service_name": "service_name",
