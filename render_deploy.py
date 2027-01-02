@@ -256,6 +256,50 @@ def render_recovery_identity_from_order(payload: dict) -> dict | None:
     }
 
 
+def render_verified_identity_from_order(payload: dict) -> dict | None:
+    """Return a complete immutable Render identity persisted in an order payload.
+
+    Recovery hints (name, branch, and root directory) are deliberately not
+    upgraded into proof of identity. All provider and repository identifiers
+    must have been durably recorded before this helper returns a record.
+    """
+    if not isinstance(payload, dict):
+        return None
+    fields = (
+        "render_workspace_id",
+        "render_service_id",
+        "render_service_name",
+        "render_owner_id",
+        "render_repo",
+        "project_branch",
+        "project_repo_path",
+    )
+    values = {field: payload.get(field) for field in fields}
+    if any(not isinstance(value, str) or not value.strip() for value in values.values()):
+        return None
+    if values["render_workspace_id"] != values["render_owner_id"]:
+        return None
+    if not _valid_render_service_id(values["render_service_id"]):
+        return None
+    repo = values["render_repo"].strip()
+    parts = repo.split("/")
+    if (
+        len(parts) != 2
+        or any(not part or part in {".", ".."} for part in parts)
+        or any(re.search(r"[\\s?#%]", part) for part in parts)
+    ):
+        return None
+    return {
+        "workspace_id": values["render_workspace_id"].strip(),
+        "service_id": values["render_service_id"].strip(),
+        "service_name": values["render_service_name"].strip(),
+        "owner_id": values["render_owner_id"].strip(),
+        "repo": repo,
+        "branch": values["project_branch"].strip(),
+        "root_dir": values["project_repo_path"].strip(),
+    }
+
+
 def _valid_render_service_id(value: object) -> bool:
     """Accept only a bounded opaque Render service identifier."""
     return isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{2,127}", value) is not None
