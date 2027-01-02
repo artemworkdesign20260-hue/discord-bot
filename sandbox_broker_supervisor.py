@@ -57,6 +57,26 @@ class BrokerLease:
     _lease_token: str = field(repr=False)
 
 
+@dataclass(frozen=True, slots=True)
+class AuthoritativeWorkerAssignment:
+    """Complete current assignment snapshot returned by the broker database.
+
+    This is a read snapshot only. Receipt persistence must re-check the full
+    tuple under the same database transaction that stores evidence/nonces.
+    """
+    job_id: str
+    tenant_id: str
+    attempt_count: int
+    worker_id: str
+    lease_revision: int
+    artifact_sha256: str
+    platform: str
+    qa_profile: str
+    runner_image_digest: str
+    assigned_at: datetime
+    lease_deadline_at: datetime
+
+
 class PostgresBrokerSupervisor:
     """Narrow claim/heartbeat adapter; keep raw lease tokens process-local."""
 
@@ -251,6 +271,87 @@ class PostgresBrokerSupervisor:
         if type(result) is not bool:
             raise RuntimeError("Broker worker launch authorization returned an invalid result.")
         return result
+
+    async def lookup_current_worker_assignment(
+        self,
+        *,
+        job_id: str,
+        attempt_count: int,
+        worker_id: str,
+        lease_revision: int,
+    ) -> AuthoritativeWorkerAssignment | None:
+        """Fetch the complete current assignment snapshot from the broker DB.
+
+        The result is not an authorization token: the evidence-persistence
+        transaction must independently re-check this tuple against the job
+        and immutable assignment ledger before accepting either receipt.
+        """
+        if (
+            not isinstance(job_id, str) or not _JOB_ID.fullmatch(job_id)
+            or type(attempt_count) is not int or attempt_count < 1
+            or not isinstance(worker_id, str) or not _SAFE_WORKER.fullmatch(worker_id)
+            or type(lease_revision) is not int or lease_revision < 1
+        ):
+            raise ValueError("Current Worker assignment lookup identity is invalid.")
+        try:
+            row = await self._pool.fetchval(
+                "SELECT public.sandbox_broker_lookup_current_worker_assignment($1, $2, $3, $4)",
+                job_id, attempt_count, worker_id, lease_revision,
+            )
+        except Exception as error:
+            raise RuntimeError("Current Worker assignment lookup is unavailable.") from error
+        if row is None:
+            return None
+        if not isinstance(row, Mapping):
+            raise RuntimeError("Current Worker assignment lookup returned an invalid record.")
+        expected = {
+            "job_id", "tenant_id", "attempt_count", "worker_id", "lease_revision",
+            "artifact_sha256", "platform", "qa_profile", "runner_image_digest",
+            "assigned_at", "lease_deadline_at",
+        }
+        if set(row) != expected:
+            raise RuntimeError("Current Worker assignment lookup returned an invalid record.")
+        assigned_at = row["assigned_at"]
+        deadline_at = row["lease_deadline_at"]
+        if (
+            row["job_id"] != job_id
+            or not isinstance(row["tenant_id"], str)
+            or not _TENANT_ID.fullmatch(row["tenant_id"])
+            or row["attempt_count"] != attempt_count
+            or type(row["attempt_count"]) is not int
+            or row["worker_id"] != worker_id
+            or type(row["lease_revision"]) is not int
+            or row["lease_revision"] != lease_revision
+            or not isinstance(row["artifact_sha256"], str)
+            or not _SHA256.fullmatch(row["artifact_sha256"])
+            or row["platform"] != "Discord"
+            or row["qa_profile"] != "discord-offline-v1"
+            or not isinstance(row["runner_image_digest"], str)
+            or not _RUNNER_IMAGE_DIGEST.fullmatch(row["runner_image_digest"])
+            or not isinstance(assigned_at, datetime)
+            or not isinstance(deadline_at, datetime)
+            or assigned_at.tzinfo is None or deadline_at.tzinfo is None
+            or assigned_at.utcoffset() is None or deadline_at.utcoffset() is None
+        ):
+            raise RuntimeError("Current Worker assignment lookup returned an invalid record.")
+        try:
+            if assigned_at > deadline_at:
+                raise RuntimeError("Current Worker assignment lookup returned an invalid record.")
+        except (TypeError, ValueError, OverflowError) as error:
+            raise RuntimeError("Current Worker assignment lookup returned an invalid record.") from error
+        return AuthoritativeWorkerAssignment(
+            job_id=job_id,
+            tenant_id=row["tenant_id"],
+            attempt_count=attempt_count,
+            worker_id=worker_id,
+            lease_revision=lease_revision,
+            artifact_sha256=row["artifact_sha256"],
+            platform=row["platform"],
+            qa_profile=row["qa_profile"],
+            runner_image_digest=row["runner_image_digest"],
+            assigned_at=assigned_at,
+            lease_deadline_at=deadline_at,
+        )
 
     async def heartbeat(self, lease: BrokerLease) -> bool:
         if not isinstance(lease, BrokerLease):
