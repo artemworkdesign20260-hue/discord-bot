@@ -42,7 +42,7 @@ class FakeAtomicReceiptAdapter:
 class SandboxBrokerReceiptIngestionTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.now = 2_000_000_000
-        self.assigned_at = datetime.now(timezone.utc) - timedelta(minutes=1)
+        self.assigned_at = datetime.fromtimestamp(self.now - 60, tz=timezone.utc)
         self.lease_deadline_at = self.assigned_at + timedelta(minutes=10)
         self.snapshot = {
             "job_id": "job-broker-001",
