@@ -102,7 +102,7 @@ class WorkerAssignment:
                     or self.lease_deadline_at.tzinfo is None
                     or self.assigned_at.utcoffset() is None
                     or self.lease_deadline_at.utcoffset() is None
-                    or self.assigned_at > self.lease_deadline_at
+                    or self.assigned_at >= self.lease_deadline_at
                 )
             )
         ):
