@@ -1,7 +1,7 @@
 import asyncio
 import unittest
 
-from render_deploy import observe_render_service_via_api
+from render_deploy import observe_render_service_via_api, render_verified_identity_from_order
 
 
 class FakeResponse:
@@ -197,6 +197,65 @@ class RenderProviderObservationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.observe(session, api_key=" key "), "UNKNOWN")
         self.assertEqual(await self.observe(session, service_id="../other"), "UNKNOWN")
         self.assertEqual(session.calls, [])
+
+
+class RenderPersistedIdentityTests(unittest.TestCase):
+    def valid_payload(self):
+        return {
+            "render_workspace_id": "workspace-qa-123",
+            "render_service_id": "srv-abc123",
+            "render_service_name": "grox-qa-service",
+            "render_owner_id": "workspace-qa-123",
+            "render_repo": "owner/repository",
+            "project_branch": "generated-projects/job-123",
+            "project_repo_path": "generated_projects/job_123",
+            "unrelated_order_field": "allowed",
+        }
+
+    def test_returns_complete_identity_only_from_durable_fields(self):
+        identity = render_verified_identity_from_order(self.valid_payload())
+        self.assertEqual(identity, {
+            "workspace_id": "workspace-qa-123",
+            "service_id": "srv-abc123",
+            "service_name": "grox-qa-service",
+            "owner_id": "workspace-qa-123",
+            "repo": "owner/repository",
+            "branch": "generated-projects/job-123",
+            "root_dir": "generated_projects/job_123",
+        })
+
+    def test_missing_or_malformed_identity_field_fails_closed(self):
+        for field in (
+            "render_workspace_id", "render_service_id", "render_service_name",
+            "render_owner_id", "render_repo", "project_branch", "project_repo_path",
+        ):
+            with self.subTest(field=field):
+                payload = self.valid_payload()
+                payload.pop(field)
+                self.assertIsNone(render_verified_identity_from_order(payload))
+
+        for invalid_repo in ("owner/repo/extra", "owner/../repo", "owner/re po", "owner/repo?x=1"):
+            with self.subTest(invalid_repo=invalid_repo):
+                payload = self.valid_payload()
+                payload["render_repo"] = invalid_repo
+                self.assertIsNone(render_verified_identity_from_order(payload))
+
+    def test_workspace_owner_mismatch_and_invalid_service_id_fail_closed(self):
+        payload = self.valid_payload()
+        payload["render_owner_id"] = "different-workspace"
+        self.assertIsNone(render_verified_identity_from_order(payload))
+
+        payload = self.valid_payload()
+        payload["render_service_id"] = "../srv-abc123"
+        self.assertIsNone(render_verified_identity_from_order(payload))
+
+    def test_recovery_hints_alone_are_not_a_verified_identity(self):
+        hints = {
+            "render_service_name": "grox-qa-service",
+            "project_branch": "main",
+            "project_repo_path": "generated_projects/qa",
+        }
+        self.assertIsNone(render_verified_identity_from_order(hints))
 
 
 if __name__ == "__main__":
