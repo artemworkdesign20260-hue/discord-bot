@@ -444,6 +444,89 @@ class SandboxBrokerCleanupPostgresTests(unittest.IsolatedAsyncioTestCase):
             "SELECT count(*) FROM public.sandbox_broker_verified_receipt_pairs"
         ), 0)
 
+
+    async def test_atomic_receipt_key_lock_serializes_concurrent_provider_revocation(self):
+        job_id, _, _ = await self.create_running_execution_job()
+        await self.install_receipt_keys(job_id)
+        args = await self.receipt_pair_arguments(job_id)
+
+        await self.connection.execute(
+            """
+            CREATE FUNCTION public.test_pause_verified_receipt_insert()
+            RETURNS TRIGGER LANGUAGE plpgsql AS $
+            BEGIN
+                PERFORM pg_sleep(0.4);
+                RETURN NEW;
+            END;
+            $
+            """
+        )
+        await self.connection.execute(
+            """
+            CREATE TRIGGER test_pause_verified_receipt_insert
+            BEFORE INSERT ON public.sandbox_broker_verified_receipt_pairs
+            FOR EACH ROW EXECUTE FUNCTION public.test_pause_verified_receipt_insert()
+            """
+        )
+
+        writer = await asyncpg.connect(DSN, database=self.database)
+        revoker = await asyncpg.connect(DSN, database=self.database)
+        try:
+            writer_pid = writer.get_server_pid()
+            persist_task = asyncio.create_task(self.persist_receipt_pair(args, writer))
+
+            # Wait until the test trigger is sleeping after the function has
+            # locked both trusted key rows and entered the evidence INSERT.
+            deadline = asyncio.get_running_loop().time() + 5
+            insert_in_progress = False
+            while asyncio.get_running_loop().time() < deadline:
+                activity = await revoker.fetchrow(
+                    "SELECT state, wait_event FROM pg_catalog.pg_stat_activity WHERE pid = $1",
+                    writer_pid,
+                )
+                if activity and activity["state"] == "active" and activity["wait_event"] == "PgSleep":
+                    insert_in_progress = True
+                    break
+                await asyncio.sleep(0.01)
+            self.assertTrue(insert_in_progress, "evidence INSERT did not reach the lock-holding test trigger")
+
+            revoke_task = asyncio.create_task(
+                revoker.execute(
+                    """
+                    UPDATE public.sandbox_broker_receipt_keys
+                    SET revoked_at = clock_timestamp()
+                    WHERE purpose = 'provider-cleanup'
+                      AND issuer = 'cloud-provider' AND key_id = 'provider-key-01'
+                    """
+                )
+            )
+            await asyncio.sleep(0.05)
+            self.assertFalse(
+                revoke_task.done(),
+                "provider key revocation must wait while an accepted receipt transaction holds FOR SHARE",
+            )
+
+            self.assertIs(await asyncio.wait_for(persist_task, timeout=5), True)
+            await asyncio.wait_for(revoke_task, timeout=5)
+            self.assertIsNotNone(await revoker.fetchval(
+                """
+                SELECT revoked_at FROM public.sandbox_broker_receipt_keys
+                WHERE purpose = 'provider-cleanup'
+                  AND issuer = 'cloud-provider' AND key_id = 'provider-key-01'
+                """
+            ))
+            self.assertEqual(await revoker.fetchval(
+                "SELECT count(*) FROM public.sandbox_broker_verified_receipt_pairs WHERE job_id = $1",
+                job_id,
+            ), 1)
+        finally:
+            if not persist_task.done():
+                persist_task.cancel()
+            if 'revoke_task' in locals() and not revoke_task.done():
+                revoke_task.cancel()
+            await writer.close()
+            await revoker.close()
+
     async def test_verified_evidence_is_append_only_and_runtime_acl_is_narrow(self):
         job_id, _, _ = await self.create_running_execution_job()
         await self.install_receipt_keys(job_id)
