@@ -588,11 +588,18 @@ class RenderRecoveryPayloadTests(unittest.TestCase):
 
 
 class RenderOwnerSelectionTests(unittest.TestCase):
-    def test_selects_first_workspace_from_render_list(self):
+    def test_rejects_ambiguous_multiple_workspaces(self):
+        from render_deploy import render_owner_id_from_response
+        self.assertIsNone(render_owner_id_from_response([
+            {"id": "owner_primary"},
+            {"id": "owner_secondary"},
+        ]))
+
+    def test_accepts_repeated_records_for_the_same_workspace(self):
         from render_deploy import render_owner_id_from_response
         self.assertEqual(render_owner_id_from_response([
             {"id": "owner_primary"},
-            {"id": "owner_secondary"},
+            {"owner": {"id": "owner_primary"}},
         ]), "owner_primary")
 
     def test_supports_wrapped_response_and_nested_owner(self):
