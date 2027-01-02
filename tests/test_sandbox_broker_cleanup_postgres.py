@@ -293,14 +293,19 @@ class SandboxBrokerCleanupPostgresTests(unittest.IsolatedAsyncioTestCase):
 
     async def persist_receipt_pair(self, args, connection=None):
         connection = connection or self.connection
-        return await connection.fetchval(
-            """
-            SELECT public.sandbox_broker_persist_verified_receipt_pair(
-                $1::jsonb, $2::bytea, $3::bytea, $4::bytea, $5::bytea, $6::timestamptz
+        # Exercise the real caller boundary: the session may invoke the
+        # SECURITY DEFINER function as Supervisor, but has no direct evidence
+        # table access. The function itself runs with its narrow owner role.
+        async with connection.transaction():
+            await connection.execute("SET LOCAL ROLE sandbox_broker_supervisor")
+            return await connection.fetchval(
+                """
+                SELECT public.sandbox_broker_persist_verified_receipt_pair(
+                    $1::jsonb, $2::bytea, $3::bytea, $4::bytea, $5::bytea, $6::timestamptz
+                )
+                """,
+                *args,
             )
-            """,
-            *args,
-        )
 
     async def test_current_assignment_lookup_returns_full_ledger_snapshot(self):
         job_id, artifact_sha256, _ = await self.create_running_execution_job()
