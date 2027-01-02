@@ -524,6 +524,7 @@ def render_service_observation(
     root_dir: str,
     previously_verified_identity: dict | None,
     credential_workspace_id: str,
+    authenticated: bool,
 ) -> str:
     """Classify an authenticated Render GET without turning access failures into absence.
 
@@ -532,7 +533,11 @@ def render_service_observation(
     callers must pass the complete persisted identity record. The authenticated
     credential workspace must exactly match the workspace ID in that record.
     """
-    if type(status) is not int or not _valid_render_service_id(service_id):
+    if (
+        authenticated is not True
+        or type(status) is not int
+        or not _valid_render_service_id(service_id)
+    ):
         return "UNKNOWN"
     identity_fields = {
         "workspace_id", "service_id", "service_name", "owner_id",
