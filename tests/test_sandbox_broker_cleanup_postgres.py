@@ -261,7 +261,11 @@ class SandboxBrokerCleanupPostgresTests(unittest.IsolatedAsyncioTestCase):
             datetime.fromtimestamp(now + 120, tz=timezone.utc),
         )
 
-    async def install_receipt_keys(self):
+    async def install_receipt_keys(self, job_id):
+        worker_id = await self.connection.fetchval(
+            "SELECT worker_id FROM public.sandbox_broker_worker_assignments "
+            "WHERE job_id = $1 AND attempt_count = 1", job_id
+        )
         now = datetime.now(timezone.utc)
         await self.connection.executemany(
             """
@@ -270,7 +274,7 @@ class SandboxBrokerCleanupPostgresTests(unittest.IsolatedAsyncioTestCase):
             VALUES ($1, $2, $3, $4, $5, $6)
             """,
             [
-                ("worker-result", "worker-attempt-0002", "worker-key-01",
+                ("worker-result", worker_id, "worker-key-01",
                  b"w" * 32, now - timedelta(minutes=1), now + timedelta(minutes=10)),
                 ("provider-cleanup", "cloud-provider", "provider-key-01",
                  b"p" * 32, now - timedelta(minutes=1), now + timedelta(minutes=10)),
@@ -351,7 +355,7 @@ class SandboxBrokerCleanupPostgresTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_atomic_receipt_persistence_stores_exact_pair_and_two_nonces(self):
         job_id, _, _ = await self.create_running_execution_job()
-        await self.install_receipt_keys()
+        await self.install_receipt_keys(job_id)
         args = await self.receipt_pair_arguments(job_id)
         self.assertIs(await self.persist_receipt_pair(args), True)
         evidence = await self.connection.fetchrow(
