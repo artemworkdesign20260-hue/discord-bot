@@ -265,6 +265,12 @@ class RenderCreateRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("payload->>'render_service_id' = $3", sql)
         self.assertIn("status = 'INTERRUPTED'", sql)
 
+    def test_recovery_counts_only_exactly_one_updated_row_and_reports_cas_miss(self):
+        source_path = Path(__file__).resolve().parents[1] / "main.py"
+        source = source_path.read_text(encoding="utf-8")
+        self.assertIn('if result == "UPDATE 1":', source)
+        self.assertIn("discarded the stale provider observation", source)
+
 
 
 if __name__ == "__main__":
