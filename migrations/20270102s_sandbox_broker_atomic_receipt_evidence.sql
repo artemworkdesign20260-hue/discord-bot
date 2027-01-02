@@ -381,7 +381,7 @@ BEGIN
       AND assignment.runner_image_digest = p_assignment->>'runner_image_digest'
       AND assignment.assigned_at = (p_assignment->>'assigned_at')::TIMESTAMPTZ
       AND assignment.lease_deadline_at = (p_assignment->>'lease_deadline_at')::TIMESTAMPTZ
-    FOR SHARE;
+    ;
 
     IF NOT FOUND THEN
         RETURN FALSE;
@@ -474,6 +474,10 @@ ALTER TABLE public.sandbox_broker_verified_receipt_pairs OWNER TO sandbox_broker
 -- The cleanup owner is the only function principal allowed to inspect the
 -- assignment, key registry, and evidence, and to insert nonces/evidence.
 GRANT SELECT ON TABLE public.sandbox_broker_receipt_keys
+    TO sandbox_broker_cleanup_owner;
+-- PostgreSQL requires UPDATE privilege for SELECT ... FOR SHARE. Grant it
+-- only on immutable key bytes; the append-only trigger rejects any UPDATE.
+GRANT UPDATE (public_key) ON TABLE public.sandbox_broker_receipt_keys
     TO sandbox_broker_cleanup_owner;
 GRANT INSERT ON TABLE public.sandbox_broker_receipt_nonces
     TO sandbox_broker_cleanup_owner;
