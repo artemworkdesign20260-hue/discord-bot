@@ -283,7 +283,14 @@ BEGIN
        OR jsonb_typeof(provider_doc->'expires_at') <> 'number'
        OR jsonb_typeof(worker_doc->'version') <> 'number'
        OR jsonb_typeof(provider_doc->'version') <> 'number'
-       OR COALESCE(worker_doc->>'issued_at', '') !~ '^[0-9]+
+       OR jsonb_typeof(worker_doc->'version') <> 'number'
+       OR jsonb_typeof(provider_doc->'version') <> 'number'
+       OR COALESCE(worker_doc->>'issued_at', '') !~ '^[0-9]+$'
+       OR COALESCE(worker_doc->>'expires_at', '') !~ '^[0-9]+$'
+       OR COALESCE(provider_doc->>'issued_at', '') !~ '^[0-9]+$'
+       OR COALESCE(provider_doc->>'expires_at', '') !~ '^[0-9]+$'
+       OR jsonb_typeof(worker_doc->'checks_passed') <> 'boolean'
+       OR jsonb_typeof(worker_doc->'health_check_passed') <> 'boolean'
        OR worker_doc->>'status' NOT IN (
            'PASSED', 'FAILED', 'TIMED_OUT', 'UNSUPPORTED_DEPENDENCY', 'INFRA_ERROR'
        )
