@@ -730,14 +730,34 @@ class RenderResourceObservationTests(unittest.TestCase):
             },
             "credential_workspace_id": "workspace-qa-123",
         }
-        for field in ("service_name", "owner_id", "repo", "branch", "root_dir"):
+        identity_fields = {
+            "service_name": "service_name",
+            "owner_id": "owner_id",
+            "repo": "repo",
+            "branch": "branch",
+            "root_dir": "root_dir",
+        }
+        for field, identity_field in identity_fields.items():
             with self.subTest(field=field):
-                incomplete = dict(expected, **{field: ""})
+                persisted = dict(expected["previously_verified_identity"])
+                persisted[identity_field] = ""
+                incomplete = dict(
+                    expected,
+                    **{
+                        field: "",
+                        "previously_verified_identity": persisted,
+                    },
+                )
                 self.assertEqual(
                     render_service_observation(404, None, **incomplete),
                     "UNKNOWN",
                 )
-        incomplete_repo = dict(expected, repo="owner-only")
+        incomplete_persisted_repo = dict(expected["previously_verified_identity"], repo="owner-only")
+        incomplete_repo = dict(
+            expected,
+            repo="owner-only",
+            previously_verified_identity=incomplete_persisted_repo,
+        )
         self.assertEqual(
             render_service_observation(404, None, **incomplete_repo),
             "UNKNOWN",
