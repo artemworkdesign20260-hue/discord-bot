@@ -324,6 +324,9 @@ BEGIN
        OR provider_expires - provider_issued > 300
        OR provider_issued < worker_issued
        OR provider_issued > worker_expires
+       OR worker_issued < floor(extract(epoch FROM (p_assignment->>'assigned_at')::TIMESTAMPTZ))::BIGINT - 60
+       OR worker_issued > floor(extract(epoch FROM (p_assignment->>'lease_deadline_at')::TIMESTAMPTZ))::BIGINT + 60
+       OR provider_issued > floor(extract(epoch FROM (p_assignment->>'lease_deadline_at')::TIMESTAMPTZ))::BIGINT + 60
        OR p_expires_at <> to_timestamp(GREATEST(worker_expires, provider_expires))
        OR (worker_doc->>'status' = 'PASSED'
            AND (worker_doc->>'checks_passed' <> 'true'
