@@ -16,6 +16,12 @@ class RenderCreationOutcomeTests(unittest.TestCase):
             with self.subTest(status=status):
                 self.assertTrue(render_creation_outcome_uncertain(status))
 
+    def test_invalid_status_values_are_ambiguous(self):
+        from render_deploy import render_creation_outcome_uncertain
+        for status in (None, True, False, "500", 99, 600, -1):
+            with self.subTest(status=status):
+                self.assertTrue(render_creation_outcome_uncertain(status))
+
     def test_creation_error_preserves_certainty_flag(self):
         from render_deploy import RenderServiceCreationError
         definitive = RenderServiceCreationError("rejected", creation_uncertain=False)
