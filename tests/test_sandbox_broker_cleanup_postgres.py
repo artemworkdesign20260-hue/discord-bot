@@ -20,7 +20,7 @@ MIGRATION_L = ROOT / "migrations" / "20270101l_sandbox_broker_worker_assignment_
 MIGRATION_N = ROOT / "migrations" / "20270101n_sandbox_broker_runner_image_allowlist.sql"
 MIGRATION_O = ROOT / "migrations" / "20270101o_sandbox_broker_assignment_history_schema_guard.sql"
 MIGRATION_P = ROOT / "migrations" / "20270101p_sandbox_broker_outcome_assignment_binding.sql"
-MIGRATION_R = ROOT / "migrations" / "20270102r_sandbox_broker_current_assignment_lookup.sql""
+MIGRATION_R = ROOT / "migrations" / "20270102r_sandbox_broker_current_assignment_lookup.sql"
 
 
 @unittest.skipUnless(DSN, "dedicated ephemeral PostgreSQL test service is not configured")
