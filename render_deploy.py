@@ -279,7 +279,7 @@ def render_service_matches_request(
     if (
         len(repo_parts) != 2
         or any(not part or part in {".", ".."} for part in repo_parts)
-        or any(re.search(r"[\\s?#%]", part) for part in repo_parts)
+        or any(re.search(r"[\s?#%]", part) for part in repo_parts)
         or repo_path.startswith("https://")
     ):
         return False
@@ -535,7 +535,7 @@ def render_service_observation(
     if (
         len(repo_parts) != 2
         or any(not part or part in {".", ".."} for part in repo_parts)
-        or any(re.search(r"[\\s?#%]", part) for part in repo_parts)
+        or any(re.search(r"[\s?#%]", part) for part in repo_parts)
         or repo_path.startswith("https://")
     ):
         return "UNKNOWN"
