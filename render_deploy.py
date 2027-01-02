@@ -482,3 +482,48 @@ def requires_groq_api_key(files: dict[str, str]) -> bool:
                 if is_os_environ and is_groq_key_expression(key):
                     return True
     return False
+
+
+
+def render_service_observation(
+    status: int,
+    service,
+    *,
+    service_id: str,
+    service_name: str,
+    owner_id: str,
+    repo: str,
+    branch: str,
+    root_dir: str,
+    previously_verified: bool,
+    workspace_scope_verified: bool,
+) -> str:
+    """Classify an authenticated Render GET without turning access failures into absence.
+
+    ABSENT is only meaningful after this exact service identity was previously
+    verified and the read credential is known to be scoped to its workspace.
+    Callers must use the same workspace-scoped credential for the read.
+    """
+    if type(status) is not int or not isinstance(service_id, str) or not service_id.strip():
+        return "UNKNOWN"
+    if previously_verified is not True or workspace_scope_verified is not True:
+        return "UNKNOWN"
+    if status == 404:
+        # Render documents 404 as "unable to find the requested resource".
+        # 410, 401, 403, 429, and server/network failures are deliberately
+        # not treated as proof that the previously verified resource is gone.
+        return "ABSENT"
+    if status != 200 or not isinstance(service, dict):
+        return "UNKNOWN"
+    if service.get("id") != service_id:
+        return "UNKNOWN"
+    if not render_service_matches_request(
+        service,
+        service_name=service_name,
+        owner_id=owner_id,
+        repo=repo,
+        branch=branch,
+        root_dir=root_dir,
+    ):
+        return "UNKNOWN"
+    return "PRESENT"
