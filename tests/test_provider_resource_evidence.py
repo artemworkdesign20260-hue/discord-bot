@@ -34,6 +34,36 @@ class ProviderResourceEvidenceTests(unittest.TestCase):
         self.assertEqual(parsed.to_mapping(), self.receipt)
         self.assertTrue(receipt_claims_absence(parsed))
 
+    def test_worker_provider_cleanup_claim_is_not_authoritative_absence_evidence(self):
+        # The signed Worker/Provider receipt format records cleanup_status
+        # and a resource_id, but it does not carry the durable provider/account
+        # identity or an independently observed read-after-delete state.
+        # It must never be accepted as a ProviderDestroyReceipt.
+        worker_provider_claim = {
+            "version": 1,
+            "issuer": "cloud-provider",
+            "key_id": "provider-key-01",
+            "job_id": self.identity.job_id,
+            "tenant_id": self.identity.tenant_id,
+            "attempt_count": self.identity.attempt_number,
+            "lease_revision": 9,
+            "artifact_sha256": self.identity.artifact_sha256,
+            "qa_profile": "discord-offline-v1",
+            "runner_image_digest": "b" * 64,
+            "receipt_id": "providerCleanupNonce_123456",
+            "issued_at": 1_798_732_800,
+            "expires_at": 1_798_732_920,
+            "worker_id": "worker-attempt-0002",
+            "resource_id": self.identity.resource_id,
+            "isolation_status": "ISOLATED",
+            "isolation_attestation_sha256": "c" * 64,
+            "cleanup_status": "DELETED",
+        }
+        with self.assertRaisesRegex(ValueError, "missing or unsupported fields"):
+            ProviderDestroyReceipt.from_mapping(
+                worker_provider_claim, expected=self.identity
+            )
+
     def test_rejects_cross_tenant_or_cross_job_receipt(self):
         for field, value in (("tenant_id", "other-tenant"), ("job_id", "other-job")):
             with self.subTest(field=field):
