@@ -395,6 +395,21 @@ class SandboxBrokerCleanupPostgresTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.connection.fetchval(
             "SELECT count(*) FROM public.sandbox_broker_receipt_nonces"
         ), 2)
+        # Persisting valid signatures is evidence ingestion only. It must not
+        # advance the execution outcome, finalize cleanup, or authorize publish.
+        job = await self.connection.fetchrow(
+            """
+            SELECT state, revision, outcome_candidate, cleanup_succeeded,
+                   cleanup_manual_review_required
+            FROM public.sandbox_broker_jobs WHERE job_id = $1
+            """,
+            job_id,
+        )
+        self.assertEqual(job["state"], "RUNNING")
+        self.assertEqual(job["revision"], 1)
+        self.assertIsNone(job["outcome_candidate"])
+        self.assertFalse(job["cleanup_succeeded"])
+        self.assertFalse(job["cleanup_manual_review_required"])
 
     async def test_atomic_receipt_replay_and_evidence_conflict_roll_back_both_nonces(self):
         job_id, _, _ = await self.create_running_execution_job()
