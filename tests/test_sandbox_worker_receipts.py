@@ -155,6 +155,7 @@ class SandboxWorkerReceiptTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.status, "PASSED")
         self.assertEqual(result.provider_resource_id, "container-resource-123")
         self.assertEqual(result.provider_receipt_issued_at, self.now - 5)
+        self.assertFalse(hasattr(result, "cleanup_observed_at"))
         worker_envelope, provider_envelope = self.envelopes()
         self.assertEqual(
             result.worker_payload_canonical_json,
