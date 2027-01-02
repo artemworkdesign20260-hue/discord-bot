@@ -1062,6 +1062,37 @@ class SandboxBrokerCleanupPostgresTests(unittest.IsolatedAsyncioTestCase):
         finally:
             await other.close()
 
+    async def test_successful_cleanup_is_rejected_without_provider_absence_proof(self):
+        job_id, revision, token = await self.create_claimed_outcome_job()
+        with self.assertRaisesRegex(
+            asyncpg.PostgresError,
+            "successful cleanup finalization requires authenticated provider evidence",
+        ):
+            await self.connection.fetchval(
+                """
+                SELECT public.sandbox_broker_finish_cleanup(
+                    $1, 'supervisor-cleanup-test', $2, $3, TRUE, NULL
+                )
+                """,
+                job_id,
+                token,
+                revision,
+            )
+        row = await self.connection.fetchrow(
+            """
+            SELECT state, cleanup_succeeded, cleanup_manual_review_required,
+                   cleanup_revision, cleanup_lease_owner, cleanup_lease_token_hash
+            FROM public.sandbox_broker_jobs WHERE job_id = $1
+            """,
+            job_id,
+        )
+        self.assertEqual(row["state"], "CLEANUP_PENDING")
+        self.assertFalse(row["cleanup_succeeded"])
+        self.assertFalse(row["cleanup_manual_review_required"])
+        self.assertEqual(row["cleanup_revision"], revision)
+        self.assertEqual(row["cleanup_lease_owner"], "supervisor-cleanup-test")
+        self.assertEqual(row["cleanup_lease_token_hash"].strip(), token)
+
     async def test_cleanup_finalization_serializes_before_concurrent_heartbeat(self):
         job_id, revision, token = await self.create_claimed_outcome_job()
         other = await asyncpg.connect(DSN, database=self.database)
