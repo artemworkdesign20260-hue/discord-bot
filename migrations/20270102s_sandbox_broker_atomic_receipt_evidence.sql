@@ -206,7 +206,7 @@ BEGIN
        OR p_assignment->>'platform' <> 'Discord'
        OR p_assignment->>'qa_profile' <> 'discord-offline-v1'
        OR p_assignment->>'attempt_count' !~ '^[1-9][0-9]*$'
-       OR p_assignment->>'lease_revision' !~ '^[1-9][0-9]*       OR p_worker_payload IS NULL OR octet_length(p_worker_payload) NOT BETWEEN 1 AND 16384
+       OR p_assignment->>'lease_revision' !~ '^[1-9][0-9]*
        OR p_provider_payload IS NULL OR octet_length(p_provider_payload) NOT BETWEEN 1 AND 16384
        OR p_worker_signature IS NULL OR octet_length(p_worker_signature) <> 64
        OR p_provider_signature IS NULL OR octet_length(p_provider_signature) <> 64
