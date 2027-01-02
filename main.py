@@ -675,10 +675,17 @@ async def recover_unlinked_render_services():
                         identity["branch"],
                         identity["root_dir"],
                     )
-                if result.endswith(" 1"):
+                if result == "UPDATE 1":
                     recovered_count += 1
                     print(
                         f"[RENDER RECOVERY] Linked existing service to order #{row['order_id']}."
+                    )
+                else:
+                    # The exact provider identity may have changed during the
+                    # read-only lookup. A CAS miss is expected to fail closed.
+                    print(
+                        f"[RENDER RECOVERY] Order #{row['order_id']} changed during lookup; "
+                        "discarded the stale provider observation."
                     )
             except asyncio.CancelledError:
                 raise
